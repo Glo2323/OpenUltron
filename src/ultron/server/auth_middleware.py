@@ -47,6 +47,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if self._is_cors_preflight(request):
             return await call_next(request)
         if self._api_key and self._requires_auth(request.url.path):
+            # A paired phone authenticates with its scoped phone key instead of
+            # the PC's local API key (which never leaves this PC). The phone
+            # guard middleware still restricts it to Ultron/speech/chat routes.
+            if self._paired_phone(request):
+                return await call_next(request)
             auth = request.headers.get("Authorization", "")
             if not auth:
                 return JSONResponse(
@@ -61,6 +66,16 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                 )
         return await call_next(request)
+
+    @staticmethod
+    def _paired_phone(request: Request) -> bool:
+        from ultron import phone_link
+
+        return (
+            not phone_link.is_local(request.headers)
+            and phone_link.verify(request.headers.get(phone_link.HEADER))
+            and phone_link.phone_route_allowed(request.url.path)
+        )
 
     @staticmethod
     def _is_cors_preflight(request: Request) -> bool:

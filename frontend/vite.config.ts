@@ -25,12 +25,16 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
+        id: '/ultron',
         name: 'Ultron',
         short_name: 'Ultron',
-        description: 'On-device AI assistant',
-        theme_color: '#161618',
-        background_color: '#161618',
+        description: 'Your PC’s AI assistant, securely in your pocket',
+        theme_color: '#070b11',
+        background_color: '#070b11',
         display: 'standalone',
+        display_override: ['standalone', 'minimal-ui'],
+        start_url: '/ultron',
+        scope: '/',
         icons: [
           { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
           { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png' },
@@ -38,7 +42,28 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        // Desktop-only lazy chunks are large (~1.4 MB raw). Keep them out of
+        // the install-time precache so a phone does not download them; they
+        // are cached on demand by the runtime route below.
+        globIgnores: [
+          'assets/App-*.js',
+          'assets/App-*.css',
+          'assets/charts-*.js',
+          'assets/markdown-*.js',
+          'assets/core-*.js',
+          'assets/dist-js-*.js',
+        ],
         navigateFallbackDenylist: [/^\/v1\//, /^\/health/, /^\/dashboard/, /^\/api\//],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'ultron-assets',
+              expiration: { maxEntries: 80, maxAgeSeconds: 60 * 60 * 24 * 30 },
+            },
+          },
+        ],
       },
     }),
   ],
@@ -56,8 +81,13 @@ export default defineConfig({
               name: 'markdown',
               test: /node_modules[\\/](react-markdown|rehype-highlight|remark-gfm)[\\/]/,
             },
+            // react-router uses use-sync-external-store (also a recharts dependency).
+            // Keep it with the router so the phone never pulls in the charts chunk.
+            {
+              name: 'router',
+              test: /node_modules[\\/](react-router|use-sync-external-store)[\\/]/,
+            },
             { name: 'charts', test: /node_modules[\\/]recharts[\\/]/ },
-            { name: 'router', test: /node_modules[\\/]react-router[\\/]/ },
           ],
         },
       },

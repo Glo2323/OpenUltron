@@ -115,7 +115,8 @@ def test_one_run_at_a_time_and_idle_switch_off(monkeypatch):
     assert p._RUN.acquire(blocking=False)
     try:
         assert list(p.run("t", "anything", lambda *a: "")) == [
-            "I'm already driving. Press Esc twice to stop me first."
+            "I'm already driving. Use Stop PC actions or press Esc twice "
+            "to stop me first."
         ]
     finally:
         p._RUN.release()
@@ -123,6 +124,32 @@ def test_one_run_at_a_time_and_idle_switch_off(monkeypatch):
     assert p.active()
     p.STATE["at"] -= p.IDLE_S + 1
     assert not p.active() and not p.STATE["on"]
+
+
+def test_remote_stop_signals_the_active_run_and_switches_pilot_off(monkeypatch):
+    stop = _NoStop()
+    p.set_on(True)
+    monkeypatch.setattr(p, "_ACTIVE_STOP", stop)
+    try:
+        result = p.request_stop()
+        assert result["on"] is False
+        assert result["running"] is False
+        assert "Stopped" in result["say"]
+        assert stop.why == "Stopped from your phone."
+        assert p.STATE["on"] is False
+        assert p.STATE["status"] == "stopped"
+        assert p.active() is False
+    finally:
+        p.set_on(False)
+        monkeypatch.setattr(p, "_ACTIVE_STOP", None)
+
+
+def test_remote_stop_is_safe_when_nothing_is_running(monkeypatch):
+    monkeypatch.setattr(p, "_ACTIVE_STOP", None)
+    p.set_on(True)
+    result = p.request_stop()
+    assert result["on"] is False and result["running"] is False
+    assert p.STATE["on"] is False
 
 
 def test_the_model_sees_names_not_numbers():

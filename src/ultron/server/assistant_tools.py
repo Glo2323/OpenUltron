@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 # httpx logs every request URL at INFO; Telegram URLs contain the bot token.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 VISION_MODEL = os.environ.get("ULTRON_VISION_MODEL", "qwen3.5:2b")
 # Loading the model takes ~17-50 s; kept loaded it answers in ~5 s. It holds
 # ~2.7 GB of the GPU's 4 GB while loaded. ponytail: "-1" (always loaded) by
@@ -635,10 +635,22 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             n = con.execute(
                 "DELETE FROM memory WHERE fact LIKE ?", (f"%{words}%",)
             ).rowcount
+            # Also drop auto-learned items on the same topic, so "forget X"
+            # really removes X from what Ultron carries into future prompts.
+            n += con.execute(
+                "DELETE FROM learned WHERE text LIKE ?", (f"%{words}%",)
+            ).rowcount
         return f"Forgot {n} thing(s)." if n else "I had nothing like that saved."
 
     if name == "recall":
-        return {"remembered": memory_facts(200)}
+        with _lock, db() as con:
+            learned = [
+                r[0]
+                for r in con.execute(
+                    "SELECT text FROM learned ORDER BY id DESC LIMIT 200"
+                )
+            ]
+        return {"remembered": memory_facts(200), "learned": learned}
 
     if name == "set_reminder":
         text = str(args.get("text", "")).strip()[:200]

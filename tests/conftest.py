@@ -105,6 +105,16 @@ def _no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_auto_learn_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep background learning extraction off the network during tests.
+
+    Deterministic learning still runs; a test that exercises the LLM
+    extractor calls it directly or removes this env var.
+    """
+    monkeypatch.setenv("ULTRON_DISABLE_AUTO_LEARN", "1")
+
+
+@pytest.fixture(autouse=True)
 def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-assert OPENJARVIS_HOME and clear load_config()'s cache per test.
 

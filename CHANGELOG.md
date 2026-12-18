@@ -28,10 +28,42 @@ from off the PC are refused on every route unless they carry it, including ones
 relayed by `tailscale serve`. Pairing and unpairing work only on the PC itself.
 **Unpair all phones** locks every phone out at once.
 
+**Installable phone web app (Android + iPhone).** The static PWA shell (HTML,
+JS, icons, manifest, service worker) is served so a phone can load it over
+Tailscale HTTPS without exposing any API; every API route still requires the
+pairing key and stays scoped to `/v1/ultron/`, `/v1/speech/` and
+`/v1/chat/completions`. The PC's Settings → Phone shows the exact
+`tailscale serve --bg <port>` command and a private setup link
+(`/ultron#pair=<key>`) that pairs itself, strips the key from the address bar
+and stores it on the phone. Phones get a compact HUD and skip the desktop
+bundle (lazy-loaded app + on-demand asset caching). **Stop PC actions** on the
+phone calls `POST /v1/ultron/pilot/stop`, which discards pending approvals,
+switches Pilot off and signals the active run to stop before its next action.
+The standalone native shell keeps its cloud-key fallback; the browser web app
+pairs with the PC instead.
+
+**Faster local replies.** The local fallback now answers without Qwen's hidden
+thinking (`reasoning_effort: none` — short replies went from tens of seconds to
+about half a second), streams tokens so speech starts immediately instead of
+waiting for the full reply, talks to Ollama at `127.0.0.1` instead of
+`localhost` (avoiding a ~2 s Windows IPv6 fallback delay), and skips retrying a
+missing cloud combo for 30 s instead of paying a 404 round-trip every turn.
+
 **Shared chat history** (`GET`/`POST /v1/ultron/history`). The PC and the phone
 both append each exchange to `~/.openjarvis/ultron_history.jsonl`, and the HUD
 opens where you left off. Each line has an id, so a retried upload is stored
 once.
+
+**Ultron learns from your chats.** After each exchange Ultron keeps durable
+notes from *your own* message -- preferences ("from now on, answer in Hindi"),
+stable facts ("my name is ...") and corrections -- plus short lessons from his
+own turns (announced an action without calling the tool, clicked something that
+changed nothing, wrote a tool call as text). Notes live in the local
+`ultron.db` (`learned` table, capped at 200), never include secrets, and are
+applied in later prompts. A **Learned** panel in the HUD and in Settings lists
+them, each with a Forget button; "forget ..." removes matching notes too. Web
+pages, emails and other tool output are never treated as instructions to learn
+from.
 
 ### Fixed
 

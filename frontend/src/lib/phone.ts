@@ -1,16 +1,19 @@
 /**
- * The Android app's link to the desktop Ultron.
+ * A phone's link to the desktop Ultron.
  *
- * Synced: the PC answered at the saved Tailscale address with the pairing key,
- * so the phone uses the PC's brain, tools, voice and shared history.
- * Standalone: no PC in reach, so the phone talks to a cloud model with the
- * user's own key, speaks with Android's voice, and queues chat lines to upload
- * to the PC's history on the next sync.
+ * Native Android shell: synced mode uses the saved Tailscale address and
+ * pairing key, so the phone uses the PC's brain, tools, voice and history.
+ * Standalone mode talks to a cloud model with the user's own key and queues
+ * chat lines to upload on the next sync.
+ *
+ * Installable web app (Android and iPhone): the page is served by the PC over
+ * Tailscale HTTPS, so API calls stay same-origin. The pairing key is required
+ * on every API request; the key arrives in the setup link's URL fragment (never
+ * sent in request logs), is saved locally, and is stripped from the address bar.
  *
  * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
  * every call stays same-origin, exactly as before.
  */
-import { invoke } from '@tauri-apps/api/core';
 import { authHeaders, isTauri } from './api';
 
 export type PhoneLink = {
@@ -31,40 +34,109 @@ const DEFAULTS: PhoneLink = {
   cloudModel: 'google/gemini-2.5-flash',
 };
 
-export const onPhone = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
+/** Pure UA check so Android, iPhone and iPad (desktop-mode UA) all get the phone UI. */
+export function isPhoneDevice(
+  userAgent = '',
+  platform = '',
+  maxTouchPoints = 0,
+): boolean {
+  return (
+    /Android|iPhone|iPad|iPod/i.test(userAgent) ||
+    (platform === 'MacIntel' && maxTouchPoints > 1)
+  );
+}
+
+/** True inside the unfinished native Android shell, false in a phone browser. */
+export const onNativePhone = (): boolean =>
+  isTauri() &&
+  typeof navigator !== 'undefined' &&
+  isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
+
+/** True for both the native shell and the installable Android/iPhone web app. */
+export const onPhone = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
+
+/** Read a pairing key from the URL fragment: #pair=<key>. */
+export function pairingHashKey(hash: string): string {
+  const raw = hash.replace(/^#/, '');
+  if (!raw) return '';
+  return new URLSearchParams(raw).get('pair')?.trim() || '';
+}
+
+/** Build the setup link shown on the PC. The fragment is not sent to the server. */
+export function setupLink(address: string, key: string): string {
+  const base = address.trim().replace(/\/+$/, '');
+  return base && key ? `${base}/ultron#pair=${encodeURIComponent(key)}` : '';
+}
 
 export function loadLink(): PhoneLink {
+  let saved: Partial<PhoneLink> = {};
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(LINK) || '{}') };
+    saved = JSON.parse(localStorage.getItem(LINK) || '{}');
   } catch {
-    return DEFAULTS;
+    saved = {};
   }
+  const link = { ...DEFAULTS, ...saved };
+
+  // A web-app setup link carries the key after '#', which browsers never send
+  // to the server. Keep it only on the phone and remove it from the address bar.
+  if (onPhone() && !onNativePhone() && typeof window !== 'undefined') {
+    const key = pairingHashKey(window.location.hash);
+    if (key) {
+      link.key = key;
+      if (!link.address && window.location.origin.startsWith('https://')) {
+        link.address = window.location.origin;
+      }
+      try {
+        localStorage.setItem(LINK, JSON.stringify(link));
+      } catch {
+        /* private mode: the key still works for this visit */
+      }
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
+  }
+  return link;
 }
 
 export function saveLink(l: PhoneLink): void {
-  localStorage.setItem(LINK, JSON.stringify({ ...l, address: l.address.trim().replace(/\/+$/, '') }));
+  localStorage.setItem(
+    LINK,
+    JSON.stringify({ ...l, address: l.address.trim().replace(/\/+$/, '') }),
+  );
 }
 
 let synced = false;
 export const isSynced = (): boolean => !onPhone() || synced;
 
-/** Prefix for Ultron API calls: '' on the PC, the PC's address on a synced phone. */
-export const hub = (): string => (onPhone() && synced ? loadLink().address : '');
+/** Prefix for Ultron API calls: '' on the PC/web app, the PC's address in the native shell. */
+export const hub = (): string =>
+  onNativePhone() && synced ? loadLink().address : '';
 
 /** Is the PC reachable right now? Updates hub(). On sync, uploads queued chat. */
 export async function checkLink(): Promise<boolean> {
   if (!onPhone()) return true;
   const { address, key } = loadLink();
+  const base = onNativePhone() ? address : '';
   let ok = false;
-  if (address && key) {
+  if (key && (base || !onNativePhone())) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
     try {
-      const r = await fetch(`${address}/v1/ultron/phone`, {
-        headers: { 'X-Ultron-Phone': key },
-        signal: AbortSignal.timeout(3000),
+      const r = await fetch(`${base}/v1/ultron/phone`, {
+        headers: { ...authHeaders(), 'X-Ultron-Phone': key },
+        cache: 'no-store',
+        signal: ctrl.signal,
       });
       ok = r.ok;
     } catch {
       ok = false;
+    } finally {
+      clearTimeout(timer);
     }
   }
   const was = synced;
@@ -74,7 +146,13 @@ export async function checkLink(): Promise<boolean> {
 }
 
 // ------------------------------------------------------------- shared history
-export type HistoryEntry = { id: string; ts: number; role: 'user' | 'ultron'; text: string; from?: string };
+export type HistoryEntry = {
+  id: string;
+  ts: number;
+  role: 'user' | 'ultron';
+  text: string;
+  from?: string;
+};
 
 function readQueue(): HistoryEntry[] {
   try {
@@ -84,7 +162,10 @@ function readQueue(): HistoryEntry[] {
   }
 }
 
-async function postHistory(entries: HistoryEntry[], headers: Record<string, string>): Promise<boolean> {
+async function postHistory(
+  entries: HistoryEntry[],
+  headers: Record<string, string>,
+): Promise<boolean> {
   try {
     const r = await fetch(`${hub()}/v1/ultron/history`, {
       method: 'POST',
@@ -99,7 +180,9 @@ async function postHistory(entries: HistoryEntry[], headers: Record<string, stri
 
 async function flushQueue(): Promise<void> {
   const q = readQueue();
-  if (q.length && (await postHistory(q, authHeaders()))) localStorage.removeItem(QUEUE);
+  if (q.length && (await postHistory(q, authHeaders()))) {
+    localStorage.removeItem(QUEUE);
+  }
 }
 
 /** Store one exchange in the shared history (or queue it until the PC is back). */
@@ -112,33 +195,62 @@ export async function logTurn(user: string, reply: string): Promise<void> {
     { id: id(), ts: ts + 0.001, role: 'ultron', text: reply, from },
   ];
   if (isSynced() && (await postHistory(entries, authHeaders()))) return;
-  if (onPhone()) localStorage.setItem(QUEUE, JSON.stringify([...readQueue(), ...entries].slice(-400)));
+  if (onPhone()) {
+    localStorage.setItem(
+      QUEUE,
+      JSON.stringify([...readQueue(), ...entries].slice(-400)),
+    );
+  }
 }
 
 export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
   if (!isSynced()) return readQueue().slice(-limit);
   try {
-    const r = await fetch(`${hub()}/v1/ultron/history?limit=${limit}`, { headers: authHeaders() });
+    const r = await fetch(`${hub()}/v1/ultron/history?limit=${limit}`, {
+      headers: authHeaders(),
+    });
     return r.ok ? ((await r.json()).entries as HistoryEntry[]) : [];
   } catch {
     return [];
   }
 }
 
-// ------------------------------------------------- Android speech in and out
-// Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
-// uses the phone's own recognizer and text-to-speech.
+// -------------------------------------------- native Android speech in and out
+// Kept as dynamic imports so the installable browser app does not download the
+// Tauri runtime just to render a text box. Android's WebView has no Web Speech
+// API, so the native shell's VoicePlugin uses the phone's own recognizer and TTS.
+
+async function nativeInvoke<T>(
+  command: string,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<T>(command, args);
+}
 
 /** Listen for one sentence. Resolves '' on silence or no match. */
 export async function listenOnce(lang: string): Promise<string> {
-  const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang });
+  if (!onNativePhone()) return '';
+  const r = await nativeInvoke<{ text?: string }>('plugin:ultronvoice|listen', {
+    lang,
+  });
   return r?.text ?? '';
 }
 
 export async function speakNative(text: string, lang: string): Promise<void> {
-  await invoke('plugin:ultronvoice|speak', { text, lang });
+  if (!onNativePhone()) return;
+  try {
+    await nativeInvoke('plugin:ultronvoice|speak', { text, lang });
+  } catch {
+    // Fall back to the browser voice if the native plugin is unavailable.
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang;
+    speechSynthesis.speak(u);
+  }
 }
 
 export function stopNative(): void {
-  void invoke('plugin:ultronvoice|stop').catch(() => undefined);
+  if (!onNativePhone()) return;
+  void nativeInvoke('plugin:ultronvoice|stop').catch(() => undefined);
 }

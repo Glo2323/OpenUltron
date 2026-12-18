@@ -82,7 +82,9 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
 
 
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+# 127.0.0.1, not localhost: on Windows Ollama listens on IPv4 only, and trying
+# ::1 first adds ~2 s to every local fallback reply while the refused connect times out.
+LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
 _YES = re.compile(
@@ -516,22 +518,90 @@ def persona(text: str) -> str:
 # The model that answered last and how fast (first word), for the HUD's System card.
 _BRAIN: dict[str, Any] = {"model": "", "ms": 0}
 _STARTED = time.time()
+# A model/missing-key 404 (e.g. OmniRoute has no `ultron-free` combo yet) won't
+# fix itself in the next second; skip retrying it for a short while so replies
+# don't pay a wasted round-trip every turn.
+_CLOUD_RETRY: dict[str, float] = {}
+CLOUD_RETRY_S = 30
+
+
+def _local_body(messages: list[dict[str, Any]], stream: bool) -> dict[str, Any]:
+    return {
+        "model": LOCAL_MODEL,
+        "messages": [m for m in messages if m.get("role") != "tool"],
+        "max_tokens": 700,
+        # Thinking models (qwen3.5) otherwise spend the whole budget in hidden
+        # reasoning: ~40 s and sometimes an empty answer instead of ~0.3 s.
+        "reasoning_effort": "none",
+        "stream": stream,
+    }
 
 
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
     r = httpx.post(
         f"{LOCAL_URL}/v1/chat/completions",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
-        },
+        json=_local_body(messages, stream=False),
         timeout=120,
     )
     r.raise_for_status()
     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
     return r.json()["choices"][0]["message"]
+
+
+def _local_stream(  # -> Generator[str, None, dict]
+    messages: list[dict[str, Any]],
+):
+    """Stream the local fallback token by token so speech starts immediately."""
+    t = time.time()
+    content = ""
+    first = True
+    try:
+        with httpx.stream(
+            "POST",
+            f"{LOCAL_URL}/v1/chat/completions",
+            json=_local_body(messages, stream=True),
+            timeout=httpx.Timeout(120, read=60),
+        ) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                part = delta.get("content")
+                if part:
+                    if first:
+                        first = False
+                        _BRAIN.update(
+                            t=t,
+                            model=chunk.get("model", LOCAL_MODEL),
+                            ms=int((time.time() - t) * 1000),
+                        )
+                    content += part
+                    yield part
+    except Exception as exc:
+        if content:
+            logger.warning("Local stream interrupted: %s", exc)
+        else:
+            logger.warning(
+                "Local stream failed (%s); using %s without streaming",
+                exc,
+                LOCAL_MODEL,
+            )
+            msg = _local(messages)
+            if msg.get("content"):
+                yield msg["content"]
+            return msg
+    if first:
+        _BRAIN.update(t=t, model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
+    return {"role": "assistant", "content": content, "tool_calls": None}
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
@@ -565,6 +635,10 @@ def _chat_stream(  # -> Generator[str, None, dict]
     """Streamed completion with tools: yields text deltas, returns the full
     message (content + tool_calls). The combo, then the local model, if it fails first."""
     url, headers, model_id = _endpoint(model)
+    cache_key = f"{url}|{model_id}"
+    if _CLOUD_RETRY.get(cache_key, 0) > time.time():
+        msg = yield from _local_stream(messages)
+        return msg
     body = {
         "model": model_id,
         "messages": messages,
@@ -628,6 +702,11 @@ def _chat_stream(  # -> Generator[str, None, dict]
     except Exception as exc:
         if content or calls:
             raise
+        if (
+            isinstance(exc, httpx.HTTPStatusError)
+            and exc.response.status_code == 404
+        ):
+            _CLOUD_RETRY[cache_key] = time.time() + CLOUD_RETRY_S
         if model != CLOUD_MODEL:
             logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
             return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort))
@@ -636,9 +715,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
             exc,
             LOCAL_MODEL,
         )
-        msg = _local(messages)
-        if msg.get("content"):
-            yield msg["content"]
+        msg = yield from _local_stream(messages)
         return msg
     return {
         "role": "assistant",
@@ -1469,7 +1546,35 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     {"type": "effort", "level": "easy" | "normal" | "hard", "round": n} as the
     work grows (no tools = easy, 1-2 tool rounds = normal, 3+ = hard), and
     {"type": "tool", "name": ..., "phase": "start" | "end"} around each tool.
+
+    A finished exchange is also handed to learning_memory.observe (only the
+    user's own words and this turn's outcome, never tool/web content).
     """
+    meta: dict[str, Any] = {}
+    said = ""
+    last = next(
+        (m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"),
+        "",
+    )
+    finished = False
+    try:
+        for item in _reply_events(conv, messages, meta):
+            if isinstance(item, str):
+                said += item
+            yield item
+        finished = True
+    finally:
+        if finished:
+            from ultron.server import learning_memory
+
+            # The inner loop fixes known mishearings; learn from that text.
+            learning_memory.observe(meta.pop("_heard", last), said, meta)
+
+
+def _reply_events(
+    conv: str, messages: list[dict[str, Any]], meta: dict[str, Any]
+):  # -> Generator[str | dict[str, Any], None, None]
+    """The reply itself; `meta` records turn notes for learning."""
     messages = [
         {**m, "content": _fix_heard(m["content"])}
         if m.get("role") == "user" and isinstance(m.get("content"), str)
@@ -1480,10 +1585,24 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         (m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"),
         "",
     )
+    meta["_heard"] = last
+    # The reply a correction is about, so the extractor can phrase a useful
+    # lesson ("you said X, I meant Y") instead of a generic apology.
+    previous = next(
+        (
+            m.get("content") or ""
+            for m in reversed(messages[:-1])
+            if m.get("role") == "assistant"
+        ),
+        "",
+    )
+    if previous:
+        meta["previous_reply"] = str(previous)[:1500]
     from ultron.server import assistant_tools
 
     if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
+        meta["skip_learn"] = True
         return
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
@@ -1491,11 +1610,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     if draft is not None:
         done = _approved(conv, draft, last)
         if done is not None:
+            meta["skip_learn"] = True  # a yes/no about a draft, not a lesson
             yield done
             return
 
     quick = _instant(conv, last)
     if quick is not None:
+        meta["instant"] = True  # a built-in command, not a model exchange
         yield quick
         return
 
@@ -1517,9 +1638,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         if facts
         else ""
     )
+    from ultron.server import learning_memory
+
+    learned = learning_memory.context()
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{learned}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
     }
     said_before = [
         m["content"]
@@ -1641,9 +1765,15 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 yield (" " if shown else "") + buf.lstrip()
                 shown = True
         content = msg.get("content") or ""
-        calls = (
-            msg.get("tool_calls") or _text_tool_calls(content) or _bare_call(content)
-        )
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            calls = _text_tool_calls(content)
+            if calls:
+                meta["text_call"] = True  # a call written as text, not spoken
+        if not calls:
+            calls = _bare_call(content)
+            if calls:
+                meta["text_call"] = True
         if not calls:
             text = content.strip()
             if unverified and not checked:
@@ -1671,6 +1801,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 or (rounds == 0 and _CLAIMED_DONE.match(text))
             ):
                 nudged = True
+                meta["nudged"] = True
                 convo += [
                     {"role": "assistant", "content": text},
                     {
@@ -1731,8 +1862,11 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 result = _run_tool(conv, fn.get("name", ""), args, last)
                 if _NO_CHANGE in result:
                     no_change.add(key)
+                    meta["no_change"] = True
                 if fn.get("name") == "desktop_click":
                     stalled = stalled + 1 if _NO_CHANGE in result else 0
+                    if stalled >= 2:
+                        meta["stalled"] = True
             changed_any = changed_any or "; the page changed" in result
             unverified = (unverified or _NO_CHANGE in result) and not changed_any
             yield {"type": "tool", "name": fn.get("name", ""), "phase": "end"}
@@ -1824,14 +1958,18 @@ def _check(request: Request, json_body: bool = False) -> None:
     log, reminders or app usage.
     """
     origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
     from ultron import owner_lock, phone_link
 
+    phone_ok = phone_link.verify(request.headers.get(phone_link.HEADER))
+    # The installable phone web app is same-origin with its Tailscale HTTPS
+    # host, which is not in the desktop/localhost allowlist. A valid pairing key
+    # proves the request is the owner's phone; a foreign site cannot send that
+    # custom header because CORS preflights only allow the desktop origins.
+    if origin is not None and origin not in _ALLOWED_ORIGINS and not phone_ok:
+        raise HTTPException(status_code=403, detail="Origin not allowed")
+
     # Off this PC: only the paired phone (Tailscale), carrying its key.
-    if not phone_link.is_local(request.headers) and not phone_link.verify(
-        request.headers.get(phone_link.HEADER)
-    ):
+    if not phone_link.is_local(request.headers) and not phone_ok:
         raise HTTPException(status_code=403, detail="Host not allowed")
 
     owner_lock.owner_ok.set(owner_lock.verify(request.headers.get("x-ultron-owner")))
@@ -1973,6 +2111,20 @@ def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
     from ultron.server import pilot_mode
 
     return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
+
+
+@ultron_router.post("/v1/ultron/pilot/stop")
+def ultron_pilot_stop(request: Request) -> dict[str, Any]:
+    """Emergency stop for every HUD, including the paired phone.
+
+    Clears any action waiting for a yes, switches Pilot off, and signals the
+    active Pilot run to stop before its next action.
+    """
+    _check(request)
+    from ultron.server import pilot_mode
+
+    _DRAFTS.clear()
+    return pilot_mode.request_stop()
 
 
 @ultron_router.post("/v1/ultron/sentinel")
@@ -2211,7 +2363,14 @@ def ultron_phone_pair(request: Request) -> dict[str, Any]:
     _local_only(request)
     from ultron import phone_link
 
-    return {"paired": True, "key": phone_link.pair(), "address": _tailnet_address()}
+    port = request.url.port or 8000
+    return {
+        "paired": True,
+        "key": phone_link.pair(),
+        "address": _tailnet_address(),
+        "port": port,
+        "serve_command": f"tailscale serve --bg {port}",
+    }
 
 
 @ultron_router.delete("/v1/ultron/phone")
@@ -2275,6 +2434,35 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
         with path.open("a", encoding="utf-8") as f:
             f.writelines(json.dumps(a, ensure_ascii=False) + "\n" for a in added)
     return {"added": len(added)}
+
+
+@ultron_router.get("/v1/ultron/learned")
+def ultron_learned(request: Request, limit: int = 100) -> dict[str, Any]:
+    """What Ultron learned from earlier chats (newest first), for review."""
+    _check(request)
+    from ultron.server import learning_memory
+
+    return {"items": learning_memory.learned_items(max(1, min(limit, 200)))}
+
+
+@ultron_router.post("/v1/ultron/learned/forget")
+def ultron_learned_forget(
+    request: Request, body: dict[str, Any]
+) -> dict[str, int]:
+    """Delete learned items by id, or everything matching a query."""
+    _check(request, json_body=True)
+    from ultron.server import learning_memory
+
+    item_id = body.get("id")
+    try:
+        item_id = int(item_id) if item_id is not None else None
+    except (TypeError, ValueError):
+        item_id = None
+    return {
+        "forgotten": learning_memory.forget_items(
+            str(body.get("query") or ""), item_id
+        )
+    }
 
 
 @ultron_router.get("/v1/ultron/presence")

@@ -1,11 +1,16 @@
 """Phone link: lets the owner's paired phone reach this Ultron from off the PC.
 
-Ultron only answers requests addressed to this PC (localhost). The Android app
-reaches it through Tailscale (`tailscale serve`), so its requests name another
-host. Those are refused unless they carry the pairing key from
+Ultron only answers API requests addressed to this PC (localhost). A phone
+reaches it through Tailscale (`tailscale serve`), so requests name another
+host. API requests are refused unless they carry the pairing key from
 ~/.openjarvis/phone.key in the X-Ultron-Phone header. The key is made on the PC
-(Settings > Phone), shown once to type into the phone, and never committed.
+(Settings > Phone), shown once to pair the phone, and never committed.
 Unpairing deletes it, which locks every phone out at once.
+
+The installable phone web app needs its static shell (HTML, JS, icons and PWA
+manifest) before it can ask for that key, so safe GET/HEAD shell files are
+served without it. No API route is public. A paired phone can only call the
+Ultron assistant, speech and plain chat routes, not the wider desktop API.
 """
 
 from __future__ import annotations
@@ -17,6 +22,25 @@ from ultron.core.paths import get_config_dir
 KEY = get_config_dir() / "phone.key"
 HEADER = "x-ultron-phone"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+# Public shell paths needed to render and install the phone web app. Keep this
+# narrow: any new backend route must remain unavailable without the pairing key.
+_PWA_PATHS = {
+    "/",
+    "/ultron",
+    "/ultron/",
+    "/manifest.webmanifest",
+    "/sw.js",
+    "/registerSW.js",
+    "/favicon.ico",
+    "/apple-touch-icon.png",
+}
+_PWA_PREFIXES = ("/assets/", "/sentinel/", "/support/", "/vision-tracker/")
+# A paired phone is a remote control for the Ultron assistant, not a second
+# desktop API credential. Generic models, managed agents, settings and tools
+# outside these prefixes stay PC-only.
+_PHONE_API_PREFIXES = ("/v1/ultron/", "/v1/speech/")
+_PHONE_API_EXACT = {"/v1/chat/completions"}
 
 
 def paired() -> bool:
@@ -59,26 +83,56 @@ def is_local(headers) -> bool:  # noqa: ANN001  (any mapping with lowercase .get
     )
 
 
-def guard_middleware(app):  # noqa: ANN001, ANN201
-    """ASGI guard: a request addressed to another host needs the pairing key.
+def _is_pwa_shell(scope) -> bool:  # noqa: ANN001
+    """True only for safe static reads needed by the installable phone app."""
+    if scope.get("type") != "http" or scope.get("method") not in ("GET", "HEAD"):
+        return False
+    path = scope.get("path", "")
+    if path in _PWA_PATHS or path.startswith(_PWA_PREFIXES):
+        return True
+    # Vite's generated icon and service-worker runtime files live at the root.
+    return (path.startswith("/pwa-") and path.endswith(".png")) or (
+        path.startswith("/workbox-") and path.endswith(".js")
+    )
 
-    Covers every route (not only /v1/ultron), so `tailscale serve` exposes
-    nothing to the tailnet without the key. CORS preflights never reach here:
-    CORSMiddleware sits outside and answers them itself.
+
+def phone_route_allowed(path: str) -> bool:
+    """Whether a paired phone may call this backend path."""
+    return path in _PHONE_API_EXACT or path.startswith(_PHONE_API_PREFIXES)
+
+
+def guard_middleware(app):  # noqa: ANN001, ANN201
+    """ASGI guard: a remote API request needs the pairing key and a phone route.
+
+    The static PWA shell is readable so a phone can load the pairing screen.
+    Everything else--including non-Ultron API routes--is refused off this PC.
+    CORS preflights never reach here: CORSMiddleware sits outside and answers
+    them itself.
     """
 
     async def guarded(scope, receive, send):  # noqa: ANN001
         if scope["type"] in ("http", "websocket"):
             raw = scope["headers"]
             headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in raw}
-            if not is_local(headers) and not verify(headers.get(HEADER)):
+            if not is_local(headers):
+                path = scope.get("path", "")
+                if _is_pwa_shell(scope):
+                    await app(scope, receive, send)
+                    return
+                if not verify(headers.get(HEADER)):
+                    detail = "Phone not paired"
+                elif not phone_route_allowed(path):
+                    detail = "This route is not available to a paired phone"
+                else:
+                    await app(scope, receive, send)
+                    return
                 if scope["type"] == "websocket":
                     await receive()  # the connect message
                     await send({"type": "websocket.close", "code": 1008})
                     return
                 from starlette.responses import JSONResponse
 
-                await JSONResponse({"detail": "Phone not paired"}, status_code=403)(
+                await JSONResponse({"detail": detail}, status_code=403)(
                     scope, receive, send
                 )
                 return

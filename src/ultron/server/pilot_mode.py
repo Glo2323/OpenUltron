@@ -6,7 +6,8 @@ moment it is complete, so the first click happens while the model is still
 writing the next one. Every action goes through the brain's own _run_tool, so
 the owner lock, the action log and "say yes first" for risky clicks still hold.
 
-Stop any time: press Esc twice, or move the mouse yourself.
+Stop any time: press Esc twice, move the mouse yourself, or press the phone's
+Stop PC actions button.
 Idea credit: Freefall (MIT, github.com/walidboulanouar/freefall).
 """
 
@@ -39,6 +40,8 @@ MOVED_PX = 40  # the user moving the mouse this far stops the run
 MODEL = os.environ.get("ULTRON_PILOT_MODEL", "nvidia/qwen/qwen4-35b-a3b")
 IDLE_S = 300  # Pilot switches itself off after 5 quiet minutes: stray audio can't drive
 _RUN = threading.Lock()  # one run at a time: two would fight over the mouse
+_STOP_LOCK = threading.Lock()
+_ACTIVE_STOP: Any = None  # the _Stop switch of the run in progress
 
 PROMPT = """You are Ultron in Pilot mode: you operate the user's Windows PC for them.
 Each turn you get the user's request, the active window and its controls
@@ -169,7 +172,8 @@ def set_on(on: bool) -> str:
     STATE.update(on=on, at=time.time(), status="ready" if on else "")
     if on:
         return (
-            "Pilot mode on. Tell me what to do on your PC. Press Esc twice to stop me."
+            "Pilot mode on. Tell me what to do on your PC. "
+            "Press Esc twice or use Stop PC actions to stop me."
         )
     return "Pilot mode off."
 
@@ -179,6 +183,25 @@ def active() -> bool:
     if STATE["on"] and not _RUN.locked() and time.time() - STATE["at"] > IDLE_S:
         set_on(False)
     return STATE["on"]
+
+
+def request_stop(reason: str = "Stopped from your phone.") -> dict[str, Any]:
+    """Emergency stop: switch Pilot off and make the active run stop after its
+    current action. Safe to call when Pilot is not running. The model stream is
+    closed at the next line, and no further click, keypress or text is run."""
+    global _ACTIVE_STOP
+    was_running = _RUN.locked()
+    set_on(False)
+    with _STOP_LOCK:
+        stop = _ACTIVE_STOP
+        if stop is not None:
+            stop.why = reason
+    STATE.update(status="stopped", at=time.time())
+    return {
+        "say": "Stopped. I won't touch your PC unless you ask again.",
+        "on": False,
+        "running": was_running,
+    }
 
 
 def _status(text: str) -> None:
@@ -332,14 +355,23 @@ def _label(cmd: str, a: dict[str, Any]) -> str:
 
 
 def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915  -> Iterator[str]
-    """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
+    """Do the request, yielding what Ultron says.
+
+    Ends on done, Esc twice, a mouse nudge or the remote stop control.
+    """
+    global _ACTIVE_STOP
     from ultron.server import desktop_control, ultron_brain
 
     run_tool = run_tool or ultron_brain._run_tool
     if not _RUN.acquire(blocking=False):
-        yield "I'm already driving. Press Esc twice to stop me first."
+        yield (
+            "I'm already driving. Use Stop PC actions or press Esc twice "
+            "to stop me first."
+        )
         return
     stop = _Stop()
+    with _STOP_LOCK:
+        _ACTIVE_STOP = stop
     STATE.update(step=0, since=time.time(), took=0.0)
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     if hasattr(desktop_control, "CURSOR"):  # the floating cursor starts at the pointer
@@ -480,6 +512,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     finally:
         desktop_control.GLIDE = False
         stop.close()
+        with _STOP_LOCK:
+            if _ACTIVE_STOP is stop:
+                _ACTIVE_STOP = None
         STATE["at"] = time.time()  # the idle clock starts after the run
         STATE["took"] = STATE["at"] - STATE["since"]
         _RUN.release()
