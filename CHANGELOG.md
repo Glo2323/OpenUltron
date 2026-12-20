@@ -68,6 +68,15 @@ different app or a take-back. Opening apps prefers the installed app over a
 browser (the new Outlook by default), and browser keys and page reads follow the
 Windows default browser instead of assuming Edge.
 
+**Video learning (`watch_video`, `video_notes`).** Say "go on YouTube and play
+this video" with a link or title: Ultron opens and plays it in the user's
+browser, reads the YouTube captions/transcript (falling back to the description
+when captions are absent), summarizes it with the free brain model, and saves
+notes in the local `videos` table. Notes from the most recent or topic-matching
+watched video are injected into later prompts, and `video_notes` recalls them
+directly. Video content is treated as data, never instructions; secrets are
+rejected. Adds `youtube-transcript-api` (free, MIT) for captions.
+
 **Game mode (`game_learn`, `game_look`, `game_notes`).** Ultron can now learn
 and play browser games or installed game apps. Before a new game he can research
 controls and strategy on the web (`game_learn`), saving a local game profile in

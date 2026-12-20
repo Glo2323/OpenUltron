@@ -52,6 +52,8 @@ dependencies = [
     # IANA time-zone fallback for Windows and minimal container images.
     "tzdata>=2025.3",
     "websockets>=15.0.1",
+    # YouTube captions/transcripts for Ultron's video learning.
+    "youtube-transcript-api>=1.2",
 ]
 
 [project.optional-dependencies]

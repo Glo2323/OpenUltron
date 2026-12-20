@@ -135,6 +135,18 @@ def db() -> sqlite3.Connection:
             last_result TEXT,
             updated REAL
         );
+        CREATE TABLE IF NOT EXISTS videos (
+            video_id TEXT PRIMARY KEY,
+            url TEXT,
+            title TEXT,
+            channel TEXT,
+            summary TEXT,
+            key_points TEXT,
+            lessons TEXT,
+            topics TEXT,
+            transcript TEXT,
+            watched_at REAL
+        );
         CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, due REAL, text TEXT, done INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
         """
