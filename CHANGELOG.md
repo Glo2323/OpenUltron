@@ -18,9 +18,11 @@ subscribes, and Ultron stores the subscription in `ultron.db` behind the existin
 pairing key. When a prompt sent from the phone finishes while the app is closed or
 backgrounded, Ultron pushes a notification with the answer; if it is waiting for
 an approval, the title says **Ultron needs your approval**. Tapping it opens the
-phone HUD. A **Send test notification** button is included. On iPhone the PWA must
-be added to the Home Screen first. PC-only APIs are untouched: all new routes are
-under `/v1/ultron/push/`, already inside the phone's allowed prefix.
+phone HUD. Fired reminders are pushed too, and both reply routes
+(`/reply` and `/reply/stream`) notify. **Send test notification** reports how many
+devices actually accepted the push instead of always claiming success. On iPhone
+the PWA must be added to the Home Screen first. PC-only APIs are untouched: all
+new routes are under `/v1/ultron/push/`, already inside the phone's allowed prefix.
 
 **Vision mode.** Press **Vision mode** (under the core or the eye in the top bar) or
 say "Ultron, vision mode", and your webcam fills the HUD. Show Ultron anything and

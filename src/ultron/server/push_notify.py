@@ -276,13 +276,14 @@ def is_phone_request(request: Any) -> bool:
         return False
 
 
-def _send_finished(title: str, body: str, *, attention: bool) -> None:
+def _short(text: Any, limit: int = 200) -> str:
+    out = " ".join(str(text or "").split()).strip()
+    return out if len(out) <= limit else out[: limit - 3].rsplit(" ", 1)[0] + "..."
+
+
+def _send_finished(title: str, body: str, *, tag: str = "ultron-done") -> None:
     try:
-        result = send(
-            title,
-            body,
-            tag="ultron-approval" if attention else "ultron-done",
-        )
+        result = send(title, body, tag=tag)
         if result["sent"] or result["failed"]:
             logger.info(
                 "Push notification: sent=%s failed=%s removed=%s",
@@ -294,39 +295,41 @@ def _send_finished(title: str, body: str, *, attention: bool) -> None:
         logger.debug("Push notification failed", exc_info=True)
 
 
+def _push(title: str, body: str, tag: str) -> bool:
+    """Start a background push if there is a body and at least one device."""
+    text = _short(body)
+    if not text or not subscriptions():
+        return False
+    threading.Thread(
+        target=_send_finished,
+        args=(_short(title, 80) or "Ultron", text),
+        kwargs={"tag": _short(tag, 60) or "ultron"},
+        daemon=True,
+        name="ultron-push",
+    ).start()
+    return True
+
+
+def notify(title: str, body: str, *, tag: str = "ultron") -> bool:
+    """Push any notification in the background (e.g. a fired reminder)."""
+    return _push(title, body, tag)
+
+
 def notify_phone_done(
     reply: str,
     *,
     needs_attention: bool = False,
     started_at: float | None = None,
 ) -> bool:
-    """Notify the phone after a phone-originated reply, unless it is active.
+    """Notify the phone after a phone-originated reply.
 
+    Always delivered: a poll-based "app is open" check was unreliable because
+    phone timers throttle/stop when the screen locks, so the last poll looked
+    visible just as the user walked away. A push while the app happens to be
+    open is a small redundancy; missing the notification is not.
     Runs the network send in a daemon thread so the reply is never delayed.
     Returns True if a notification send was started.
     """
-    text = " ".join(str(reply or "").split()).strip()
-    if not text:
-        return False
-    if not subscriptions():
-        return False
-    # Always deliver. A poll-based "app is open" check was unreliable: on a
-    # phone the timers throttle/stop when the screen locks, so the last poll
-    # was often still marked visible and the notification was suppressed just
-    # as the user walked away. A push while the app happens to be open is a
-    # small redundancy; missing the notification is not.
     if needs_attention:
-        title = "Ultron needs your approval"
-    else:
-        title = "Ultron finished"
-    body = text
-    if len(body) > 200:
-        body = body[:197].rsplit(" ", 1)[0] + "..."
-    threading.Thread(
-        target=_send_finished,
-        args=(title, body),
-        kwargs={"attention": needs_attention},
-        daemon=True,
-        name="ultron-push",
-    ).start()
-    return True
+        return _push("Ultron needs your approval", reply, "ultron-approval")
+    return _push("Ultron finished", reply, "ultron-done")

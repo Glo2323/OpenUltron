@@ -380,8 +380,16 @@ export function UltronPage() {
 
   const sendTestPush = useCallback(async () => {
     setPushBusy(true);
-    const ok = await testPush().catch(() => false);
-    setPushNote(ok ? 'Test notification sent.' : 'Could not send the test notification.');
+    const result = await testPush().catch(() => null);
+    setPushNote(
+      !result
+        ? 'Could not send the test notification.'
+        : result.subscriptions === 0
+          ? 'No phone is subscribed yet.'
+          : result.sent > 0
+            ? `Test notification sent to ${result.sent} device${result.sent === 1 ? '' : 's'}${result.failed ? ` (${result.failed} failed)` : ''}.`
+            : `The push service rejected the notification (${result.failed} failed).`,
+    );
     setPushBusy(false);
   }, []);
 

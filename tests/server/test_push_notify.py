@@ -103,6 +103,35 @@ def test_send_uses_a_valid_vapid_subject(monkeypatch):
     assert seen["vapid_claims"]["sub"] == "mailto:ultron@openultron.com"
 
 
+def test_generic_notify_pushes_and_truncates(monkeypatch):
+    push_notify.subscribe(_SUB)
+    calls = []
+    monkeypatch.setattr(
+        push_notify, "_send_finished", lambda *a, **k: calls.append((a, k))
+    )
+    long_text = "word " * 80
+    started = push_notify.notify("Ultron reminder", long_text, tag="ultron-reminder")
+    assert started is True
+    title, body = calls[0][0]
+    assert title == "Ultron reminder"
+    assert len(body) <= 200
+    assert calls[0][1]["tag"] == "ultron-reminder"
+
+
+def test_fired_reminder_pushes_the_phone(monkeypatch):
+    from ultron.server import assistant_tools
+
+    events, pushed = [], []
+    monkeypatch.setattr(
+        assistant_tools, "push_event", lambda k, t: events.append((k, t))
+    )
+    monkeypatch.setattr(assistant_tools, "_telegram", lambda _t: None)
+    monkeypatch.setattr(push_notify, "notify", lambda *a, **k: pushed.append((a, k)))
+    assistant_tools._fire_reminder("call the dentist")
+    assert events == [("reminder", "Reminder: call the dentist")]
+    assert pushed[0][0] == ("Ultron reminder", "call the dentist")
+
+
 def test_no_subscription_means_no_push(monkeypatch):
     monkeypatch.setattr(push_notify, "_send_finished", lambda *a, **k: None)
     assert push_notify.notify_phone_done("All done") is False

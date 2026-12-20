@@ -134,11 +134,19 @@ export async function disablePush(): Promise<PushStatus> {
   return pushStatus();
 }
 
-export async function testPush(): Promise<boolean> {
+export type PushResult = {
+  sent: number;
+  failed: number;
+  removed: number;
+  subscriptions: number;
+};
+
+/** Send a test push and report what actually happened, not just that the PC answered. */
+export async function testPush(): Promise<PushResult | null> {
   await step('test:start');
   const r = await api('/v1/ultron/push/test', { method: 'POST' });
   await step('test:result', String(r.status));
-  return r.ok;
+  return r.ok ? ((await r.json()) as PushResult) : null;
 }
 
 /** Only the paired PWA can receive these; the desktop HUD needs no toggle. */
