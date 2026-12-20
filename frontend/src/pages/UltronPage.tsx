@@ -96,7 +96,7 @@ const LOCAL_MODEL = 'qwen3.5:2b';
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
-const HISTORY_LIMIT = 12;
+const HISTORY_LIMIT = 20;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
 const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
@@ -147,8 +147,8 @@ function loadSettings(): Settings {
 function systemPrompt(s: Settings): string {
   const length =
     s.replyStyle === 'short'
-      ? 'Reply in one to three short spoken sentences.'
-      : 'Reply thoroughly but conversationally, in short spoken sentences.';
+      ? 'Answer naturally in one to three short spoken sentences. If the request is ambiguous, ask one brief clarifying question instead of guessing.'
+      : 'Answer thoroughly but conversationally, in short spoken sentences; ask a brief clarifying question if something is unclear.';
   const language =
     s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'

@@ -54,6 +54,55 @@ both append each exchange to `~/.openjarvis/ultron_history.jsonl`, and the HUD
 opens where you left off. Each line has an id, so a retried upload is stored
 once.
 
+**More natural conversation and steadier PC execution.** Chat replies are no
+longer wrapped in a task frame or forced into one-line answers: Ultron answers
+conversationally, asks a short clarifying question when a request is ambiguous,
+and only gets the strict "do only this" execution prompt for actual tasks.
+Tool loops are bounded: a click or type that missed the window forces a fresh
+`desktop_elements` read before another action, an identical call three times in
+a row is refused, a tool that failed for a missing connection is not retried
+with different arguments in the same turn, and getting stuck ends by asking for
+the exact window or button instead of saying "ran out of steps". Confirmations
+accept natural go-aheads ("close it", "bro close all Edge windows") but not a
+different app or a take-back. Opening apps prefers the installed app over a
+browser (the new Outlook by default), and browser keys and page reads follow the
+Windows default browser instead of assuming Edge.
+
+**Better multi-window and long-task handling.** Window reads now cover up to
+200 elements (new Outlook's inline compose controls sit after ~120 inbox rows),
+and the Outlook playbook spells out the exact New event date/time picker and
+draft-email flow. The stale-number guard only blocks numbered clicks/types, so
+a field-based action still works after a miss. New Outlook's process (`olk`)
+and the Office apps are mapped for window lookup. A separate window of the same
+app in front (new Outlook's "New event" or compose window, a second browser
+window) is now the one driven instead of a cached main window, and a specific
+window name such as "New event" can be requested directly. `desktop_scroll`
+scrolls long lists, menus and time pickers by mouse wheel. Planned tasks get a
+larger tool-round budget (30 instead of 16) so an Outlook event can be created
+step by step without running out of steps. `open_app` waits briefly for New
+Outlook's first window (UWP apps start slowly).
+
+**App playbooks for desktop tasks.** When a task names an app, the brain now gets
+a short, task-focused playbook plus the shared desktop navigation method
+(`src/ultron/server/app_guides.py`). Outlook (new and classic) covers finding
+and reading mail, composing with confirmation, and scanning upcoming Calendar
+days for the next meeting; Excel covers the Name Box, entering data, common
+formulas, formatting, sorting, sheets and saving; Teams, Word, File Explorer
+and Windows Settings get shorter guides too. The guide is only added for
+tasks -- plain chat and "what is Excel?" stay conversational. Playbooks are
+injected for a short follow-up when the previous turn named the app.
+
+**Planner and verifier for multi-step tasks.** A request with more than one real
+action ("open Outlook and check my calendar") first gets one small planning call
+that turns it into 1–5 ordered steps, or one clarifying question when a detail
+is missing. The plan is fed into the normal tool loop with an instruction to
+check each result before moving on, and browser prefetch is skipped so it does
+not bias the task toward a page. Before the answer is spoken, a verification
+call compares the plan with what actually ran; if something is missing, Ultron
+gets one more act round instead of claiming success. Both calls are bounded and
+fail open: a model that can't plan or verify keeps the old single-loop behavior,
+and `ULTRON_DISABLE_PLANNER=1` turns them off.
+
 **Ultron learns from your chats.** After each exchange Ultron keeps durable
 notes from *your own* message -- preferences ("from now on, answer in Hindi"),
 stable facts ("my name is ...") and corrections -- plus short lessons from his

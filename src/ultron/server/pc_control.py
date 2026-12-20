@@ -35,6 +35,37 @@ def _running(app: str) -> int | None:
     return app_window(app)
 
 
+def default_browser() -> str:
+    """The user's default browser as a window name ('Chrome', 'Edge', ...).
+
+    Ultron used to assume Edge; on a PC that never uses it, every scroll, tab
+    switch and page read went to the wrong window. The registry association is
+    what Windows itself opens for links.
+    """
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations"
+            r"\http\UserChoice",
+        ) as key:
+            prog = str(winreg.QueryValueEx(key, "ProgId")[0]).lower()
+    except OSError:
+        prog = ""
+    for needle, name in (
+        ("chrome", "Chrome"),
+        ("edge", "Edge"),
+        ("firefox", "Firefox"),
+        ("brave", "Brave"),
+        ("opera", "Opera"),
+        ("vivaldi", "Vivaldi"),
+    ):
+        if needle in prog:
+            return name
+    return "Edge"
+
+
 def _switch_to_tab(site: str) -> bool:
     try:
         from ultron.server.desktop_control import switch_to_tab
@@ -167,11 +198,77 @@ _PROTECTED = {
     "msmpeng",
 }
 
+_APP_NOISE = {
+    "the",
+    "my",
+    "app",
+    "application",
+    "program",
+    "browser",
+}
+_APP_TOKEN_ALIASES = {"vs": "visual", "vscode": "code"}
+
+
+def _app_key(name: str) -> str:
+    """'the Edge browser' -> 'edge'; 'Open the New Outlook app' -> 'new outlook'."""
+    return re.sub(
+        r"^(the|my)\s+|\s+(browser|app|application|program)$", "", name.lower()
+    ).strip()
+
+
+def _app_tokens(name: str) -> set[str]:
+    return {
+        _APP_TOKEN_ALIASES.get(w, w)
+        for w in re.findall(r"[a-z0-9]+", name.lower())
+        if w not in _APP_NOISE
+    }
+
+
+def _window_name(key: str) -> str:
+    """'new outlook' / 'classic outlook' -> 'outlook' for a running-window lookup."""
+    return re.sub(r"^(new|classic|old)\s+", "", key).strip()
+
+
+def _shortcut_match(key: str, shortcuts: dict[str, Path]) -> Path | None:
+    """The Start Menu shortcut for an app, tolerant of word order and noise:
+    'new outlook' finds 'Outlook (new)', 'vs code' finds 'Visual Studio Code'."""
+    if key in shortcuts:
+        return shortcuts[key]
+    want = _app_tokens(key)
+    if not want:
+        return None
+    best: tuple[int, Path] | None = None
+    for name, path in shortcuts.items():
+        have = _app_tokens(name)
+        if not have:
+            continue
+        if want == have:
+            return path
+        if want <= have:
+            score = 90 + len(want)
+        elif have <= want:
+            score = 50 + len(have)
+        else:
+            overlap = len(want & have)
+            if overlap < min(len(want), len(have)):
+                continue
+            score = overlap * 10
+        if best is None or score > best[0]:
+            best = (score, path)
+    return best[1] if best else None
+
+
 _ALIASES = {
     "chrome": "chrome",
     "google chrome": "chrome",
     "edge": "msedge",
     "microsoft edge": "msedge",
+    # New Outlook is the default install; classic stays reachable by its
+    # Start Menu name ("Outlook (classic)").
+    "outlook": "olk",
+    "new outlook": "olk",
+    "outlook new": "olk",
+    "outlook calendar": "olk",
     "notepad": "notepad",
     "calculator": "calc",
     "calc": "calc",
@@ -291,13 +388,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "open_app":
         target = str(args.get("name", "")).strip()
         # "the Edge browser", "Calculator app" -> "edge", "calculator"
-        key = re.sub(
-            r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()
-        ).strip()
+        key = _app_key(target)
+        window = _window_name(key)
         # Already open? Bring it forward rather than start one more copy each time.
-        if not re.search(r"\bnew\b|\banother\b", said, re.I) and (
-            hwnd := _running(key)
-        ):
+        # "the new Outlook" names the app, not a second copy.
+        wants_new = re.search(
+            r"\b(a|another)\s+new\b|\bnew\s+(window|tab|copy|instance)\b", said, re.I
+        )
+        if not wants_new and (hwnd := _running(window)):
             from ultron.server.desktop_control import focus
 
             focus(hwnd)
@@ -305,11 +403,15 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if key in _ALIASES:
             os.startfile(_ALIASES[key])  # noqa: S606 -- fixed allow-list target
             return f"Opened {target}."
-        lnks = _start_menu_shortcuts()
-        hit = lnks.get(key) or next((p for n, p in lnks.items() if key in n), None)
+        hit = _shortcut_match(key, _start_menu_shortcuts())
+        if not hit and window != key:
+            hit = _shortcut_match(window, _start_menu_shortcuts())
         if hit:
             os.startfile(str(hit))  # noqa: S606 -- a Start Menu shortcut
             return f"Opened {hit.stem}."
+        if window in _ALIASES:
+            os.startfile(_ALIASES[window])  # noqa: S606 -- fixed allow-list target
+            return f"Opened {target}."
         return f"I couldn't find an app called {target} in the Start Menu."
 
     if name == "open_website":

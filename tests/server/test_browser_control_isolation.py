@@ -208,6 +208,12 @@ def test_browser_devtools_presses_real_f12_when_desktop_control_on(monkeypatch) 
     pressed: list[str] = []
     fake_desktop = SimpleNamespace(focus=lambda hwnd: True, press=pressed.append)
     monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", fake_desktop)
+    # If the real module was imported earlier, `from ultron.server import
+    # desktop_control` reads the package attribute; patch that too so the test
+    # is order-independent.
+    import ultron.server as ultron_server
+
+    monkeypatch.setattr(ultron_server, "desktop_control", fake_desktop, raising=False)
     monkeypatch.setattr(browser_control, "_ultron_edge_hwnd", lambda: 42)
     monkeypatch.setattr(browser_control, "_confirm_f12_prompt", lambda: None)
     fake_worker = SimpleNamespace(_page=MagicMock())

@@ -112,6 +112,9 @@ def _no_auto_learn_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     extractor calls it directly or removes this env var.
     """
     monkeypatch.setenv("ULTRON_DISABLE_AUTO_LEARN", "1")
+    # The plan/verify calls are extra model requests too; off unless a test
+    # exercises them (by removing this var or stubbing the functions).
+    monkeypatch.setenv("ULTRON_DISABLE_PLANNER", "1")
 
 
 @pytest.fixture(autouse=True)

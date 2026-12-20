@@ -103,6 +103,32 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "desktop_scroll",
+            "description": "Scroll a desktop app window with the mouse wheel to reveal items "
+            "further down or up a long list, menu, time picker or page.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app": {
+                        "type": "string",
+                        "description": "App name, e.g. Outlook, New event, Excel",
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["down", "up"],
+                        "description": "Direction to scroll (default down)",
+                    },
+                    "amount": {
+                        "type": "integer",
+                        "description": "Wheel steps, 1-20 (default 5)",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "desktop_keys",
             "description": "Press a real key or shortcut in a desktop app, e.g. 'f12', 'ctrl+s', 'ctrl+shift+i', 'enter', 'alt+tab'.",
             "parameters": {
@@ -320,7 +346,14 @@ def _window(app: str) -> Any:
     want = (app or "").lower().strip().removesuffix(".exe")
     if not want or want in {"active", "current", "this"}:
         return auto.ControlFromHandle(_front())
-    hwnd = _find_hwnd(want, _APPS.get(want, want))
+    # New Outlook is a UWP app and can take a few seconds to show its first window.
+    tries = 5 if want in {"outlook", "olk", "new outlook"} else 1
+    hwnd = None
+    for i in range(tries):
+        hwnd = _find_hwnd(want, _APPS.get(want, want))
+        if hwnd or i + 1 == tries:
+            break
+        time.sleep(0.4)
     return auto.ControlFromHandle(hwnd) if hwnd else None
 
 
@@ -399,6 +432,17 @@ _APPS = {
     "calculator": "calculatorapp",
     "notepad": "notepad",
     "terminal": "windowsterminal",
+    # New Outlook's process is "olk", not "outlook"; classic stays separate.
+    "outlook": "olk",
+    "new outlook": "olk",
+    "new event": "olk",
+    "classic outlook": "outlook",
+    "teams": "ms-teams",
+    "microsoft teams": "ms-teams",
+    "excel": "excel",
+    "word": "winword",
+    "powerpoint": "powerpnt",
+    "onenote": "onenote",
 }
 
 
@@ -442,10 +486,24 @@ def _windows(exes: set[str]) -> list[int]:
 
 
 def _find_hwnd(want: str, alias: str, min_rank: int = 1) -> int | None:
+    fg = _user32.GetForegroundWindow()
     cached = _HWNDS.get(want) if min_rank == 1 else None
     if cached and _user32.IsWindow(cached) and _user32.IsWindowVisible(cached):
-        return cached
-    fg = _user32.GetForegroundWindow()
+        # A second window of the same app (new Outlook compose/event window,
+        # a new Edge window) may be in front now: don't let the old cached
+        # main window hide it.
+        fg_exe = ""
+        if fg and fg != cached:
+            pid = w.DWORD()
+            _user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+            try:
+                fg_exe = (
+                    psutil.Process(pid.value).name().lower().removesuffix(".exe")
+                )
+            except psutil.Error:
+                fg_exe = ""
+        if not (alias and fg_exe and (fg_exe == alias or alias in fg_exe)):
+            return cached
     exes: dict[int, str] = {}
     best: list[tuple[int, int]] = []  # (rank, hwnd)
 
@@ -477,9 +535,17 @@ def _find_hwnd(want: str, alias: str, min_rank: int = 1) -> int | None:
         # 2: the process only, 1: only the title mentions it.
         title = buf.value.lower()
         exe_hit = exe == alias or bool(alias and alias in exe)
+        # For a generic app name, the app's own window in front is the one being
+        # driven (e.g. a "New event" or "New mail" window of Outlook). A caller
+        # naming that specific window still gets the title match.
+        generic = want not in {"new event"}
         rank = (
-            4
+            6
+            if exe_hit and hwnd == fg and generic
+            else 5
             if exe_hit and want in title
+            else 4
+            if exe_hit and hwnd == fg
             else 3
             if title == want
             else 2
@@ -649,7 +715,9 @@ def _texts(win: Any, limit: int = 15) -> list[str]:
     return out
 
 
-def _elements(win: Any, limit: int = 120) -> list[_El]:
+def _elements(win: Any, limit: int = 200) -> list[_El]:
+    # New Outlook's inline compose pane puts To/Subject/Body/Send after ~120
+    # inbox rows; 120 hid them from the model. 200 covers the whole window.
     return _snapshot(win, fresh=True)[:limit]
 
 
@@ -817,6 +885,38 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     with auto.UIAutomationInitializerInThread():
         app = str(args.get("app", "") or "")
+        if name == "desktop_scroll":
+            win = _window(app)
+            if win is None:
+                return f"I can't see a window for {app}. Is it open?"
+            direction = str(args.get("direction", "down")).lower()
+            try:
+                amount = max(1, min(int(args.get("amount") or 5), 20))
+            except (TypeError, ValueError):
+                amount = 5
+            focus(win.NativeWindowHandle)
+            # Wheel at the focused control (an open list/menu) or window centre.
+            rect = win.BoundingRectangle
+            try:
+                ctrl = auto.GetFocusedControl()
+                if ctrl is not None:
+                    cr = ctrl.BoundingRectangle
+                    if cr.right > cr.left and cr.bottom > cr.top:
+                        rect = cr
+            except Exception:
+                pass
+            _user32.SetCursorPos(
+                int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2)
+            )
+            time.sleep(0.05)
+            delta = 120 if direction == "up" else -120
+            for _ in range(amount):
+                _user32.mouse_event(
+                    0x0800, 0, 0, ctypes.c_uint32(delta & 0xFFFFFFFF), 0
+                )
+                time.sleep(0.04)
+            return f"Scrolled {direction} in {win.Name}."
+
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
             if combo in _RISKY_KEYS:
@@ -893,6 +993,19 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     return f"I couldn't find a field called {field} in {win.Name}."
                 if ctrl.password:
                     return "That's a password field, so I won't type into it. Please type it yourself."
+                if ctrl.type in {
+                    "Button",
+                    "Hyperlink",
+                    "ListItem",
+                    "CheckBox",
+                    "RadioButton",
+                    "MenuItem",
+                    "TabItem",
+                }:
+                    return (
+                        f"“{field}” is a {ctrl.type}, not a text box. To type into an "
+                        "open list or time picker, call desktop_type again without field."
+                    )
                 focus(win.NativeWindowHandle)
                 aim(ctrl)
                 click_at(ctrl.x, ctrl.y)
