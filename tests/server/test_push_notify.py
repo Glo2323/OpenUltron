@@ -56,21 +56,17 @@ def test_unsubscribe_one_and_all():
     assert push_notify.subscription_count() == 0
 
 
-def test_visibility_controls_notification(monkeypatch):
+def test_notification_is_delivered_and_titled(monkeypatch):
     push_notify.subscribe(_SUB)
     calls = []
     monkeypatch.setattr(
         push_notify, "_send_finished", lambda *a, **k: calls.append((a, k))
     )
 
-    # A visible poll means the user is in the app: no redundant push.
+    # Even a recent visible poll must not suppress delivery: phone timers stop
+    # on lock, so the last poll is often stale by the time the reply finishes.
     push_notify.note_phone_poll(visible=True)
     assert push_notify.phone_recently_active()
-    assert push_notify.notify_phone_done("All done") is False
-
-    # Locking the phone or closing the app clears the foreground state.
-    push_notify.note_phone_poll(visible=False)
-    assert not push_notify.phone_recently_active()
     assert push_notify.notify_phone_done("All done") is True
     assert calls[0][0][0] == "Ultron finished"
 
@@ -79,6 +75,13 @@ def test_visibility_controls_notification(monkeypatch):
         "Approve sending this email?", needs_attention=True
     )
     assert calls[1][0][0] == "Ultron needs your approval"
+
+
+def test_visibility_state_tracks_foreground():
+    push_notify.note_phone_poll(visible=True)
+    assert push_notify.phone_recently_active()
+    push_notify.note_phone_poll(visible=False)
+    assert not push_notify.phone_recently_active()
 
 
 def test_no_subscription_means_no_push(monkeypatch):

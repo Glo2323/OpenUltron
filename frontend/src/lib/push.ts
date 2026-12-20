@@ -47,6 +47,15 @@ async function registration(): Promise<ServiceWorkerRegistration | null> {
   return navigator.serviceWorker.ready;
 }
 
+/** Leave a trace on the PC so a failed setup can be diagnosed from here. */
+async function step(name: string, detail = ''): Promise<void> {
+  await api('/v1/ultron/push/step', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step: name, detail }),
+  }).catch(() => undefined);
+}
+
 export async function pushStatus(): Promise<PushStatus> {
   if (!supported()) {
     return { supported: false, permission: 'unsupported', subscribed: false };
@@ -65,27 +74,38 @@ export async function pushStatus(): Promise<PushStatus> {
  * only grant Notification permission from a user gesture).
  */
 export async function enablePush(): Promise<PushStatus> {
-  const reg = await registration();
-  if (!reg) throw new Error('This browser does not support push notifications.');
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') throw new Error('Notification permission was not granted.');
-  const keyResponse = await api('/v1/ultron/push/key');
-  if (!keyResponse.ok) throw new Error('Could not get the notification key from the PC.');
-  const { key } = (await keyResponse.json()) as { key: string };
-  let sub = await reg.pushManager.getSubscription();
-  if (!sub) {
-    sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToArrayBuffer(key),
+  try {
+    await step('enable:start');
+    const reg = await registration();
+    if (!reg) throw new Error('This browser does not support push notifications.');
+    await step('enable:worker-ready');
+    const permission = await Notification.requestPermission();
+    await step('enable:permission', permission);
+    if (permission !== 'granted') throw new Error('Notification permission was not granted.');
+    const keyResponse = await api('/v1/ultron/push/key');
+    await step('enable:key', String(keyResponse.status));
+    if (!keyResponse.ok) throw new Error('Could not get the notification key from the PC.');
+    const { key } = (await keyResponse.json()) as { key: string };
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToArrayBuffer(key),
+      });
+    }
+    await step('enable:subscribed', sub.endpoint.slice(0, 60));
+    const saved = await api('/v1/ultron/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscription: sub.toJSON() }),
     });
+    await step('enable:saved', String(saved.status));
+    if (!saved.ok) throw new Error('The PC did not accept the notification subscription.');
+    return pushStatus();
+  } catch (e) {
+    await step('enable:error', (e as Error).message);
+    throw e;
   }
-  const saved = await api('/v1/ultron/push/subscribe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ subscription: sub.toJSON() }),
-  });
-  if (!saved.ok) throw new Error('The PC did not accept the notification subscription.');
-  return pushStatus();
 }
 
 /** Turn notifications off on this phone and remove them from the PC. */
@@ -104,7 +124,9 @@ export async function disablePush(): Promise<PushStatus> {
 }
 
 export async function testPush(): Promise<boolean> {
+  await step('test:start');
   const r = await api('/v1/ultron/push/test', { method: 'POST' });
+  await step('test:result', String(r.status));
   return r.ok;
 }
 

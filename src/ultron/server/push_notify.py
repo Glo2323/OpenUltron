@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 _POLL_LOCK = threading.Lock()
 _PHONE_POLL = {"at": 0.0, "visible": False}
 _KEY_LOCK = threading.Lock()
+_STEPS_LOCK = threading.Lock()
+_CLIENT_STEPS: list[dict[str, Any]] = []
 
 
 def _vapid_path() -> Path:
@@ -212,6 +214,20 @@ def send(
     return result
 
 
+def client_step(step: str, detail: str = "") -> None:
+    """Record a step from the phone's notification setup, for debugging."""
+    entry = {"at": time.time(), "step": str(step)[:60], "detail": str(detail)[:200]}
+    with _STEPS_LOCK:
+        _CLIENT_STEPS.append(entry)
+        del _CLIENT_STEPS[:-20]
+    logger.info("Phone push setup: %s %s", entry["step"], entry["detail"])
+
+
+def client_steps() -> list[dict[str, Any]]:
+    with _STEPS_LOCK:
+        return list(_CLIENT_STEPS)
+
+
 def send_test() -> dict[str, int]:
     return send(
         "Ultron notifications work",
@@ -287,10 +303,11 @@ def notify_phone_done(
         return False
     if not subscriptions():
         return False
-    # A fresh *visible* phone poll means the user is in the app and already has
-    # the answer; a hidden/closed app needs the push.
-    if phone_recently_active():
-        return False
+    # Always deliver. A poll-based "app is open" check was unreliable: on a
+    # phone the timers throttle/stop when the screen locks, so the last poll
+    # was often still marked visible and the notification was suppressed just
+    # as the user walked away. A push while the app happens to be open is a
+    # small redundancy; missing the notification is not.
     if needs_attention:
         title = "Ultron needs your approval"
     else:

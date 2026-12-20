@@ -3008,12 +3008,25 @@ def ultron_push_test(request: Request) -> dict[str, Any]:
     return push_notify.send_test()
 
 
+@ultron_router.post("/v1/ultron/push/step")
+def ultron_push_step(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Debug trace from the phone's notification setup (pairing key required)."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    push_notify.client_step(str(body.get("step") or ""), str(body.get("detail") or ""))
+    return {"ok": True}
+
+
 @ultron_router.get("/v1/ultron/push/status")
 def ultron_push_status(request: Request) -> dict[str, Any]:
     from ultron.server import push_notify
 
     _check(request)
-    return {"devices": push_notify.subscription_count()}
+    return {
+        "devices": push_notify.subscription_count(),
+        "steps": push_notify.client_steps(),
+    }
 
 
 @ultron_router.get("/v1/ultron/events")
