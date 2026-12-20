@@ -30,6 +30,8 @@ _PHONE_POLL = {"at": 0.0, "visible": False}
 _KEY_LOCK = threading.Lock()
 _STEPS_LOCK = threading.Lock()
 _CLIENT_STEPS: list[dict[str, Any]] = []
+_LAST_LOCK = threading.Lock()
+_LAST_PUSH: dict[str, Any] = {}
 
 
 def _vapid_path() -> Path:
@@ -284,6 +286,16 @@ def _short(text: Any, limit: int = 200) -> str:
 def _send_finished(title: str, body: str, *, tag: str = "ultron-done") -> None:
     try:
         result = send(title, body, tag=tag)
+        with _LAST_LOCK:
+            _LAST_PUSH.clear()
+            _LAST_PUSH.update(
+                at=time.time(),
+                title=title,
+                tag=tag,
+                sent=result["sent"],
+                failed=result["failed"],
+                removed=result["removed"],
+            )
         if result["sent"] or result["failed"]:
             logger.info(
                 "Push notification: sent=%s failed=%s removed=%s",
@@ -293,6 +305,12 @@ def _send_finished(title: str, body: str, *, tag: str = "ultron-done") -> None:
             )
     except Exception:
         logger.debug("Push notification failed", exc_info=True)
+
+
+def last_push() -> dict[str, Any]:
+    """The most recent push attempt (title, sent, failed), for /push/status."""
+    with _LAST_LOCK:
+        return dict(_LAST_PUSH)
 
 
 def _push(title: str, body: str, tag: str) -> bool:

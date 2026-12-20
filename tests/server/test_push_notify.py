@@ -137,6 +137,19 @@ def test_no_subscription_means_no_push(monkeypatch):
     assert push_notify.notify_phone_done("All done") is False
 
 
+def test_last_push_records_the_result(monkeypatch):
+    monkeypatch.setattr(
+        push_notify,
+        "send",
+        lambda *a, **k: {"sent": 1, "failed": 0, "removed": 0, "subscriptions": 1},
+    )
+    push_notify._send_finished("Ultron reminder", "stretch", tag="ultron-reminder")
+    last = push_notify.last_push()
+    assert last["title"] == "Ultron reminder"
+    assert last["tag"] == "ultron-reminder"
+    assert (last["sent"], last["failed"]) == (1, 0)
+
+
 def test_phone_request_checks_pairing_key(monkeypatch):
     class Req:
         headers = {}

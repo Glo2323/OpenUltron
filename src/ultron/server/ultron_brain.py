@@ -3030,6 +3030,7 @@ def ultron_push_status(request: Request) -> dict[str, Any]:
     return {
         "devices": push_notify.subscription_count(),
         "steps": push_notify.client_steps(),
+        "last": push_notify.last_push(),
     }
 
 
