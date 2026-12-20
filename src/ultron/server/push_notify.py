@@ -195,19 +195,26 @@ def send(
                 subscription_info=info,
                 data=payload,
                 vapid_private_key=key_path,
-                vapid_claims={"sub": "mailto:ultron@localhost"},
+                # Apple's push service rejects domains like "localhost" with
+                # 403 BadJwtToken; the subject only needs a valid mailto form.
+                vapid_claims={"sub": "mailto:ultron@openultron.com"},
                 ttl=300,
                 timeout=15,
             )
             result["sent"] += 1
         except WebPushException as exc:
-            code = getattr(getattr(exc, "response", None), "status_code", None)
+            response = getattr(exc, "response", None)
+            code = getattr(response, "status_code", None)
             if code in (404, 410):
                 _remove_endpoint(sub["endpoint"])
                 result["removed"] += 1
             else:
                 result["failed"] += 1
-            logger.debug("Web push failed (%s): %s", code, exc)
+            logger.warning(
+                "Web push failed (%s): %s",
+                code,
+                (getattr(response, "text", "") or str(exc))[:300],
+            )
         except Exception as exc:
             result["failed"] += 1
             logger.debug("Web push failed: %s", exc)

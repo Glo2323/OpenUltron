@@ -84,6 +84,25 @@ def test_visibility_state_tracks_foreground():
     assert not push_notify.phone_recently_active()
 
 
+def test_send_uses_a_valid_vapid_subject(monkeypatch):
+    push_notify.subscribe(_SUB)
+    seen = {}
+
+    def fake(subscription_info, data, **kwargs):
+        seen.update(kwargs)
+        return "ok"
+
+    monkeypatch.setattr("pywebpush.webpush", fake)
+    result = push_notify.send("Ultron", "Done")
+    assert result == {
+        "sent": 1,
+        "failed": 0,
+        "removed": 0,
+        "subscriptions": 1,
+    }
+    assert seen["vapid_claims"]["sub"] == "mailto:ultron@openultron.com"
+
+
 def test_no_subscription_means_no_push(monkeypatch):
     monkeypatch.setattr(push_notify, "_send_finished", lambda *a, **k: None)
     assert push_notify.notify_phone_done("All done") is False
