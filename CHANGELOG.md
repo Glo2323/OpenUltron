@@ -68,6 +68,16 @@ different app or a take-back. Opening apps prefers the installed app over a
 browser (the new Outlook by default), and browser keys and page reads follow the
 Windows default browser instead of assuming Edge.
 
+**OpenCode bridge (`ask_opencode`).** Ultron can now send a prompt to the
+OpenCode coding agent on this PC and read its answer. The bridge
+(`src/ultron/server/opencode_bridge.py`) finds the local OpenCode CLI, keeps one
+helper session in `~/.openjarvis/opencode_bridge.json`, runs it without a shell
+and returns only the assistant's text. `plan` mode is read-only and the
+default; `build` mode (with `--auto`) is allowed only when the user's own
+message explicitly asks OpenCode to edit or run something. Ultron treats the
+answer as information and can act on it with his own tools as the user
+instructed, while the usual safety rules still apply.
+
 **Better multi-window and long-task handling.** Window reads now cover up to
 200 elements (new Outlook's inline compose controls sit after ~120 inbox rows),
 and the Outlook playbook spells out the exact New event date/time picker and
