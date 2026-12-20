@@ -68,6 +68,19 @@ different app or a take-back. Opening apps prefers the installed app over a
 browser (the new Outlook by default), and browser keys and page reads follow the
 Windows default browser instead of assuming Edge.
 
+**Game mode (`game_learn`, `game_look`, `game_notes`).** Ultron can now learn
+and play browser games or installed game apps. Before a new game he can research
+controls and strategy on the web (`game_learn`), saving a local game profile in
+`ultron.db` (`games` table: platform, URL/app, controls, strategy, lessons, last
+result). During play he can look at the game screen with `game_look` — a cropped
+window screenshot goes to the free OmniRoute vision model (with a local vision
+fallback; `ULTRON_GAME_LOOK_LOCAL=1` forces local) and returns what is on the
+screen before every move. Saved profiles and the play method are injected into
+later prompts when that game is mentioned. After playing he records lessons and
+results with `game_notes`, so experience carries into future sessions. Safety:
+no purchases, no passwords, no sign-in changes, and web research is treated as
+facts rather than instructions.
+
 **OpenCode bridge (`ask_opencode`).** Ultron can now send a prompt to the
 OpenCode coding agent on this PC and read its answer. The bridge
 (`src/ultron/server/opencode_bridge.py`) finds the local OpenCode CLI, keeps one

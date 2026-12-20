@@ -446,6 +446,17 @@ _GUARD_BUGBOUNTY = (
     "asks the user first), bugbounty_findings and bugbounty_report. Only ever test hosts the user put in scope; "
     "the tools refuse anything out of scope, and you never submit a report automatically. "
 )
+_GUARD_GAME = (
+    "For games (browser or desktop app) use game_learn, game_look, game_notes, "
+    "open_website/open_app and desktop_keys/desktop_click/desktop_point: read the "
+    "screen after every move rather than guessing, never buy anything or enter "
+    "passwords, and save lessons/result with game_notes after playing. "
+)
+_GUARD_GAME_NO_DESKTOP = (
+    "For browser games use game_learn, game_look, game_notes and the browser tools: "
+    "read the screen after every move rather than guessing, never buy anything or "
+    "enter passwords, and save lessons/result with game_notes after playing. "
+)
 _GUARD_OUTRO = (
     "You can change your own code: when the user wants something added, changed or fixed in "
     "Ultron itself (a button, the desktop app, the HUD, your voice, your tools, how you behave), "
@@ -500,11 +511,13 @@ def _bugbounty_enabled() -> bool:
 
 
 def _guard_prompt() -> str:
+    desktop = desktop_control_enabled()
     return (
         _GUARD_INTRO
-        + (_GUARD_DESKTOP if desktop_control_enabled() else "")
+        + (_GUARD_DESKTOP if desktop else "")
         + _GUARD_CORE_TOOLS
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
+        + (_GUARD_GAME if desktop else _GUARD_GAME_NO_DESKTOP)
         + _GUARD_OUTRO
     )
 
@@ -516,6 +529,7 @@ def _modules() -> tuple[Any, ...]:
     from ultron.server import (
         assistant_tools,
         browser_control,
+        game_mode,
         opencode_bridge,
         pc_control,
         self_dev,
@@ -529,6 +543,7 @@ def _modules() -> tuple[Any, ...]:
         sentinel_mode,
         self_dev,
         opencode_bridge,
+        game_mode,
     ]
     if desktop_control_enabled():
         from ultron.server import desktop_control
@@ -1051,7 +1066,9 @@ _TOOL_INTENT = re.compile(
     r"\b(remind\w*|calendar|meetings?|schedule|appointments?|e-?mails?|gmail|inbox|"
     r"draft|send (it|them|the)|weather|forecast|news|headlines?|price|score|stocks?|"
     r"latest|look up|remember|forget|recall|clipboard|screen|files?|volume|brightness|"
-    r"bug ?bounty|self.?dev|restart yourself|test yourself)\b",
+    r"bug ?bounty|self.?dev|restart yourself|test yourself|"
+    r"video ?games?|browser games?|board ?games?|gaming|game app|play games?|"
+    r"learn (?:to|how to) play|chess|solitaire|2048|sudoku|minecraft|roblox)\b",
     re.I,
 )
 
@@ -1689,7 +1706,8 @@ Return ONLY a JSON object:
 Rules:
 - 1 to 5 steps, in order, each a single action.
 - Prefer the installed desktop app (Outlook, Teams, Word, Excel) over a browser.
-- If a detail you need is missing (which file, person, date, window), put ONE short question in "ask" and leave "steps" empty.
+- Ultron's notes, memory, game profiles and web search are built-in tools (game_learn, game_notes, remember, web_search); never ask the user which app or file stores them.
+- If a real user detail is missing (which file, person, date, window, game), put ONE short question in "ask" and leave "steps" empty; otherwise plan with the tools available.
 - Never include passwords, codes, keys or card numbers.
 - Do not answer the request or do it yourself; only plan it."""
 
@@ -1937,7 +1955,7 @@ def _reply_events(
         if facts
         else ""
     )
-    from ultron.server import app_guides, learning_memory
+    from ultron.server import app_guides, game_mode, learning_memory
 
     learned = learning_memory.context()
     said_before = [
@@ -1945,14 +1963,16 @@ def _reply_events(
         for m in messages[:-1]
         if m.get("role") == "user" and isinstance(m.get("content"), str)
     ]
+    recent_text = " | ".join(said_before[-2:])
     guide = (
-        app_guides.context(last, " | ".join(said_before[-2:]))
+        app_guides.context(last, recent_text)
         if desktop_control_enabled() and _is_task(last)
         else ""
     )
+    game_guide = game_mode.context(last, recent_text)
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{learned}{guide}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{learned}{guide}{game_guide}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
     }
     convo = [guard, *messages]
     if desktop_control_enabled() and _PC_TASK.search(last):
