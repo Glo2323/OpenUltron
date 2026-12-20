@@ -68,6 +68,16 @@ different app or a take-back. Opening apps prefers the installed app over a
 browser (the new Outlook by default), and browser keys and page reads follow the
 Windows default browser instead of assuming Edge.
 
+**Reliable Outlook meeting scheduling (`schedule_meeting`).** A deterministic
+UI-automation tool (`src/ultron/server/meeting_scheduler.py`) handles Outlook
+meetings instead of making the model click through New event step by step. It
+opens new Outlook, switches to Calendar, fills title/date/start/end, supports a
+weekly recurring series with chosen weekdays and an end date (default one year
+when omitted or `none` for no end date), and saves. No attendees or invitations
+are added, and it never asks for an attendee's email unless one was requested.
+Live-verified by scheduling "Call Mom" every Monday and Thursday 5:30–6:00 PM
+until 21 Dec 2027 and seeing it on the Outlook calendar.
+
 **Video learning (`watch_video`, `video_notes`).** Say "go on YouTube and play
 this video" with a link or title: Ultron opens and plays it in the user's
 browser, reads the YouTube captions/transcript (falling back to the description

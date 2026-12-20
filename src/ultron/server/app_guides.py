@@ -62,7 +62,9 @@ GUIDES: dict[str, str] = {
   not only today. Use the date picker / "Go to date" or the next-week view for "next week".
   Click an event to see its exact start/end, attendees, location and Teams link. Read the
   exact times from the event; never invent or estimate them.
-- New event: clicking "New event" opens a separate window titled "New event - Calendar -
+- New event: for scheduling any meeting, first prefer the schedule_meeting tool; it
+  drives the New event window and repeat controls itself. If you must do it by hand:
+  clicking "New event" opens a separate window titled "New event - Calendar -
   account". Read and act on it with app "New event" (not "Outlook"). Click Edit "Add title"
   and type the title; click the date/time button (e.g. "Sun 12/20/2026 1:00 AM - 1:30 AM").
   The picker shows Button "Start date", "Start time" and "End time". Click Start date and
