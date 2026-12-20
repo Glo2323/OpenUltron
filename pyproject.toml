@@ -54,6 +54,10 @@ dependencies = [
     "websockets>=15.0.1",
     # YouTube captions/transcripts for Ultron's video learning.
     "youtube-transcript-api>=1.2",
+    # Free Web Push (no paid gateway) for phone notifications from the PWA.
+    "pywebpush>=2.5",
+    "py-vapid>=1.9",
+    "cryptography>=43",
 ]
 
 [project.optional-dependencies]

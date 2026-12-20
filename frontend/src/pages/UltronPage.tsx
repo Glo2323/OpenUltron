@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router';
 import { Check, ChevronDown, Copy, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onNativePhone, onPhone, saveLink, setupLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
+import { disablePush, enablePush, pushAvailable, pushStatus, testPush, type PushStatus } from '../lib/push';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
@@ -315,6 +316,9 @@ export function UltronPage() {
   // Phone app: 'synced' = the PC answers (its brain, voice, history); else 'standalone'.
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
+  const [pushState, setPushState] = useState<PushStatus | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNote, setPushNote] = useState('');
   const [pairing, setPairing] = useState<{ key: string; address: string | null; serve_command: string } | null>(null);
   const [copied, setCopied] = useState('');
   const copyText = useCallback((text: string, which: string) => {
@@ -350,6 +354,37 @@ export function UltronPage() {
     const id = setInterval(() => void checkLink().then((ok) => setLinkState(ok ? 'synced' : 'standalone')), 15000);
     return () => clearInterval(id);
   }, [relink]);
+
+  // Notifications: show whether this phone is subscribed. iOS needs the PWA
+  // added to the home screen before Web Push is available.
+  useEffect(() => {
+    if (!pushAvailable()) return;
+    let alive = true;
+    const load = () => void pushStatus().then((s) => alive && setPushState(s)).catch(() => undefined);
+    load();
+    const id = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(id); };
+  }, [link]);
+
+  const togglePush = useCallback(async () => {
+    setPushBusy(true);
+    setPushNote('');
+    try {
+      setPushState(await (pushState?.subscribed ? disablePush() : enablePush()));
+    } catch (e) {
+      setPushNote((e as Error).message);
+    } finally {
+      setPushBusy(false);
+    }
+  }, [pushState]);
+
+  const sendTestPush = useCallback(async () => {
+    setPushBusy(true);
+    const ok = await testPush().catch(() => false);
+    setPushNote(ok ? 'Test notification sent.' : 'Could not send the test notification.');
+    setPushBusy(false);
+  }, []);
+
   const [draft, setDraft] = useState('');
   // Owner lock: when on, only this window can change or restart Ultron.
   const [locked, setLocked] = useState(() => !!localStorage.getItem('ultron.owner'));
@@ -1095,7 +1130,10 @@ export function UltronPage() {
     const tick = () => {
       // While the setup records your voice the desktop app must not answer it either.
       const listening = streamRef.current || tourRef.current !== null ? 1 : 0;
-      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
+      // The PC uses this to decide whether to push: only a foreground phone
+      // poll (visible=1) suppresses a notification for a finished reply.
+      const visible = document.visibilityState === 'visible' ? 1 : 0;
+      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}&visible=${visible}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d?.look === 'humanoid' || d?.look === 'orb') setLookState(d.look);
@@ -1117,8 +1155,11 @@ export function UltronPage() {
     };
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
+    // Tell the PC immediately when the app is locked or backgrounded, instead
+    // of waiting up to 4 s for the next poll.
+    document.addEventListener('visibilitychange', tick);
     const id = setInterval(tick, 4000);
-    return () => clearInterval(id);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', tick); };
   }, [announce, say, link]);
 
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
@@ -2110,6 +2151,32 @@ export function UltronPage() {
                     <button className="jv-reset jv-stop-btn" onClick={() => void stopPilot()}>
                       Stop PC actions now
                     </button>
+                  )}
+                  {!onNativePhone() && link === 'synced' && (
+                    <>
+                      <button
+                        className="jv-reset"
+                        disabled={pushBusy || pushState?.supported === false}
+                        onClick={() => void togglePush()}
+                      >
+                        {pushBusy
+                          ? 'Working…'
+                          : pushState?.subscribed
+                            ? 'Turn off notifications'
+                            : 'Notify me when Ultron is done'}
+                      </button>
+                      {pushState?.subscribed && (
+                        <button className="jv-reset" disabled={pushBusy} onClick={() => void sendTestPush()}>
+                          Send test notification
+                        </button>
+                      )}
+                      <p className="jv-hint">
+                        {pushState?.subscribed
+                          ? 'Ultron will notify you here when a phone prompt finishes while this app is closed or in the background.'
+                          : 'Get a phone notification when a prompt finishes while you are not in the app. On iPhone, add this app to your Home Screen first.'}
+                      </p>
+                      {pushNote && <p className="jv-hint">{pushNote}</p>}
+                    </>
                   )}
                   {onNativePhone() && (
                     <>

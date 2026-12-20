@@ -41,6 +41,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Web Push / notificationclick handlers live in the public folder so
+        // they survive service-worker regenerations on every build.
+        importScripts: ['sw-push.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
         // Desktop-only lazy chunks are large (~1.4 MB raw). Keep them out of
         // the install-time precache so a phone does not download them; they

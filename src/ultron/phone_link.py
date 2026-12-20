@@ -31,6 +31,7 @@ _PWA_PATHS = {
     "/ultron/",
     "/manifest.webmanifest",
     "/sw.js",
+    "/sw-push.js",  # imported by the generated service worker itself
     "/registerSW.js",
     "/favicon.ico",
     "/apple-touch-icon.png",

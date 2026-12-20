@@ -471,6 +471,14 @@ _GUARD_MEETINGS = (
     "unless the user explicitly asked to invite someone. Use add_calendar_event only "
     "for a connected Google Calendar. "
 )
+_GUARD_PHONE = (
+    "Your paired phone can get browser notifications when a prompt finishes. In the "
+    "phone app open Settings > Phone > 'Notify me when Ultron is done' (on iPhone add "
+    "the app to the Home Screen first), then 'Send test notification'. You already "
+    "notify the phone automatically when a phone prompt finishes while the app is "
+    "closed or in the background, and say 'Ultron needs your approval' when you are "
+    "waiting for the user. Never claim you cannot notify the phone. "
+)
 _GUARD_OUTRO = (
     "You can change your own code: when the user wants something added, changed or fixed in "
     "Ultron itself (a button, the desktop app, the HUD, your voice, your tools, how you behave), "
@@ -534,6 +542,7 @@ def _guard_prompt() -> str:
         + (_GUARD_GAME if desktop else _GUARD_GAME_NO_DESKTOP)
         + _GUARD_VIDEO
         + _GUARD_MEETINGS
+        + _GUARD_PHONE
         + _GUARD_OUTRO
     )
 
@@ -2462,11 +2471,18 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     in so the HUD orb can show thinking effort and tool use.
     """
     _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    # Only prompts sent from the paired phone need a phone notification. Capture
+    # this before streaming: the generator runs after the request may be gone.
+    phone_prompt = push_notify.is_phone_request(request)
+    started = time.time()
 
     def body():
         from ultron.server import assistant_tools
 
         said = ""  # each sentence is remembered as soon as it's complete
+        full = ""  # the whole answer, for the phone notification
         try:
             messages = req.messages
             from ultron.server import vision_mode
@@ -2493,6 +2509,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             for item in reply_events(req.conversation_id, messages):
                 if isinstance(item, str):
                     said += item
+                    full += item
                     if re.search(r"[.!?।]\s*$", said):
                         assistant_tools.remember_said(said)
                         said = ""
@@ -2506,6 +2523,14 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             yield " Sorry, something went wrong there."
         finally:
             assistant_tools.remember_said(said)
+            if phone_prompt:
+                # An approval draft means Ultron is waiting for the user; any
+                # other finished reply just says the work is done.
+                push_notify.notify_phone_done(
+                    full,
+                    needs_attention=req.conversation_id in _DRAFTS,
+                    started_at=started,
+                )
 
     return StreamingResponse(
         body(),
@@ -2941,16 +2966,74 @@ def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any
     return {"ok": True}
 
 
+@ultron_router.get("/v1/ultron/push/key")
+def ultron_push_key(request: Request) -> dict[str, Any]:
+    """VAPID public key the PWA needs to subscribe to browser push."""
+    _check(request)
+    from ultron.server import push_notify
+
+    return {"key": push_notify.public_key()}
+
+
+@ultron_router.post("/v1/ultron/push/subscribe")
+def ultron_push_subscribe(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Save a phone's Web Push subscription so Ultron can notify it later."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    count = push_notify.subscribe(
+        body.get("subscription"), request.headers.get("user-agent", "")
+    )
+    return {"ok": True, "devices": count}
+
+
+@ultron_router.post("/v1/ultron/push/unsubscribe")
+def ultron_push_unsubscribe(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Remove one (or all when ``all`` is true) stored push subscriptions."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    removed = push_notify.unsubscribe(
+        str(body.get("endpoint") or ""), all_devices=bool(body.get("all"))
+    )
+    return {"ok": True, "removed": removed}
+
+
+@ultron_router.post("/v1/ultron/push/test")
+def ultron_push_test(request: Request) -> dict[str, Any]:
+    """Send a test notification to every registered phone."""
+    _check(request)
+    from ultron.server import push_notify
+
+    return push_notify.send_test()
+
+
+@ultron_router.get("/v1/ultron/push/status")
+def ultron_push_status(request: Request) -> dict[str, Any]:
+    from ultron.server import push_notify
+
+    _check(request)
+    return {"devices": push_notify.subscription_count()}
+
+
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
-    request: Request, client: str = "hud", listening: bool = False
+    request: Request,
+    client: str = "hud",
+    listening: bool = False,
+    visible: bool = True,
 ) -> dict[str, Any]:
     """Reminders / morning brief waiting to be spoken. The HUD reports when it
     is listening so the background desktop app pauses its own mic (no double answers)."""
     _check(request)
     import time as _time
 
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, push_notify
+
+    # The phone app polls this route every few seconds. A visible tab means the
+    # user is in the app and does not need a push; a hidden/closed app does.
+    if push_notify.is_phone_request(request):
+        push_notify.note_phone_poll(visible)
 
     if client == "hud" and listening:
         assistant_tools._HUD_LISTENING["at"] = _time.time()
