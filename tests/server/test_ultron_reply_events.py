@@ -138,6 +138,21 @@ def test_pc_reply_does_not_notify(brain, monkeypatch):
     assert calls == []
 
 
+def test_phone_reply_endpoint_notifies_too(brain, monkeypatch):
+    monkeypatch.setattr(brain, "_chat_stream", _script(0))
+    calls = []
+    monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: True)
+    monkeypatch.setattr(
+        push_notify,
+        "notify_phone_done",
+        lambda reply, **kw: calls.append((reply, kw)),
+    )
+    r = _client().post("/v1/ultron/reply", json={"messages": MSGS})
+    assert r.status_code == 200
+    assert r.json()["text"].strip() == "Here you go, sir."
+    assert calls and "Here you go, sir." in calls[0][0]
+
+
 def test_events_report_phone_visibility(brain, monkeypatch):
     seen = []
     monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: True)

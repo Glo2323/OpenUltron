@@ -2457,9 +2457,13 @@ def ultron_apps(request: Request, day: str = "today") -> dict[str, Any]:
 def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     _check(request, json_body=True)
     text, pending = reply(req.conversation_id, req.messages)
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, push_notify
 
     assistant_tools.remember_said(text)
+    # Same phone notification as the streaming route: the answer is ready, and
+    # a pending draft means Ultron is waiting on the user.
+    if push_notify.is_phone_request(request):
+        push_notify.notify_phone_done(text, needs_attention=pending)
     return {"text": text, "draft_pending": pending}
 
 
