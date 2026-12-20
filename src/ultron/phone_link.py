@@ -27,6 +27,8 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 # narrow: any new backend route must remain unavailable without the pairing key.
 _PWA_PATHS = {
     "/",
+    "/index.html",  # Workbox precaches it without the phone key; a 403 here
+    # prevents the service worker from installing, which breaks Web Push.
     "/ultron",
     "/ultron/",
     "/manifest.webmanifest",

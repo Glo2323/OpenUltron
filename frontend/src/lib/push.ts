@@ -44,7 +44,18 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
 
 async function registration(): Promise<ServiceWorkerRegistration | null> {
   if (!supported()) return null;
-  return navigator.serviceWorker.ready;
+  let reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  // `ready` waits for an *active* worker forever if installation failed (for
+  // example a precached file was refused). Fail visibly instead of hanging on
+  // "Working…" so the problem can be diagnosed.
+  await Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Service worker did not become ready')), 8000),
+    ),
+  ]);
+  return reg;
 }
 
 /** Leave a trace on the PC so a failed setup can be diagnosed from here. */

@@ -67,6 +67,7 @@ def test_phone_gets_only_shell_without_key(client):
     assert client.get("/assets/app.js", headers=PHONE).status_code == 200
     for path in (
         "/ultron",
+        "/index.html",  # the service worker precaches this without a key
         "/manifest.webmanifest",
         "/sw.js",
         "/registerSW.js",
