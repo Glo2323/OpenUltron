@@ -142,6 +142,12 @@ export type PushResult = {
 };
 
 /** Send a test push and report what actually happened, not just that the PC answered. */
+/** How many devices the PC has registered, plus the last push it attempted. */
+export async function serverPushStatus(): Promise<{ devices: number; last?: PushResult & { title?: string } } | null> {
+  const r = await api('/v1/ultron/push/status');
+  return r.ok ? await r.json() : null;
+}
+
 export async function testPush(): Promise<PushResult | null> {
   await step('test:start');
   const r = await api('/v1/ultron/push/test', { method: 'POST' });

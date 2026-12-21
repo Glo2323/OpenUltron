@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router';
 import { Check, ChevronDown, Copy, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onNativePhone, onPhone, saveLink, setupLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
-import { disablePush, enablePush, pushAvailable, pushStatus, testPush, type PushStatus } from '../lib/push';
+import { disablePush, enablePush, pushAvailable, pushStatus, serverPushStatus, testPush, type PushStatus } from '../lib/push';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
@@ -317,6 +317,7 @@ export function UltronPage() {
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
   const [pushState, setPushState] = useState<PushStatus | null>(null);
+  const [pushDevices, setPushDevices] = useState<number | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushNote, setPushNote] = useState('');
   const [pairing, setPairing] = useState<{ key: string; address: string | null; serve_command: string } | null>(null);
@@ -360,7 +361,14 @@ export function UltronPage() {
   useEffect(() => {
     if (!pushAvailable()) return;
     let alive = true;
-    const load = () => void pushStatus().then((s) => alive && setPushState(s)).catch(() => undefined);
+    const load = () => {
+      void pushStatus().then((s) => alive && setPushState(s)).catch(() => undefined);
+      // The PC's count catches a subscription lost on its side (DB reset,
+      // unsubscribed elsewhere) even when the phone still has one locally.
+      void serverPushStatus()
+        .then((s) => alive && setPushDevices(s ? s.devices : null))
+        .catch(() => undefined);
+    };
     load();
     const id = setInterval(load, 15000);
     return () => { alive = false; clearInterval(id); };
@@ -2180,9 +2188,14 @@ export function UltronPage() {
                       )}
                       <p className="jv-hint">
                         {pushState?.subscribed
-                          ? 'Ultron will notify you here when a phone prompt finishes while this app is closed or in the background.'
+                          ? `Ultron will notify you here when a phone prompt finishes while this app is closed or in the background.${pushDevices !== null ? ` Registered on the PC: ${pushDevices} device${pushDevices === 1 ? '' : 's'}.` : ''}`
                           : 'Get a phone notification when a prompt finishes while you are not in the app. On iPhone, add this app to your Home Screen first.'}
                       </p>
+                      {pushState?.subscribed && pushDevices === 0 && (
+                        <p className="jv-hint">
+                          The PC has no subscription for this phone: turn notifications off and on again.
+                        </p>
+                      )}
                       {pushNote && <p className="jv-hint">{pushNote}</p>}
                     </>
                   )}
