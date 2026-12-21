@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import importlib
 
+import pytest
 from click.testing import CliRunner
 
 from ultron.cli import cli
+
+
+def _require_native_memory() -> None:
+    """These tests build the sqlite memory backend, which needs the native extension."""
+    from ultron._rust_bridge import RUST_AVAILABLE
+
+    if not RUST_AVAILABLE:
+        pytest.skip("the native openjarvis_rust extension is not installed")
 
 
 def test_ask_no_context_flag():
@@ -35,6 +44,7 @@ def test_get_memory_backend_returns_backend_even_when_empty(
     which is the kind of ambiguity that leads to silent grounding
     failures downstream.
     """
+    _require_native_memory()
     from ultron.core.config import MemoryConfig, UltronConfig
     from ultron.core.registry import MemoryRegistry
     from ultron.tools.storage.sqlite import SQLiteMemory
@@ -61,6 +71,7 @@ def test_get_memory_backend_returns_backend_with_docs(
     monkeypatch,
 ):
     """_get_memory_backend returns a backend when docs exist."""
+    _require_native_memory()
     from ultron.core.config import MemoryConfig, UltronConfig
     from ultron.core.registry import MemoryRegistry
     from ultron.tools.storage.sqlite import SQLiteMemory

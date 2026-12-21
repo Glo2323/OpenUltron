@@ -13,6 +13,10 @@ from ultron.tools.storage.sqlite import SQLiteMemory
 
 
 def _make_sqlite(tmp_path):
+    from ultron._rust_bridge import RUST_AVAILABLE
+
+    if not RUST_AVAILABLE:
+        pytest.skip("the native openjarvis_rust extension is not installed")
     if not MemoryRegistry.contains("sqlite"):
         MemoryRegistry.register_value("sqlite", SQLiteMemory)
     return SQLiteMemory(db_path=tmp_path / "test.db")

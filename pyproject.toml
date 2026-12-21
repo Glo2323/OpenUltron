@@ -294,6 +294,9 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Live/external suites need engines, credentials, datasets or network access.
+# They are opt-in (`pytest -m live`) instead of failing a normal local run.
+addopts = "-m 'not live and not live_channel and not live_external and not cloud and not hub and not modal'"
 markers = [
     "amd: requires AMD GPU",
     "apple: requires Apple Silicon",

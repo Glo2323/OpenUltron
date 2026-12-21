@@ -3,6 +3,7 @@
 import json
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -40,19 +41,23 @@ def _docker_json_instruction(name: str) -> list[str]:
 
 
 def _run_fake_ultron(tmp_path: Path, argv: list[str]) -> list[str]:
-    """Run an argv assembled with Docker's exec-form ENTRYPOINT semantics."""
-    fake_ultron = tmp_path / "ultron"
+    """Run an argv assembled with Docker's exec-form ENTRYPOINT semantics.
+
+    A Python script stands in for the container executable: Windows cannot
+    execute an extension-less ``#!/bin/sh`` file, and this checks argv, not sh.
+    """
+    fake_ultron = tmp_path / "ultron.py"
     fake_ultron.write_text(
-        "#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
+        "import sys\nsys.stdout.write('\\0'.join(sys.argv[1:]))\n",
         encoding="utf-8",
     )
-    fake_ultron.chmod(0o755)
     completed = subprocess.run(
-        [str(fake_ultron), *argv[1:]],
+        [sys.executable, str(fake_ultron), *argv[1:]],
         check=True,
         capture_output=True,
+        text=True,
     )
-    return completed.stdout.rstrip(b"\0").decode().split("\0")
+    return completed.stdout.split("\0") if completed.stdout else []
 
 
 def test_render_selects_cloud_engine_through_the_serve_cli(tmp_path: Path) -> None:

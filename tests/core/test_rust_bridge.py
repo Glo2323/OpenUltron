@@ -12,8 +12,10 @@ class TestGetRustModule:
 
     def test_returns_rust_module(self):
         """get_rust_module() returns the openjarvis_rust module."""
-        from ultron._rust_bridge import get_rust_module
+        from ultron._rust_bridge import RUST_AVAILABLE, get_rust_module
 
+        if not RUST_AVAILABLE:
+            pytest.skip("the native openjarvis_rust extension is not installed")
         get_rust_module.cache_clear()
         result = get_rust_module()
         assert result is not None

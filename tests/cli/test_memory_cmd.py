@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from ultron.cli import cli
@@ -15,6 +16,10 @@ from ultron.tools.storage.sqlite import SQLiteMemory
 
 def _register_sqlite():
     """Re-register sqlite backend (conftest clears registries)."""
+    from ultron._rust_bridge import RUST_AVAILABLE
+
+    if not RUST_AVAILABLE:
+        pytest.skip("the native openjarvis_rust extension is not installed")
     if not MemoryRegistry.contains("sqlite"):
         MemoryRegistry.register_value("sqlite", SQLiteMemory)
 

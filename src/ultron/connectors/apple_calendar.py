@@ -239,12 +239,19 @@ class AppleCalendarConnector(BaseConnector):
             start_ts, end_ts, start_tz, bool(all_day)
         )
 
+        # %-d and %-I (no leading zero) are glibc-only: Windows raises
+        # "ValueError: Invalid format string", so build the pieces by hand.
+        def clock(dt: datetime) -> str:
+            return f"{dt.hour % 12 or 12}:{dt:%M %p}"
+
         if all_day:
-            date_str = start_dt.strftime("%A, %B %-d %Y (all day)")
+            date_str = f"{start_dt:%A, %B} {start_dt.day} {start_dt:%Y} (all day)"
         else:
-            date_str = start_dt.strftime("%A, %B %-d %Y at %-I:%M %p")
+            date_str = (
+                f"{start_dt:%A, %B} {start_dt.day} {start_dt:%Y} at {clock(start_dt)}"
+            )
             if end_dt:
-                date_str += end_dt.strftime(" – %-I:%M %p")
+                date_str += f" – {clock(end_dt)}"
             if start_tz and start_tz != "_float":
                 date_str += f" ({start_tz})"
 

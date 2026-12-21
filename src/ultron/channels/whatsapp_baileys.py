@@ -124,9 +124,17 @@ class WhatsAppBaileysChannel(BaseChannel):
         # Run npm install if node_modules is missing.
         node_modules = runtime / "node_modules"
         if not node_modules.exists():
+            # On Windows "npm" is npm.cmd: CreateProcess cannot run it by bare
+            # name, so resolve it through PATH + PATHEXT first.
+            npm = shutil.which("npm")
+            if npm is None:
+                raise RuntimeError(
+                    "npm is required to install the WhatsApp bridge but was "
+                    "not found on PATH.  Install Node.js 22+ and try again."
+                )
             logger.info("Running npm install in %s", runtime)
             subprocess.run(
-                ["npm", "install", "--production"],
+                [npm, "install", "--production"],
                 cwd=str(runtime),
                 check=True,
                 capture_output=True,

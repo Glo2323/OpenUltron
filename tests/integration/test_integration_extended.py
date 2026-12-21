@@ -392,8 +392,11 @@ class TestMemoryPipeline:
     """Index and retrieve across available backends."""
 
     def test_sqlite_index_and_retrieve(self, tmp_path):
+        from ultron._rust_bridge import RUST_AVAILABLE
         from ultron.tools.storage.sqlite import SQLiteMemory
 
+        if not RUST_AVAILABLE:
+            pytest.skip("the native openjarvis_rust extension is not installed")
         backend = SQLiteMemory(db_path=str(tmp_path / "mem.db"))
         backend.store(
             "Machine learning uses data to learn patterns",

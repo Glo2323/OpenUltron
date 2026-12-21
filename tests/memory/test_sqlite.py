@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from ultron._rust_bridge import RUST_AVAILABLE
 from ultron.core.events import EventBus, EventType
 from ultron.core.registry import MemoryRegistry
 from ultron.tools.storage.sqlite import SQLiteMemory
@@ -11,6 +14,8 @@ from ultron.tools.storage.sqlite import SQLiteMemory
 
 def _make_backend(tmp_path: Path) -> SQLiteMemory:
     """Create an SQLiteMemory instance using a temp database."""
+    if not RUST_AVAILABLE:
+        pytest.skip("the native openjarvis_rust extension is not installed")
     # Register manually since conftest clears registries
     if not MemoryRegistry.contains("sqlite"):
         MemoryRegistry.register_value("sqlite", SQLiteMemory)

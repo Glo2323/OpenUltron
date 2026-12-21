@@ -66,6 +66,8 @@ def sidecar_download(tmp_path):
 
 
 def download(script, env, *args):
+    if shutil.which("bash") is None:
+        pytest.skip("bash is required to run the sidecar download script")
     return subprocess.run(
         ["bash", str(script), *args], env=env, capture_output=True, text=True
     )

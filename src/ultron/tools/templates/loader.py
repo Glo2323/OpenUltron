@@ -7,6 +7,7 @@ import json
 import logging
 import operator
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -262,6 +263,14 @@ class ToolTemplate(BaseTool):
                 tool_name=self._name,
                 content="Empty command.",
                 success=False,
+            )
+        if argv[0] == "echo" and shutil.which("echo") is None:
+            # Windows has no echo.exe (it is a shell builtin) and we never use
+            # a shell, so write the text ourselves.
+            return ToolResult(
+                tool_name=self._name,
+                content=" ".join(argv[1:]),
+                success=True,
             )
         result = subprocess.run(  # noqa: S603
             argv,

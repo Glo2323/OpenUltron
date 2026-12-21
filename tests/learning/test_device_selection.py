@@ -13,12 +13,13 @@ class TestSelectTorchDevice:
 
     def test_no_torch_returns_none(self):
         """Without torch, _select_torch_device returns None."""
-        from ultron.learning.intelligence.orchestrator.sft_trainer import (
-            _select_torch_device,
-        )
+        from unittest.mock import patch
 
-        # torch is not installed in test env, so HAS_TORCH is False
-        assert _select_torch_device() is None
+        from ultron.learning.intelligence.orchestrator import sft_trainer
+
+        # Simulate torch being unavailable even on machines where it is installed.
+        with patch.object(sft_trainer, "HAS_TORCH", False):
+            assert sft_trainer._select_torch_device() is None
 
     def test_cuda_preferred(self):
         """CUDA is selected when available (logic test)."""

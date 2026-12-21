@@ -137,7 +137,10 @@ def test_installer_clones_shallow_local_source_without_lazy_fetch_recursion(
     installer,
     source_kind: str,
 ) -> None:
-    source_repo = tmp_path / "shallow [local] source"
+    # Brackets stay on POSIX (they exercise URL escaping), but git for Windows
+    # cannot clone a file:// URL whose path contains them.
+    name = "shallow local source" if sys.platform == "win32" else "shallow [local] source"
+    source_repo = tmp_path / name
     _git(tmp_path, "clone", "--depth", "1", tagged_repo.as_uri(), str(source_repo))
     assert _git(source_repo, "rev-parse", "--is-shallow-repository") == "true"
     source = {

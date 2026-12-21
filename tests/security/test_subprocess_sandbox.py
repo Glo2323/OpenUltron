@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import os
 import shlex
+import sys
 import tempfile
+
+import pytest
 
 from ultron.core import get_python_executable
 from ultron.security.subprocess_sandbox import (
     build_safe_env,
     kill_process_tree,
     run_sandboxed,
+)
+
+# Process groups here are POSIX-only (os.setsid / os.killpg) and the shell
+# commands below (sleep, pwd, exit) are Unix shells' too.
+_posix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="requires POSIX process groups (os.setsid/os.killpg)",
 )
 
 # ---------------------------------------------------------------------------
@@ -64,6 +74,7 @@ class TestBuildSafeEnv:
 # ---------------------------------------------------------------------------
 
 
+@_posix_only
 class TestRunSandboxed:
     def test_simple_echo(self) -> None:
         result = run_sandboxed("echo hello", timeout=10.0)
@@ -117,6 +128,7 @@ class TestRunSandboxed:
 # ---------------------------------------------------------------------------
 
 
+@_posix_only
 class TestKillProcessTree:
     def test_no_crash_on_nonexistent_pid(self) -> None:
         # Should not raise on a PID that doesn't exist
