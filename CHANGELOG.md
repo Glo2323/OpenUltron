@@ -173,6 +173,10 @@ from.
 
 ### Fixed
 
+- **Desktop app stops Ultron when it exits.** The app now holds its exit request
+  until its owned backend processes have been stopped; on Windows it also
+  terminates the owned process tree so a Python server spawned by `uv` cannot
+  remain running after the desktop window closes.
 - **OpenCode workflow keeps moving (`ask_opencode`).** Go-aheads such as
   "yes", "proceed", "continue", "finish it", "do it", "go ahead" and "switch"
   now count as approval for `build` mode; previously only edit verbs did, so

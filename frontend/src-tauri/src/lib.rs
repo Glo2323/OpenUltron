@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -402,6 +403,24 @@ struct ChildHandle {
 
 impl ChildHandle {
     async fn kill(&mut self) {
+        // `uv run` can keep the API server in a child Python process on
+        // Windows. Killing only uv leaves that process serving after the
+        // desktop app closes, so terminate the owned process tree by PID.
+        #[cfg(target_os = "windows")]
+        if let Some(pid) = self.child.id() {
+            let result = tokio::process::Command::new("taskkill.exe")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await;
+            if matches!(result, Ok(status) if status.success()) {
+                let _ = self.child.wait().await;
+                return;
+            }
+        }
+
         let _ = self.child.kill().await;
     }
 }
@@ -3354,6 +3373,8 @@ pub fn run() {
 
     let boot_backend_ref = backend.clone();
     let boot_status_ref = status.clone();
+    let shutdown_started = Arc::new(AtomicBool::new(false));
+    let shutdown_complete = Arc::new(AtomicBool::new(false));
 
     tauri::Builder::default()
         .manage(backend.clone())
@@ -3478,12 +3499,28 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building OpenUltron Desktop")
-        .run(move |_app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let b = backend.clone();
-                tauri::async_runtime::spawn(async move {
-                    b.lock().await.stop_all().await;
-                });
+        .run(move |app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                // ExitRequested is the last safe point for async cleanup.
+                // Prevent immediate process exit, stop the owned backend (and
+                // its child processes), then request exit again. Without this,
+                // the runtime can shut down before the spawned cleanup task
+                // kills the server, leaving Ultron running after the window
+                // closes.
+                let complete = shutdown_complete.clone();
+                if complete.load(Ordering::Acquire) {
+                    return;
+                }
+                api.prevent_exit();
+                if !shutdown_started.swap(true, Ordering::AcqRel) {
+                    let b = backend.clone();
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        b.lock().await.stop_all().await;
+                        complete.store(true, Ordering::Release);
+                        app.exit(0);
+                    });
+                }
             }
         });
 }
@@ -3504,8 +3541,8 @@ mod tests {
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
         startup_installed_model, upsert_engine_host, uv_sync_stderr_tail, BackendManager,
-        InferenceConfig, InferenceCredentialStore, PendingInferenceRollback, SetupStatus,
-        SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
+        ChildHandle, InferenceConfig, InferenceCredentialStore, PendingInferenceRollback,
+        SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
     };
     use std::collections::HashMap;
     use std::path::Path;
@@ -4291,8 +4328,53 @@ mod tests {
         };
         let completed = std::env::var_os("OPENJARVIS_OWNED_CHILD_COMPLETED").unwrap();
         std::fs::write(started, "started").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_secs(3));
         std::fs::write(completed, "completed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopping_backend_kills_owned_server_child() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "openjarvis-stop-child-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let started = root.join("started");
+        let completed = root.join("completed");
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "tests::owned_child_process_helper",
+            "--nocapture",
+        ])
+        .env("OPENJARVIS_OWNED_CHILD_STARTED", &started)
+        .env("OPENJARVIS_OWNED_CHILD_COMPLETED", &completed)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        let child = spawn_owned_child(&mut cmd).unwrap();
+
+        for _ in 0..100 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(started.exists(), "helper process did not start");
+
+        let mut manager = BackendManager::default();
+        manager.ultron = Some(ChildHandle { child });
+        manager.stop_all().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        assert!(
+            !completed.exists(),
+            "stopping the app-owned server must terminate its child process"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
