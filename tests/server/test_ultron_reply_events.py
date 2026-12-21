@@ -165,6 +165,159 @@ def test_events_report_phone_visibility(brain, monkeypatch):
     assert seen == [False, True]
 
 
+def _ask_script(steps):
+    """A fake model that plays scripted rounds; each step is a tool call or text."""
+    seen: list[list[dict]] = []
+    state = {"n": 0}
+
+    def chat_stream(convo, *_a, **_k):
+        seen.append([dict(m) for m in convo])
+        step = steps[state["n"]]
+        state["n"] += 1
+        yield ""
+        if "tool" in step:
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": f"c{state['n']}",
+                        "function": {
+                            "name": "ask_opencode",
+                            "arguments": json.dumps(step["tool"]),
+                        },
+                    }
+                ],
+            }
+        return {"content": step["text"]}
+
+    return chat_stream, seen
+
+
+def _opencode_brain(brain, monkeypatch, replies):
+    pending = iter(replies)
+    calls: list[tuple[str, dict]] = []
+
+    def run_tool(conv, name, args, said=""):
+        calls.append((name, args))
+        return next(pending)
+
+    monkeypatch.setattr(brain, "_run_tool", run_tool)
+    return calls
+
+
+def test_ask_opencode_question_nudges_ultron_to_answer_or_ask(brain, monkeypatch):
+    script, seen = _ask_script(
+        [
+            {"tool": {"prompt": "start fixing the parser", "mode": "build"}},
+            {"text": "I'll handle that shortly."},
+            {"tool": {"prompt": "use branch A"}},
+            {"text": "Finished on branch A."},
+        ]
+    )
+    calls = _opencode_brain(
+        brain, monkeypatch, ["Should I use branch A or B?", "Done on branch A."]
+    )
+    monkeypatch.setattr(brain, "_chat_stream", script)
+
+    items = list(
+        brain.reply_events(
+            "oc1", [{"role": "user", "content": "fix the parser with OpenCode"}]
+        )
+    )
+    assert [c[1]["prompt"] for c in calls] == [
+        "start fixing the parser",
+        "use branch A",
+    ]
+    assert "OpenCode is waiting for your reply" in seen[1][-1]["content"]
+    nudges = [m["content"] for m in seen[2] if m.get("role") == "user"]
+    assert any("OpenCode replied and is waiting" in m for m in nudges)
+    text = "".join(i for i in items if isinstance(i, str)).strip()
+    assert text == "Finished on branch A."
+    assert "handle that shortly" not in text
+
+
+def test_ask_opencode_question_can_be_asked_to_the_user(brain, monkeypatch):
+    script, seen = _ask_script(
+        [
+            {"tool": {"prompt": "start fixing the parser", "mode": "build"}},
+            {"text": "OpenCode wants to know which branch to use?"},
+        ]
+    )
+    calls = _opencode_brain(brain, monkeypatch, ["Should I use branch A or B?"])
+    monkeypatch.setattr(brain, "_chat_stream", script)
+
+    items = list(
+        brain.reply_events(
+            "oc2", [{"role": "user", "content": "fix the parser with OpenCode"}]
+        )
+    )
+    assert len(calls) == 1
+    assert len(seen) == 2  # no extra nudge: Ultron asked the user
+    text = "".join(i for i in items if isinstance(i, str)).strip()
+    assert "which branch to use?" in text
+
+
+def test_ask_opencode_pending_question_is_surfaced_if_model_stalls(brain, monkeypatch):
+    script, _ = _ask_script(
+        [
+            {"tool": {"prompt": "start fixing the parser", "mode": "build"}},
+            {"text": "I'll handle that shortly."},
+            {"text": "Okay."},
+        ]
+    )
+    calls = _opencode_brain(brain, monkeypatch, ["Should I use branch A or B?"])
+    monkeypatch.setattr(brain, "_chat_stream", script)
+
+    items = list(
+        brain.reply_events(
+            "oc3", [{"role": "user", "content": "fix the parser with OpenCode"}]
+        )
+    )
+    assert len(calls) == 1
+    text = "".join(i for i in items if isinstance(i, str))
+    assert "Should I use branch A or B?" in text
+    assert "What should I tell it?" in text
+
+
+def test_failed_followup_keeps_pending_question_and_surfaces_it(brain, monkeypatch):
+    script, seen = _ask_script(
+        [
+            {"tool": {"prompt": "start in plan mode", "mode": "plan"}},
+            {"tool": {"prompt": "go fix it", "mode": "build"}},
+            {"text": "I couldn't do that."},
+            {"text": "Sorry."},
+        ]
+    )
+    calls = _opencode_brain(
+        brain,
+        monkeypatch,
+        [
+            "Should I edit app.js?",
+            "I only let OpenCode edit or run things when the user explicitly "
+            "asks for edits or approves proceeding. Use mode 'plan' for "
+            "read-only advice.",
+        ],
+    )
+    monkeypatch.setattr(brain, "_chat_stream", script)
+
+    items = list(
+        brain.reply_events(
+            "oc4",
+            [
+                {
+                    "role": "user",
+                    "content": "Ask OpenCode in plan mode to review the code",
+                }
+            ],
+        )
+    )
+    assert len(calls) == 2
+    assert len(seen) == 4
+    text = "".join(i for i in items if isinstance(i, str))
+    assert "Should I edit app.js?" in text
+    assert "What should I tell it?" in text
+
+
 def _split(body: str, mark: str) -> tuple[str, list[dict]]:
     """Separate answer text from status frames (mark + one JSON line)."""
     head, *rest = body.split(mark)

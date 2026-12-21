@@ -119,8 +119,9 @@ OpenCode coding agent on this PC and read its answer. The bridge
 (`src/ultron/server/opencode_bridge.py`) finds the local OpenCode CLI, keeps one
 helper session in `~/.openjarvis/opencode_bridge.json`, runs it without a shell
 and returns only the assistant's text. `plan` mode is read-only and the
-default; `build` mode (with `--auto`) is allowed only when the user's own
-message explicitly asks OpenCode to edit or run something. Ultron treats the
+default; `build` mode (with `--auto`) is allowed when the user's own message
+explicitly asks for edits/runs or approves proceeding ("yes", "proceed",
+"continue", "finish it"). Follow-ups keep the session's mode. Ultron treats the
 answer as information and can act on it with his own tools as the user
 instructed, while the usual safety rules still apply.
 
@@ -172,6 +173,19 @@ from.
 
 ### Fixed
 
+- **OpenCode workflow keeps moving (`ask_opencode`).** Go-aheads such as
+  "yes", "proceed", "continue", "finish it", "do it", "go ahead" and "switch"
+  now count as approval for `build` mode; previously only edit verbs did, so
+  the approval turn was refused and Ultron fell back to desktop clicking. The
+  session remembers its mode, so follow-ups stay in `build` instead of
+  dropping back to plan, while a fresh session still starts read-only. When
+  OpenCode asks a question or says it is still in plan mode, Ultron is told to
+  answer it in the same session or ask the user what to reply; if the model
+  still stops, Ultron deterministically surfaces OpenCode's pending question
+  and asks the user itself, so the workflow is never silently left waiting.
+  Timed-out calls also interrupt the server-side OpenCode session, so a killed
+  CLI client cannot keep editing files in the background. Unrelated requests
+  still cannot use `build` mode.
 - The HUD skipped speaking sentences written only in Hindi (Devanagari) script.
 
 ## [1.1.0] - 2026-12-14 · Neural orb
