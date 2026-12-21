@@ -173,6 +173,12 @@ from.
 
 ### Fixed
 
+- **Voice Mode requests reach Ultron in the desktop app.** Resolve Tauri
+  desktop HUD calls through the local API base instead of the embedded asset
+  origin, which returned the app HTML as a chat response.
+- **Restore Ultron's deep, metallic spoken voice.** The desktop extra includes
+  Edge TTS and its audio-filter dependency; the voice uses a slower, lower
+  American neural profile again instead of falling back to the browser voice.
 - **Voice Mode layout in the desktop app.** Bundle the HUD stylesheet as a
   regular asset so Tauri's content security policy no longer blocks it and
   leaves the voice interface unstyled.

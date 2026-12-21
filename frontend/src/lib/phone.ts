@@ -11,10 +11,10 @@
  * on every API request; the key arrives in the setup link's URL fragment (never
  * sent in request logs), is saved locally, and is stripped from the address bar.
  *
- * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
- * every call stays same-origin, exactly as before.
+ * The browser HUD uses same-origin API calls. The desktop app uses Tauri's
+ * local API base because its asset origin is separate from the backend.
  */
-import { authHeaders, isTauri } from './api';
+import { authHeaders, getBase, isTauri } from './api';
 
 export type PhoneLink = {
   address: string; // https://my-pc.tail1234.ts.net (from Settings on the PC)
@@ -113,9 +113,12 @@ export function saveLink(l: PhoneLink): void {
 let synced = false;
 export const isSynced = (): boolean => !onPhone() || synced;
 
-/** Prefix for Ultron API calls: '' on the PC/web app, the PC's address in the native shell. */
-export const hub = (): string =>
-  onNativePhone() && synced ? loadLink().address : '';
+/** Prefix for Ultron API calls: Tauri's local API, the paired PC on native
+ * phone, and same-origin for browser HUDs. */
+export const hub = (): string => {
+  if (onNativePhone()) return synced ? loadLink().address : '';
+  return isTauri() ? getBase() : '';
+};
 
 /** Is the PC reachable right now? Updates hub(). On sync, uploads queued chat. */
 export async function checkLink(): Promise<boolean> {

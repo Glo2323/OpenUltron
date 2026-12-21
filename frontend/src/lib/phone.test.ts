@@ -206,7 +206,21 @@ describe('hub and checkLink', () => {
     );
   });
 
-  it('keeps desktop behaviour unchanged', async () => {
+  it('uses the local API base in the desktop Tauri app', async () => {
+    stubDevice({ userAgent: WINDOWS_UA, native: true, origin: 'http://tauri.localhost' });
+    const phone = await freshPhone();
+
+    expect(phone.hub()).toBe('http://127.0.0.1:8000');
+  });
+
+  it('does not use the desktop API base for an unpaired native phone', async () => {
+    stubDevice({ userAgent: ANDROID_UA, native: true, origin: 'http://tauri.localhost' });
+    const phone = await freshPhone();
+
+    expect(phone.hub()).toBe('');
+  });
+
+  it('keeps browser desktop behaviour unchanged', async () => {
     stubDevice({ userAgent: WINDOWS_UA });
     const phone = await freshPhone();
     expect(phone.isSynced()).toBe(true);
