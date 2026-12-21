@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import psutil
 
@@ -144,4 +146,82 @@ def test_recovery_requires_review_and_does_not_replay_unknown_work(tmp_path):
         assert status["state"] == ExecutionState.BLOCKED
         assert "waiting for approval" in status["message"]
     finally:
+        memory.close()
+
+
+def test_recovery_terminates_only_the_matching_executor_process(tmp_path):
+    memory = TaskMemory(tmp_path / "autonomy.db")
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        manager = TaskManager(memory)
+        project = manager.create_project(
+            {**_plan(tmp_path), "tasks": [_plan(tmp_path)["tasks"][0]]}
+        )
+        manager.authorize_project(project.id)
+        queued = memory.claim_next_task(project.id)
+        assert queued
+        executor_started_at = psutil.Process(process.pid).create_time()
+        memory.mark_task_running(
+            queued.id,
+            claim_id=queued.claim_id,
+            worker_pid=os.getpid(),
+            worker_started_at=psutil.Process().create_time(),
+            process_id=process.pid,
+            process_started_at=executor_started_at,
+        )
+
+        assert memory.recover_interrupted_tasks(project.id) == 1
+
+        assert process.wait(timeout=5) is not None
+        recovered = memory.get_task(queued.id)
+        assert recovered.state == TaskState.WAITING_APPROVAL
+        assert recovered.executor_pid is None
+        event = memory.get_events(project.id)[-1]
+        assert event["detail"]["executor_cleanup"] == "terminated"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        memory.close()
+
+
+def test_recovery_does_not_kill_a_reused_executor_pid(tmp_path):
+    memory = TaskMemory(tmp_path / "autonomy.db")
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        manager = TaskManager(memory)
+        project = manager.create_project(
+            {**_plan(tmp_path), "tasks": [_plan(tmp_path)["tasks"][0]]}
+        )
+        manager.authorize_project(project.id)
+        queued = memory.claim_next_task(project.id)
+        assert queued
+        memory.mark_task_running(
+            queued.id,
+            claim_id=queued.claim_id,
+            worker_pid=os.getpid(),
+            worker_started_at=psutil.Process().create_time(),
+            process_id=process.pid,
+            process_started_at=psutil.Process(process.pid).create_time() - 10,
+        )
+
+        assert memory.recover_interrupted_tasks(project.id) == 1
+
+        assert process.poll() is None
+        event = memory.get_events(project.id)[-1]
+        assert event["detail"]["executor_cleanup"] == "pid_reused"
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
         memory.close()

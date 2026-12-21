@@ -12,6 +12,7 @@ from typing import Any
 import psutil
 
 from ultron.autonomy.models import Project, Task, TaskState
+from ultron.autonomy.native_executor import NativeAgentExecutor
 from ultron.autonomy.progress_reporter import ProgressReporter
 from ultron.autonomy.recovery_manager import RecoveryManager
 from ultron.autonomy.task_executor import (
@@ -55,7 +56,7 @@ class AutonomyEngine:
     ) -> None:
         self.manager = manager
         self.memory = manager.memory
-        self.executor = executor or OpenCodeExecutor()
+        self.executor = executor
         self.recovery = recovery or RecoveryManager(self.memory, sleeper=sleeper)
         self.reporter = reporter or ProgressReporter(self.memory)
         self.poll_interval_seconds = max(0.1, poll_interval_seconds)
@@ -107,7 +108,8 @@ class AutonomyEngine:
                 0,
                 f"Project is {project.status}; no work was started.",
             )
-        self.executor.validate_model(project.model)
+        executor = self._executor_for(project)
+        executor.validate_model(project.model)
         requested_runtime = (
             project.max_runtime_seconds
             if max_runtime_seconds is None
@@ -208,10 +210,13 @@ class AutonomyEngine:
 
             tasks_dispatched += 1
             self._report(project_id)
+            backend_label = (
+                "Ultron native agent" if project.agent == "native_react" else "OpenCode"
+            )
             self.memory.record_event(
                 project_id,
                 "task_dispatch",
-                f"Submitting queued task {task.task_key} to OpenCode.",
+                f"Submitting queued task {task.task_key} to {backend_label}.",
                 task_id=task.id,
                 detail={
                     "model": project.model,
@@ -229,19 +234,21 @@ class AutonomyEngine:
                     return
                 start_attempted = True
                 worker = psutil.Process(os.getpid())
+                executor_process = psutil.Process(process_id)
                 task = self.memory.mark_task_running(
                     task.id,
                     claim_id=task.claim_id or "",
                     worker_pid=worker.pid,
                     worker_started_at=worker.create_time(),
                     process_id=process_id,
+                    process_started_at=executor_process.create_time(),
                 )
                 process_started = True
                 tasks_started += 1
                 self._report(project_id)
 
             try:
-                execution = self.executor.execute(task, project, on_started=on_started)
+                execution = executor.execute(task, project, on_started=on_started)
             except Exception as exc:
                 logger.exception("Unexpected executor failure for task %s", task.id)
                 execution = ExecutionResult(
@@ -249,7 +256,7 @@ class AutonomyEngine:
                     error=f"Executor raised {type(exc).__name__}: {exc}",
                 )
             if process_started:
-                task_result = self._finish_attempt(project, task, execution)
+                task_result = self._finish_attempt(project, task, execution, executor)
             else:
                 uncertain_start = start_attempted or execution.returncode is not None
                 startup_error = (
@@ -257,7 +264,7 @@ class AutonomyEngine:
                     "be persisted; inspect possible partial effects before retrying."
                     if uncertain_start
                     else execution.error
-                    or "Executor returned without verifying an active OpenCode process."
+                    or "Executor returned without verifying an active worker process."
                 )
                 self.memory.finish_task(
                     task.id,
@@ -302,7 +309,11 @@ class AutonomyEngine:
                 )
 
     def _finish_attempt(
-        self, project: Project, task: Task, execution: ExecutionResult
+        self,
+        project: Project,
+        task: Task,
+        execution: ExecutionResult,
+        executor: Any,
     ) -> TaskState:
         if not execution.success:
             decision = self.recovery.decide(task, execution=execution)
@@ -313,6 +324,7 @@ class AutonomyEngine:
                 error=decision.reason or execution.error,
                 opencode_session=execution.session_id,
                 detail={
+                    "execution_backend": project.agent,
                     "returncode": execution.returncode,
                     "timed_out": execution.timed_out,
                     "permission_required": execution.permission_required,
@@ -321,19 +333,20 @@ class AutonomyEngine:
                     "cpu_seconds": execution.cpu_seconds,
                     "reported_tokens": execution.reported_tokens,
                     "reported_cost_usd": execution.reported_cost_usd,
+                    "tool_calls": list(execution.tool_calls),
                 },
             )
             self.recovery.wait_before_retry(decision)
             return decision.state
 
         try:
-            verification = self.executor.verify(task, project)
+            verification = executor.verify(task, project)
         except Exception as exc:
             logger.exception("Unexpected verification failure for task %s", task.id)
             verification = VerificationResult(
                 False, error=f"Verifier raised {type(exc).__name__}: {exc}"
             )
-        files = self.executor.modified_files(project.workspace)
+        files = executor.modified_files(project.workspace)
         if verification.success:
             self.memory.finish_task(
                 task.id,
@@ -342,12 +355,14 @@ class AutonomyEngine:
                 opencode_session=execution.session_id,
                 files_modified=files,
                 detail={
+                    "execution_backend": project.agent,
                     "verification": list(verification.commands),
                     "reported_tokens": execution.reported_tokens,
                     "reported_cost_usd": execution.reported_cost_usd,
                     "peak_memory_mb": execution.peak_memory_mb,
                     "cpu_seconds": execution.cpu_seconds,
                     "files_modified": files,
+                    "tool_calls": list(execution.tool_calls),
                 },
             )
             return TaskState.COMPLETED
@@ -361,9 +376,11 @@ class AutonomyEngine:
             opencode_session=execution.session_id,
             files_modified=files,
             detail={
+                "execution_backend": project.agent,
                 "verification": list(verification.commands),
                 "verification_error": verification.error,
                 "files_modified": files,
+                "tool_calls": list(execution.tool_calls),
             },
         )
         self.recovery.wait_before_retry(decision)
@@ -386,7 +403,7 @@ class AutonomyEngine:
             self.memory.record_event(
                 project_id,
                 "execution_limit",
-                "Project-wide OpenCode call limit reached.",
+                "Project-wide execution-call limit reached.",
                 detail={
                     "calls": project.opencode_calls,
                     "limit": project.max_opencode_calls,
@@ -395,7 +412,7 @@ class AutonomyEngine:
             self._report(project_id)
             return (
                 "execution_limit",
-                "Project OpenCode call limit reached; increase it only after review.",
+                "Project execution-call limit reached; increase it only after review.",
             )
         if any(task.state == TaskState.RUNNING for task in tasks) or any(
             task.state == TaskState.QUEUED and task.claim_id for task in tasks
@@ -435,6 +452,13 @@ class AutonomyEngine:
             logger.exception(
                 "Could not write autonomy status report for %s", project_id
             )
+
+    def _executor_for(self, project: Project) -> Any:
+        if self.executor is not None:
+            return self.executor
+        if project.agent == "native_react":
+            return NativeAgentExecutor()
+        return OpenCodeExecutor()
 
     def _result(
         self,

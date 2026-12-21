@@ -77,6 +77,8 @@ class TaskMemory:
                     claim_id TEXT,
                     worker_pid INTEGER,
                     worker_started_at REAL,
+                    executor_pid INTEGER,
+                    executor_started_at REAL,
                     UNIQUE(project_id, task_key)
                 );
                 CREATE INDEX IF NOT EXISTS autonomy_tasks_ready
@@ -103,6 +105,8 @@ class TaskMemory:
             self._ensure_column("autonomy_tasks", "claim_id", "TEXT")
             self._ensure_column("autonomy_tasks", "worker_pid", "INTEGER")
             self._ensure_column("autonomy_tasks", "worker_started_at", "REAL")
+            self._ensure_column("autonomy_tasks", "executor_pid", "INTEGER")
+            self._ensure_column("autonomy_tasks", "executor_started_at", "REAL")
             self._conn.execute(
                 "UPDATE autonomy_tasks SET state=? WHERE state=?",
                 (TaskState.QUEUED.value, TaskState.PENDING.value),
@@ -286,7 +290,7 @@ class TaskMemory:
                         project_id,
                         None,
                         "execution_limit",
-                        "OpenCode call limit reached.",
+                        "Project execution-call limit reached.",
                         {
                             "calls": project["opencode_calls"],
                             "limit": project["max_opencode_calls"],
@@ -345,7 +349,7 @@ class TaskMemory:
                     project_id,
                     selected["id"],
                     "task_claimed",
-                    "Dependency-ready task reserved; no OpenCode process is "
+                    "Dependency-ready task reserved; no worker process is "
                     "confirmed yet.",
                     {"claim_id": claim_id},
                 )
@@ -364,6 +368,7 @@ class TaskMemory:
         worker_pid: int,
         worker_started_at: float,
         process_id: int,
+        process_started_at: float | None = None,
     ) -> Task:
         """Persist RUNNING only after the executor verifies its child is alive."""
         now = _now()
@@ -382,11 +387,20 @@ class TaskMemory:
                 if project is None or project["status"] != "authorized":
                     raise ValueError("Project is not authorized to start work.")
                 if project["opencode_calls"] >= project["max_opencode_calls"]:
-                    raise ValueError("Project OpenCode call limit was reached.")
+                    raise ValueError("Project execution-call limit was reached.")
+                executor_pid = (
+                    int(process_id) if int(process_id) != int(worker_pid) else None
+                )
+                executor_started_at = (
+                    float(process_started_at)
+                    if process_started_at is not None and executor_pid is not None
+                    else None
+                )
                 updated = self._conn.execute(
                     """UPDATE autonomy_tasks
                        SET state=?, attempts=attempts+1, started_at=?, updated_at=?,
-                           claim_id=NULL, worker_pid=?, worker_started_at=?
+                           claim_id=NULL, worker_pid=?, worker_started_at=?,
+                           executor_pid=?, executor_started_at=?
                        WHERE id=? AND state=? AND claim_id=?""",
                     (
                         TaskState.RUNNING.value,
@@ -394,6 +408,8 @@ class TaskMemory:
                         now,
                         int(worker_pid),
                         float(worker_started_at),
+                        executor_pid,
+                        executor_started_at,
                         task_id,
                         TaskState.QUEUED.value,
                         claim_id,
@@ -410,10 +426,12 @@ class TaskMemory:
                     row["project_id"],
                     task_id,
                     "task_started",
-                    "OpenCode process was verified active by the autonomy worker.",
+                    "Worker process was verified active by the autonomy worker.",
                     {
                         "attempt": int(row["attempts"]) + 1,
                         "worker_pid": int(worker_pid),
+                        "executor_pid": int(process_id),
+                        "worker_process_id": int(process_id),
                         "opencode_pid": int(process_id),
                     },
                 )
@@ -488,7 +506,8 @@ class TaskMemory:
                 """UPDATE autonomy_tasks SET state=?, result=?, error=?,
                    opencode_session=COALESCE(?, opencode_session), files_modified=?,
                    updated_at=?, finished_at=?, claim_id=NULL, worker_pid=NULL,
-                   worker_started_at=NULL WHERE id=?""",
+                   worker_started_at=NULL, executor_pid=NULL,
+                   executor_started_at=NULL WHERE id=?""",
                 (
                     state.value,
                     result,
@@ -568,12 +587,18 @@ class TaskMemory:
                     {},
                 )
             rows = self._conn.execute(
-                f"SELECT id, project_id FROM autonomy_tasks {where}", params
+                f"""SELECT id, project_id, executor_pid, executor_started_at
+                    FROM autonomy_tasks {where}""",
+                params,
             ).fetchall()
             for row in rows:
+                executor_action = self._stop_recorded_executor(
+                    row["executor_pid"], row["executor_started_at"]
+                )
                 self._conn.execute(
                     """UPDATE autonomy_tasks SET state=?, error=?, updated_at=?,
-                       claim_id=NULL, worker_pid=NULL, worker_started_at=NULL
+                       claim_id=NULL, worker_pid=NULL, worker_started_at=NULL,
+                       executor_pid=NULL, executor_started_at=NULL
                        WHERE id=?""",
                     (
                         TaskState.WAITING_APPROVAL.value,
@@ -589,9 +614,50 @@ class TaskMemory:
                     "interrupted_task",
                     "Execution outcome is unknown; task was not automatically "
                     "repeated.",
-                    {},
+                    {
+                        "executor_pid": row["executor_pid"],
+                        "executor_cleanup": executor_action,
+                    },
                 )
             return len(rows)
+
+    @staticmethod
+    def _stop_recorded_executor(
+        process_id: int | None, process_started_at: float | None
+    ) -> str:
+        """Stop an orphaned child only when its persisted identity still matches."""
+        if process_id is None or process_started_at is None:
+            return "no_verified_executor_identity"
+        import psutil
+
+        try:
+            process = psutil.Process(int(process_id))
+            if abs(process.create_time() - float(process_started_at)) >= 0.05:
+                return "pid_reused"
+            descendants = process.children(recursive=True)
+            for child in reversed(descendants):
+                try:
+                    child.terminate()
+                except psutil.NoSuchProcess:
+                    continue
+            process.terminate()
+            _, alive = psutil.wait_procs([*descendants, process], timeout=2)
+            for remaining in alive:
+                remaining.kill()
+            _, alive = psutil.wait_procs(alive, timeout=2)
+            if alive:
+                raise RuntimeError(
+                    "Could not stop the recorded executor process tree; "
+                    "recovery is aborted to avoid overlapping work."
+                )
+            return "terminated"
+        except psutil.NoSuchProcess:
+            return "already_exited"
+        except psutil.AccessDenied as exc:
+            raise RuntimeError(
+                "Could not inspect or stop the recorded executor process; "
+                "recovery is aborted to avoid overlapping work."
+            ) from exc
 
     def block_tasks_with_failed_dependencies(self, project_id: str) -> int:
         """Mark descendants of failed/blocked work without touching unrelated tasks."""

@@ -53,9 +53,9 @@ def autonomy_create(plan_file: Path) -> None:
         console.print(f"Objective: {project.objective}", markup=False)
         console.print(f"Workspace: {project.workspace}", markup=False)
         console.print(f"Model: {project.model}", markup=False)
-        console.print(f"OpenCode agent: {project.agent}", markup=False)
+        console.print(f"Execution agent: {project.agent}", markup=False)
         console.print(
-            f"Tasks: {len(tasks)}; OpenCode call limit: {project.max_opencode_calls}"
+            f"Tasks: {len(tasks)}; execution call limit: {project.max_opencode_calls}"
         )
         console.print(f"Worker memory cap: {project.max_memory_mb} MB")
         console.print(
@@ -85,9 +85,11 @@ def autonomy_authorize(project_id: str) -> None:
         console.print(f"[bold]Workspace:[/bold] {project.workspace}", markup=False)
         console.print(f"[bold]Model:[/bold] {project.model}", markup=False)
         console.print(
-            f"[bold]OpenCode agent:[/bold] {project.agent}", markup=False
+            f"[bold]Execution agent:[/bold] {project.agent}", markup=False
         )
-        console.print(f"[bold]OpenCode call limit:[/bold] {project.max_opencode_calls}")
+        console.print(
+            f"[bold]Execution call limit:[/bold] {project.max_opencode_calls}"
+        )
         console.print(
             f"[bold]Runtime limit:[/bold] {project.max_runtime_seconds}s"
         )
@@ -125,11 +127,17 @@ def autonomy_authorize(project_id: str) -> None:
             return
         project = _manager(memory).authorize_project(project_id)
         console.print(f"[green]Project {project.id} authorized.[/green]")
-        console.print(
-            "OpenCode permissions are not auto-accepted. Model providers must be "
-            "on the local/free allow-list; configured limits are recorded "
-            "in the report."
-        )
+        if project.agent == "native_react":
+            console.print(
+                "Native mode uses workspace-confined file tools and loopback "
+                "inference. Configured limits are recorded in the report."
+            )
+        else:
+            console.print(
+                "OpenCode permissions are not auto-accepted. Model providers must be "
+                "on the local/free allow-list; configured limits are recorded "
+                "in the report."
+            )
     finally:
         memory.close()
 
@@ -147,7 +155,7 @@ def autonomy_list() -> None:
         table = Table(title="Autonomy Projects")
         table.add_column("ID", style="cyan")
         table.add_column("Status")
-        table.add_column("OpenCode calls")
+        table.add_column("Execution calls")
         table.add_column("Objective", max_width=60)
         for project in projects:
             table.add_row(
@@ -189,7 +197,7 @@ def autonomy_status(project_id: str) -> None:
     default=10,
     type=click.IntRange(1, 100),
     show_default=True,
-    help="Maximum OpenCode task attempts in this worker run.",
+    help="Maximum task executions in this worker run.",
 )
 @click.option(
     "--max-runtime-seconds",
@@ -289,7 +297,7 @@ def autonomy_pause(project_id: str) -> None:
     try:
         _manager(memory).pause(project_id)
         click.echo(
-            "Pause recorded. An in-flight OpenCode task may run until its timeout."
+            "Pause recorded. An in-flight task may run until its timeout."
         )
     except (KeyError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc

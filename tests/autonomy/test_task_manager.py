@@ -18,8 +18,8 @@ def memory(tmp_path):
     store.close()
 
 
-def plan(workspace, tasks=None):
-    return {
+def plan(workspace, tasks=None, **overrides):
+    result = {
         "schema_version": 1,
         "objective": "Add a harmless generated text file and test it.",
         "workspace": str(workspace),
@@ -37,6 +37,8 @@ def plan(workspace, tasks=None):
             }
         ],
     }
+    result.update(overrides)
+    return result
 
 
 def test_project_requires_explicit_authorization_and_task_approval(memory, tmp_path):
@@ -223,6 +225,21 @@ def test_plan_import_reads_json_and_applies_workspace_allowlist(memory, tmp_path
         denied.import_plan(plan_path)
 
 
+def test_execution_call_limit_has_a_generic_plan_name(memory, tmp_path):
+    project = TaskManager(memory).create_project(
+        plan(tmp_path, max_execution_calls=2, max_opencode_calls=2)
+    )
+    assert project.max_opencode_calls == 2
+
+    mismatched_aliases = plan(
+        tmp_path,
+        max_execution_calls=2,
+        max_opencode_calls=3,
+    )
+    with pytest.raises(PlanValidationError, match="must have the same value"):
+        TaskManager(memory).create_project(mismatched_aliases)
+
+
 def test_legacy_project_schema_adds_worker_configuration(tmp_path):
     import sqlite3
 
@@ -248,11 +265,21 @@ def test_legacy_project_schema_adds_worker_configuration(tmp_path):
 
     upgraded = TaskMemory(database)
 
-    columns = {
+    project_columns = {
         row["name"]
         for row in upgraded._conn.execute(
             "PRAGMA table_info(autonomy_projects)"
         ).fetchall()
     }
-    assert {"agent", "max_memory_mb"} <= columns
+    task_columns = {
+        row["name"]
+        for row in upgraded._conn.execute(
+            "PRAGMA table_info(autonomy_tasks)"
+        ).fetchall()
+    }
+    assert {
+        "agent",
+        "max_memory_mb",
+    } <= project_columns
+    assert {"executor_pid", "executor_started_at"} <= task_columns
     upgraded.close()

@@ -206,6 +206,33 @@ def test_monitored_process_reports_start_only_after_process_exists(tmp_path):
     assert proc.returncode == 0
 
 
+def test_monitored_input_is_not_released_before_start_is_persisted(tmp_path):
+    marker = tmp_path / "input-consumed.txt"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import pathlib, sys; sys.stdin.read(); "
+            f"pathlib.Path({str(marker)!r}).write_text('started')"
+        ),
+    ]
+    marker_seen_during_start = []
+
+    proc, timed_out, resource_limited, _, _ = OpenCodeExecutor._run_monitored(
+        command,
+        workspace=str(tmp_path),
+        timeout=10,
+        max_memory_mb=2048,
+        input_text="authorized task payload",
+        on_started=lambda _pid: marker_seen_during_start.append(marker.exists()),
+    )
+
+    assert marker_seen_during_start == [False]
+    assert marker.read_text(encoding="utf-8") == "started"
+    assert not timed_out and not resource_limited
+    assert proc.returncode == 0
+
+
 def test_verification_runs_real_argv_and_records_result(tmp_path):
     task = sample_task(tmp_path)
     project = sample_project(tmp_path)
@@ -215,3 +242,16 @@ def test_verification_runs_real_argv_and_records_result(tmp_path):
     assert result.success
     assert result.commands[0]["returncode"] == 0
     assert result.commands[0]["stdout"].strip() == "ok"
+
+
+def test_verification_timeout_terminates_the_process_tree(tmp_path):
+    task = replace(
+        sample_task(tmp_path),
+        timeout_seconds=1,
+        verification=((sys.executable, "-c", "import time; time.sleep(10)"),),
+    )
+    result = OpenCodeExecutor.verify(task, sample_project(tmp_path))
+
+    assert not result.success
+    assert result.commands[0]["timed_out"]
+    assert "timed out" in result.error.lower()

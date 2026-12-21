@@ -65,24 +65,44 @@ class TaskManager:
                 f"Workspace is outside configured allow-listed roots: {workspace}"
             )
         model = self._required_text(plan, "model", limit=200)
-        from ultron.autonomy.task_executor import OpenCodeExecutor
-
-        OpenCodeExecutor().validate_model(model)
         agent = str(plan.get("agent") or "build").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", agent):
             raise PlanValidationError(
-                "agent must be a valid OpenCode ID using letters, numbers, "
-                "'.', '_', '-', and '/'."
+                "agent must be 'native_react' or a valid OpenCode ID using "
+                "letters, numbers, '.', '_', '-', and '/'."
             )
+        if agent == "native_react":
+            from ultron.autonomy.native_executor import NativeAgentExecutor
+
+            try:
+                NativeAgentExecutor.validate_model(model)
+            except ValueError as exc:
+                raise PlanValidationError(str(exc)) from exc
+        else:
+            from ultron.autonomy.task_executor import OpenCodeExecutor
+
+            try:
+                OpenCodeExecutor().validate_model(model)
+            except ValueError as exc:
+                raise PlanValidationError(str(exc)) from exc
         tasks_data = plan.get("tasks")
         if not isinstance(tasks_data, list) or not tasks_data:
             raise PlanValidationError("Plan must contain at least one task.")
         if len(tasks_data) > 100:
             raise PlanValidationError("A plan may contain at most 100 tasks.")
         tasks = self._validate_tasks(tasks_data)
+        if (
+            "max_execution_calls" in plan
+            and "max_opencode_calls" in plan
+            and plan["max_execution_calls"] != plan["max_opencode_calls"]
+        ):
+            raise PlanValidationError(
+                "max_execution_calls and its legacy alias max_opencode_calls "
+                "must have the same value when both are supplied."
+            )
         max_calls = self._bounded_int(
-            plan.get("max_opencode_calls", len(tasks)),
-            "max_opencode_calls",
+            plan.get("max_execution_calls", plan.get("max_opencode_calls", len(tasks))),
+            "max_execution_calls",
             minimum=1,
             maximum=500,
         )

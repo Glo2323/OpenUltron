@@ -80,6 +80,8 @@ class Task:
     claim_id: str | None = None
     worker_pid: int | None = None
     worker_started_at: float | None = None
+    executor_pid: int | None = None
+    executor_started_at: float | None = None
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> Task:

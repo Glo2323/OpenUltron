@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "objective": "Create and verify one harmless text artifact in the authorized workspace.",
+  "workspace": "C:/work/replace-with-your-project",
+  "model": "ollama/qwen3:4b",
+  "agent": "native_react",
+  "max_execution_calls": 1,
+  "max_runtime_seconds": 300,
+  "max_memory_mb": 2048,
+  "tasks": [
+    {
+      "key": "artifact",
+      "title": "Create the requested artifact",
+      "milestone": "Workspace file operation",
+      "prompt": "Create native-autonomy-check.txt in the workspace with exactly the text native worker verified followed by a newline. Do not edit any other file.",
+      "verification": [
+        [
+          "python",
+          "-c",
+          "from pathlib import Path; p=Path('native-autonomy-check.txt'); assert p.is_file() and p.read_text(encoding='utf-8') == 'native worker verified\\n'"
+        ]
+      ],
+      "retry_safe": false,
+      "max_attempts": 1,
+      "timeout_seconds": 60
+    }
+  ]
+}

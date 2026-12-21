@@ -161,6 +161,9 @@ class ProgressReporter:
                 "status": project.status,
                 "workspace": project.workspace,
                 "model": project.model,
+                "agent": project.agent,
+                "execution_calls": project.opencode_calls,
+                "max_execution_calls": project.max_opencode_calls,
                 "opencode_calls": project.opencode_calls,
                 "max_opencode_calls": project.max_opencode_calls,
                 "authorized_at": project.authorized_at,
@@ -307,7 +310,12 @@ class ProgressReporter:
         if project.opencode_calls >= project.max_opencode_calls and any(
             task.state in {TaskState.QUEUED, TaskState.PENDING} for task in tasks
         ):
-            return ExecutionState.BLOCKED, "OpenCode call limit was reached.", None, []
+            return (
+                ExecutionState.BLOCKED,
+                "Project execution-call limit was reached.",
+                None,
+                [],
+            )
         ready = [
             task
             for task in tasks
@@ -354,8 +362,8 @@ class ProgressReporter:
             f"- **Queued tasks:** {', '.join(queued) or 'None'}",
             f"- **Workspace:** `{project.workspace}`",
             f"- **Model:** `{project.model}`",
-            f"- **OpenCode agent:** `{project.agent}`",
-            f"- **OpenCode calls:** "
+            f"- **Execution agent:** `{project.agent}`",
+            f"- **Execution calls:** "
             f"{project.opencode_calls}/{project.max_opencode_calls}",
             f"- **Worker process memory cap:** {project.max_memory_mb} MB",
             f"- **Authorized:** {project.authorized_at or 'No'}",

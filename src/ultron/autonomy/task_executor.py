@@ -42,6 +42,7 @@ class ExecutionResult:
     cpu_seconds: float = 0.0
     reported_cost_usd: float = 0.0
     reported_tokens: int = 0
+    tool_calls: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,18 +297,21 @@ class OpenCodeExecutor:
         timeout: int,
         max_memory_mb: int,
         on_started: Callable[[int], None] | None = None,
+        env: dict[str, str] | None = None,
+        input_text: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], bool, bool, float, float]:
-        """Run OpenCode while sampling its process tree and bounding output."""
+        """Run a bounded child while sampling its process tree and output."""
         proc = subprocess.Popen(
             command,
             cwd=workspace,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=env,
         )
         started = time.monotonic()
         max_capture = 2_000_000
@@ -341,6 +345,12 @@ class OpenCodeExecutor:
             except Exception:
                 OpenCodeExecutor._terminate_tree(proc, psutil.Process(proc.pid))
                 raise
+        if input_text is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(input_text)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
 
         timed_out = False
         resource_limited = False
@@ -418,38 +428,30 @@ class OpenCodeExecutor:
                 pass
 
     @staticmethod
-    def verify(task: Task, project: Project) -> VerificationResult:
+    def verify(
+        task: Task,
+        project: Project,
+        *,
+        env: dict[str, str] | None = None,
+    ) -> VerificationResult:
         workspace = Path(project.workspace).resolve()
         outcomes = []
         for argv in task.verification:
             if not argv or not all(isinstance(part, str) and part for part in argv):
                 return VerificationResult(False, error="Invalid verification argv.")
             try:
-                proc = subprocess.run(
+                (
+                    proc,
+                    timed_out,
+                    resource_limited,
+                    peak_memory_mb,
+                    cpu_seconds,
+                ) = OpenCodeExecutor._run_monitored(
                     list(argv),
-                    cwd=str(workspace),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
+                    workspace=str(workspace),
                     timeout=min(task.timeout_seconds, 600),
-                    check=False,
-                    shell=False,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-            except subprocess.TimeoutExpired as exc:
-                outcomes.append(
-                    {
-                        "argv": list(argv),
-                        "returncode": None,
-                        "timed_out": True,
-                        "stdout": OpenCodeExecutor._text(exc.stdout)[-2000:],
-                        "stderr": OpenCodeExecutor._text(exc.stderr)[-2000:],
-                    }
-                )
-                return VerificationResult(
-                    False, tuple(outcomes), f"Verification timed out: {argv[0]}"
+                    max_memory_mb=project.max_memory_mb,
+                    env=env,
                 )
             except OSError as exc:
                 outcomes.append(
@@ -457,6 +459,7 @@ class OpenCodeExecutor:
                         "argv": list(argv),
                         "returncode": None,
                         "timed_out": False,
+                        "resource_limited": False,
                         "stdout": "",
                         "stderr": str(exc),
                     }
@@ -468,11 +471,23 @@ class OpenCodeExecutor:
                 {
                     "argv": list(argv),
                     "returncode": proc.returncode,
-                    "timed_out": False,
+                    "timed_out": timed_out,
+                    "resource_limited": resource_limited,
+                    "peak_memory_mb": peak_memory_mb,
+                    "cpu_seconds": cpu_seconds,
                     "stdout": proc.stdout[-2000:],
                     "stderr": proc.stderr[-2000:],
                 }
             )
+            if timed_out or resource_limited:
+                reason = (
+                    "Verification timed out"
+                    if timed_out
+                    else "Verification exceeded the configured memory limit"
+                )
+                return VerificationResult(
+                    False, tuple(outcomes), f"{reason}: {argv[0]}"
+                )
             if proc.returncode != 0:
                 verifier_output = (proc.stderr or proc.stdout).strip()
                 error = f"Verification command failed ({proc.returncode}): {argv[0]}"

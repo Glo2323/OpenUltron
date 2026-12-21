@@ -1,9 +1,10 @@
-# Controlled OpenCode autonomy
+# Controlled project autonomy
 
 Ultron now has an explicit, project-scoped task worker. It can execute several
 pre-authorized development tasks in sequence, verify each task, persist evidence
 to SQLite, and continue without another chat turn. It does **not** create its
-own scope, accept OpenCode permissions, or start automatically with the server.
+own scope or start automatically with the server. OpenCode remains the default
+executor; plans can opt into a limited native Ultron worker.
 
 ## What was already in Ultron
 
@@ -37,21 +38,27 @@ Implementation lives under `src/ultron/autonomy/`:
 - `task_memory.py` is the SQLite source of truth at
   `~/.openjarvis/autonomy.db` (or the configured `OPENJARVIS_HOME`). Atomic
   reservations prevent the same queued task from being claimed twice. A task
-  remains `QUEUED` until the executor verifies that its OpenCode process is
-  alive; only then are `RUNNING`, the attempt count, and the OpenCode call count
+  remains `QUEUED` until the selected worker process is verified alive; only
+  then are `RUNNING`, the attempt count, and the execution-call count
   persisted. It stores plans, dependencies, task state, session IDs, outputs,
   verification evidence, observed workspace changes, and audit events.
 - `task_executor.py` calls the supported OpenCode CLI in the declared workspace
   and runs verification commands as argument arrays (never through a shell).
   It intentionally does not pass `--auto`; OpenCode permission prompts remain
   in effect.
+- `native_executor.py` starts Ultron's own `native_react` agent in a bounded
+  Python subprocess. Its only agent tool is `workspace_fs`, whose reads and
+  writes are confined to the authorized workspace, reject common credential
+  files and internal directories, and make verified backups before overwriting
+  files. Tool operation metadata and the selected backend are persisted with
+  task evidence. It does not invoke OpenCode.
 - `autonomy_engine.py` claims a dependency-ready task, delegates it, verifies
   it, records the result, and selects the next authorized task.
 - `recovery_manager.py` applies bounded backoff only when the plan explicitly
   marks a task `retry_safe`. A timeout or permission request has an unknown or
   approval-dependent outcome and is escalated instead of automatically replayed.
-  A safe retry includes the previous verifier failure in the resumed OpenCode
-  session so it can attempt a correction.
+  A safe retry includes the previous verifier failure in the next executor
+  prompt so it can attempt a correction.
 - `progress_reporter.py` writes evidence-based Markdown reports under
   `~/.openjarvis/autonomy-reports/`. The same persisted snapshot powers the
   read-only `/v1/ultron/autonomy` endpoint, the HUD's project activity line, and
@@ -76,19 +83,21 @@ existing chat, voice, scheduler, or OpenCode bridge behavior.
    `ULTRON_AUTONOMY_LOCAL_PROVIDERS` to a comma-separated list **only after**
    independently confirming that provider is configured for a local/free
     endpoint. A router name alone cannot prove its upstream is free.
- 6. `max_opencode_calls` is persisted and counts retries as calls. Each task and
-    each worker run also has a timeout/runtime limit. `max_memory_mb` bounds
-    sampled OpenCode process-tree RSS and terminates that tree if exceeded; it
-    does not cap the separate Ollama/model server or GPU memory. Default financial
-   authorization is $0: remote/paid providers are rejected. OpenCode-reported
-   nonzero cost pauses the project. Cost reporting is provider-dependent, so
-   configure a genuinely local/free model; this is not a billing meter.
+6. `max_execution_calls` is the generic plan field; the legacy
+   `max_opencode_calls` name remains accepted. It is persisted in the existing
+   SQLite counter and counts retries as executions. Each task and worker run
+   also has a timeout/runtime limit. `max_memory_mb` bounds sampled worker and
+   verifier process-tree RSS; it does not cap the separate model server or GPU
+   memory.
+   The OpenCode worker rejects unapproved remote providers and pauses on
+   OpenCode-reported non-zero cost. Cost reporting is provider-dependent and
+   is not a billing meter.
 7. Workspace paths are resolved before use. If
    `ULTRON_AUTONOMY_ALLOWED_ROOTS` is set, plans outside those roots are
-   rejected. OpenCode runs with the workspace as its current directory, but
-   **this is not an OS filesystem sandbox**: OpenCode/tool permissions and local
-   account access still matter. Do not authorize untrusted plans or weaken
-   OpenCode permissions.
+   rejected. Neither executor is an OS sandbox: native file operations are
+   application-confined, while the worker and verifier processes run as the
+   current local account. Do not authorize untrusted plans or weaken OS
+   permissions.
 8. Deployment, publishing, purchases, financial transactions, unrelated
    deletion, credential exposure, and security-setting changes are not
    authorized by this worker. Put actions needing human judgment in a
@@ -96,10 +105,71 @@ existing chat, voice, scheduler, or OpenCode bridge behavior.
 
 If a worker exits while a task is `RUNNING`, status checks verify the recorded
 worker process identity and will not claim the task is active when that process
-is gone. The next worker start changes that task to `WAITING_APPROVAL`. It will
+is gone. On recovery, Ultron also checks the separately recorded executor PID
+and creation time, terminates a still-matching orphaned executor tree, and then
+changes the task to `WAITING_APPROVAL`. PID reuse is detected rather than
+killing an unrelated process. If process identity cannot be verified or cleanup
+is denied, recovery stops instead of allowing overlapping execution. It will
 not repeat an operation with an unknown outcome. Review the workspace and
-OpenCode session before approving it again. A queued task is not reported as
-running merely because it was reserved.
+persisted task output before approving it again. Tasks interrupted by an older
+version may not have executor identity metadata; inspect for orphaned processes
+manually before approval. A queued task is not reported as running merely
+because it was reserved.
+
+## Native workspace mode
+
+Set `"agent": "native_react"` in the plan to use Ultron's built-in ReAct loop
+instead of the OpenCode CLI. The model must be written as `provider/model` and
+use `ollama`, `lmstudio`, `llamacpp`, or `vllm`. Native mode checks that the
+configured provider URL uses `localhost`, `127.0.0.1`, or `::1`, and refuses a
+non-loopback endpoint. This check cannot prove what a local proxy or model
+server does upstream; configure that service deliberately.
+
+For example, copy `examples/autonomy/native_workspace_plan.json`, replace the
+workspace with a project directory, review every task and verification argv,
+then create, inspect, authorize, and run it:
+
+```powershell
+ultron autonomy create .\native-plan.json
+ultron autonomy status prj_<id>
+ultron autonomy authorize prj_<id>
+ultron autonomy worker prj_<id>
+```
+
+In this mode, the agent receives **only** the `workspace_fs` tool. It cannot
+run shell commands or use Ultron's browser/computer tools. File writes use
+same-directory atomic replacement and are read-back verified; overwritten or
+moved files are copied to
+`~/.openjarvis/autonomy-backups/<project-id>/` (or the configured
+`OPENJARVIS_HOME`); backup directories/files are owner-only on POSIX and use
+inherited Windows ACLs. The `move` operation is disabled unless that individual
+task was marked `requires_approval: true` and separately approved. Copy refuses
+to overwrite. File reads are limited to 1 MiB; writes and copy/move inputs to
+10 MiB. Common credential filenames, `.git`, dependency folders, and paths
+outside the workspace are denied.
+
+Important boundaries:
+
+- This is **not** a Windows/Linux/macOS security sandbox. Path checks are
+  enforced by Ultron's tool, but the Python worker itself has the local user's
+  OS permissions. A hostile local process could also race filesystem changes.
+- Verification argv is executed as a separate host subprocess, with no shell
+  interpolation and a filtered environment, but the exact commands are
+  authorized as part of the reviewed plan. A verifier such as Python or a test
+  runner can execute project code and has the same local-account filesystem
+  permissions. Review those commands before authorizing.
+- The worker and verifier do not inherit API-key environment variables. This
+  does not prevent a configured loopback service from forwarding requests or
+  incurring costs; Ultron cannot verify upstream billing.
+- The memory cap applies to the worker child, not the separately running model
+  service. Timeouts terminate the monitored worker process tree. If a worker
+  is interrupted after a possible file change, recovery terminates a verified
+  orphan when possible and still requires human review; Ultron does not
+  automatically replay the task.
+- Native mode currently supports scoped workspace file operations only. It
+  does not coordinate browser automation, Windows UI Automation, voice, or
+  other system tools. OpenCode remains available for the existing executor
+  workflow and remains the default for plans without `"agent": "native_react"`.
 
 ## Create and run a project
 
@@ -130,11 +200,11 @@ ultron autonomy worker prj_<id> --max-tasks 10
 
 `worker` stays in the foreground and automatically advances through dependency-
 ready tasks. It exits when the project completes, an approval is needed, an
-unrecoverable failure occurs, or a task/call/runtime limit is reached. Start it
-again to resume after a limit or approval. A project can be stopped with
+unrecoverable failure occurs, or a task/execution/runtime limit is reached.
+Start it again to resume after a limit or approval. A project can be stopped with
 `Ctrl+C`, `ultron autonomy pause <id>`, or `ultron autonomy stop <id>`.
 `pause` is resumable; `stop` is terminal. External pause/stop takes effect at a
-task boundary, so an active OpenCode call can continue until its timeout.
+task boundary, so an active worker call can continue until its timeout.
 
 ```powershell
 ultron autonomy approve-task <project-id> <task-id>
@@ -173,11 +243,14 @@ it again; importing the identical plan twice is rejected.
 Automated tests cover three-task continuation, dependency ordering, approval
 gates and plan review, verification failures, bounded retry, duplicate-plan
 rejection, interrupted-task recovery, safe pause at task boundaries, process
-memory limits, OpenCode CLI flags, and report evidence. Most use a fake
-OpenCode executor; the memory-limit and verifier tests exercise real local
-subprocesses. The example plan also verifies that its expected test module
-contains and passes the required number of tests; a bare `python -m unittest -q`
-can report success when it discovers no tests.
+memory limits, OpenCode CLI flags, workspace path confinement, write backups,
+native-worker dispatch, loopback enforcement, filtered verifier environments,
+and report evidence. Executor/agent integration uses deterministic fakes; the
+memory-limit and verifier tests exercise real local subprocesses. No live
+native-model end-to-end run is claimed by this test suite. The example plan
+also verifies that its expected test module contains and passes the required
+number of tests; a bare `python -m unittest -q` can report success when it
+discovers no tests.
 
 The foreground worker provides:
 

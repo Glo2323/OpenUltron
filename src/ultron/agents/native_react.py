@@ -149,6 +149,7 @@ class NativeReActAgent(ToolUsingAgent):
         max_tokens: Optional[int] = None,
         interactive: bool = False,
         confirm_callback=None,
+        extra_system_prompt: Optional[str] = None,
         skill_few_shot_examples: Optional[List[str]] = None,
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
@@ -169,6 +170,7 @@ class NativeReActAgent(ToolUsingAgent):
             agent_id=agent_id,
             rate_limiter=rate_limiter,
         )
+        self._extra_system_prompt = extra_system_prompt or ""
 
     def _parse_response(self, text: str) -> dict:
         """Parse ReAct structured output."""
@@ -256,6 +258,8 @@ class NativeReActAgent(ToolUsingAgent):
             system_prompt = prompt_template.format(tool_descriptions=tool_desc)
             if skill_examples_block:
                 system_prompt = system_prompt + "\n\n" + skill_examples_block
+        if self._extra_system_prompt:
+            system_prompt += "\n\n" + self._extra_system_prompt
 
         messages = self._build_messages(input, context, system_prompt=system_prompt)
 
