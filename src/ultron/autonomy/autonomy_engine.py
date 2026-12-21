@@ -1,0 +1,462 @@
+"""Sequential execution loop that verifies work and continues approved plans."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import psutil
+
+from ultron.autonomy.models import Project, Task, TaskState
+from ultron.autonomy.progress_reporter import ProgressReporter
+from ultron.autonomy.recovery_manager import RecoveryManager
+from ultron.autonomy.task_executor import (
+    ExecutionResult,
+    OpenCodeExecutor,
+    VerificationResult,
+)
+from ultron.autonomy.task_manager import TaskManager
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class EngineResult:
+    project_id: str
+    status: str
+    tasks_started: int
+    tasks_completed: int
+    message: str
+    report_path: str | None = None
+
+
+class AutonomyEngine:
+    """Run dependency-ready tasks serially until a safe stopping condition.
+
+    The engine never invents or expands project scope. It selects only tasks
+    imported in a plan that a user explicitly authorized. Task verification
+    must succeed before a task is marked complete.
+    """
+
+    def __init__(
+        self,
+        manager: TaskManager,
+        executor: OpenCodeExecutor | Any | None = None,
+        recovery: RecoveryManager | None = None,
+        reporter: ProgressReporter | None = None,
+        *,
+        poll_interval_seconds: float = 1.0,
+        monotonic=time.monotonic,
+        sleeper=time.sleep,
+    ) -> None:
+        self.manager = manager
+        self.memory = manager.memory
+        self.executor = executor or OpenCodeExecutor()
+        self.recovery = recovery or RecoveryManager(self.memory, sleeper=sleeper)
+        self.reporter = reporter or ProgressReporter(self.memory)
+        self.poll_interval_seconds = max(0.1, poll_interval_seconds)
+        self._monotonic = monotonic
+        self._sleep = sleeper
+        self._run_lock = threading.Lock()
+
+    def run(
+        self,
+        project_id: str,
+        *,
+        max_tasks: int = 10,
+        max_runtime_seconds: int | None = None,
+        continuous: bool = False,
+        stop_event: threading.Event | None = None,
+    ) -> EngineResult:
+        if not 1 <= int(max_tasks) <= 100:
+            raise ValueError("max_tasks must be between 1 and 100.")
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("An autonomy run is already active in this process.")
+        try:
+            return self._run(
+                project_id,
+                max_tasks=max_tasks,
+                max_runtime_seconds=max_runtime_seconds,
+                continuous=continuous,
+                stop_event=stop_event or threading.Event(),
+            )
+        finally:
+            self._run_lock.release()
+
+    def _run(
+        self,
+        project_id: str,
+        *,
+        max_tasks: int,
+        max_runtime_seconds: int | None,
+        continuous: bool,
+        stop_event: threading.Event,
+    ) -> EngineResult:
+        project = self.memory.get_project(project_id)
+        if project is None:
+            raise KeyError(f"Project not found: {project_id}")
+        if project.status != "authorized":
+            return self._result(
+                project_id,
+                project.status,
+                0,
+                0,
+                f"Project is {project.status}; no work was started.",
+            )
+        self.executor.validate_model(project.model)
+        requested_runtime = (
+            project.max_runtime_seconds
+            if max_runtime_seconds is None
+            else max_runtime_seconds
+        )
+        runtime_limit = min(project.max_runtime_seconds, requested_runtime)
+        if runtime_limit <= 0:
+            raise ValueError("max_runtime_seconds must be positive.")
+        started = self._monotonic()
+        tasks_started = 0
+        tasks_completed = 0
+        tasks_dispatched = 0
+        self._report(project_id)
+
+        while True:
+            current = self.memory.get_project(project_id)
+            if current is None:
+                raise KeyError(f"Project not found: {project_id}")
+            if stop_event.is_set():
+                return self._result(
+                    project_id,
+                    "stopped",
+                    tasks_started,
+                    tasks_completed,
+                    "Worker received a stop request; current task boundary "
+                    "was reached.",
+                )
+            if current.status != "authorized":
+                return self._result(
+                    project_id,
+                    current.status,
+                    tasks_started,
+                    tasks_completed,
+                    f"Worker stopped because project state is {current.status}.",
+                )
+            if self._monotonic() - started >= runtime_limit:
+                self.memory.record_event(
+                    project_id,
+                    "runtime_limit",
+                    "Worker reached its configured runtime limit.",
+                    detail={"limit_seconds": runtime_limit},
+                )
+                self._report(project_id)
+                return self._result(
+                    project_id,
+                    "execution_limit",
+                    tasks_started,
+                    tasks_completed,
+                    f"Runtime limit reached ({runtime_limit}s); saved progress "
+                    "is resumable.",
+                )
+            if tasks_dispatched >= max_tasks:
+                tasks = self.memory.get_tasks(project_id)
+                if tasks and all(task.state == TaskState.COMPLETED for task in tasks):
+                    outcome = self._when_no_task_ready(project_id)
+                    if outcome is not None:
+                        status, message = outcome
+                        return self._result(
+                            project_id,
+                            status,
+                            tasks_started,
+                            tasks_completed,
+                            message,
+                        )
+                self.memory.record_event(
+                    project_id,
+                    "task_limit",
+                    "Worker reached its configured per-run task limit.",
+                    detail={"limit": max_tasks},
+                )
+                self._report(project_id)
+                return self._result(
+                    project_id,
+                    "execution_limit",
+                    tasks_started,
+                    tasks_completed,
+                    f"Task limit reached ({max_tasks}); saved progress is resumable.",
+                )
+
+            task = self.memory.claim_next_task(project_id)
+            if task is None:
+                outcome = self._when_no_task_ready(project_id)
+                if outcome is not None:
+                    status, message = outcome
+                    return self._result(
+                        project_id, status, tasks_started, tasks_completed, message
+                    )
+                if continuous:
+                    stop_event.wait(self.poll_interval_seconds)
+                    continue
+                return self._result(
+                    project_id,
+                    "waiting",
+                    tasks_started,
+                    tasks_completed,
+                    "No dependency-ready task is available yet.",
+                )
+
+            tasks_dispatched += 1
+            self._report(project_id)
+            self.memory.record_event(
+                project_id,
+                "task_dispatch",
+                f"Submitting queued task {task.task_key} to OpenCode.",
+                task_id=task.id,
+                detail={
+                    "model": project.model,
+                    "workspace": project.workspace,
+                    "timeout_seconds": task.timeout_seconds,
+                    "permission_auto_accept": False,
+                },
+            )
+            process_started = False
+            start_attempted = False
+
+            def on_started(process_id: int) -> None:
+                nonlocal process_started, start_attempted, tasks_started, task
+                if process_started:
+                    return
+                start_attempted = True
+                worker = psutil.Process(os.getpid())
+                task = self.memory.mark_task_running(
+                    task.id,
+                    claim_id=task.claim_id or "",
+                    worker_pid=worker.pid,
+                    worker_started_at=worker.create_time(),
+                    process_id=process_id,
+                )
+                process_started = True
+                tasks_started += 1
+                self._report(project_id)
+
+            try:
+                execution = self.executor.execute(task, project, on_started=on_started)
+            except Exception as exc:
+                logger.exception("Unexpected executor failure for task %s", task.id)
+                execution = ExecutionResult(
+                    False,
+                    error=f"Executor raised {type(exc).__name__}: {exc}",
+                )
+            if process_started:
+                task_result = self._finish_attempt(project, task, execution)
+            else:
+                uncertain_start = start_attempted or execution.returncode is not None
+                startup_error = (
+                    "OpenCode started or may have started, but active state could not "
+                    "be persisted; inspect possible partial effects before retrying."
+                    if uncertain_start
+                    else execution.error
+                    or "Executor returned without verifying an active OpenCode process."
+                )
+                self.memory.finish_task(
+                    task.id,
+                    state=(
+                        TaskState.WAITING_APPROVAL
+                        if uncertain_start
+                        else TaskState.FAILED
+                    ),
+                    result=execution.output,
+                    error=startup_error,
+                    opencode_session=execution.session_id,
+                    detail={
+                        "returncode": execution.returncode,
+                        "process_started": uncertain_start,
+                        "timed_out": execution.timed_out,
+                    },
+                )
+                task_result = TaskState.FAILED
+            if task_result == TaskState.COMPLETED:
+                tasks_completed += 1
+            self._report(project_id)
+            if execution.reported_cost_usd > 0:
+                self.memory.record_event(
+                    project_id,
+                    "unexpected_reported_cost",
+                    "OpenCode reported non-zero usage on a $0-authorized local "
+                    "provider; paused the project.",
+                    task_id=task.id,
+                    detail={"reported_cost_usd": execution.reported_cost_usd},
+                )
+                latest = self.memory.get_project(project_id)
+                if latest and latest.status == "authorized":
+                    self.memory.set_project_status(project_id, "paused")
+                self._report(project_id)
+                return self._result(
+                    project_id,
+                    "paused",
+                    tasks_started,
+                    tasks_completed,
+                    "Unexpected non-zero model cost was reported; project paused "
+                    "for review.",
+                )
+
+    def _finish_attempt(
+        self, project: Project, task: Task, execution: ExecutionResult
+    ) -> TaskState:
+        if not execution.success:
+            decision = self.recovery.decide(task, execution=execution)
+            self.memory.finish_task(
+                task.id,
+                state=decision.state,
+                result=execution.output,
+                error=decision.reason or execution.error,
+                opencode_session=execution.session_id,
+                detail={
+                    "returncode": execution.returncode,
+                    "timed_out": execution.timed_out,
+                    "permission_required": execution.permission_required,
+                    "resource_limited": execution.resource_limited,
+                    "peak_memory_mb": execution.peak_memory_mb,
+                    "cpu_seconds": execution.cpu_seconds,
+                    "reported_tokens": execution.reported_tokens,
+                    "reported_cost_usd": execution.reported_cost_usd,
+                },
+            )
+            self.recovery.wait_before_retry(decision)
+            return decision.state
+
+        try:
+            verification = self.executor.verify(task, project)
+        except Exception as exc:
+            logger.exception("Unexpected verification failure for task %s", task.id)
+            verification = VerificationResult(
+                False, error=f"Verifier raised {type(exc).__name__}: {exc}"
+            )
+        files = self.executor.modified_files(project.workspace)
+        if verification.success:
+            self.memory.finish_task(
+                task.id,
+                state=TaskState.COMPLETED,
+                result=execution.output,
+                opencode_session=execution.session_id,
+                files_modified=files,
+                detail={
+                    "verification": list(verification.commands),
+                    "reported_tokens": execution.reported_tokens,
+                    "reported_cost_usd": execution.reported_cost_usd,
+                    "peak_memory_mb": execution.peak_memory_mb,
+                    "cpu_seconds": execution.cpu_seconds,
+                    "files_modified": files,
+                },
+            )
+            return TaskState.COMPLETED
+
+        decision = self.recovery.decide(task, verification=verification)
+        self.memory.finish_task(
+            task.id,
+            state=decision.state,
+            result=execution.output,
+            error=decision.reason,
+            opencode_session=execution.session_id,
+            files_modified=files,
+            detail={
+                "verification": list(verification.commands),
+                "verification_error": verification.error,
+                "files_modified": files,
+            },
+        )
+        self.recovery.wait_before_retry(decision)
+        return decision.state
+
+    def _when_no_task_ready(self, project_id: str) -> tuple[str, str] | None:
+        project = self.memory.get_project(project_id)
+        if project is None:
+            return "missing", "Project not found."
+        self.memory.block_tasks_with_failed_dependencies(project_id)
+        tasks = self.memory.get_tasks(project_id)
+        if tasks and all(task.state == TaskState.COMPLETED for task in tasks):
+            self.memory.set_project_terminal_status(project_id, "completed")
+            self._report(project_id)
+            return (
+                "completed",
+                "All authorized tasks and their verification checks completed.",
+            )
+        if project.opencode_calls >= project.max_opencode_calls:
+            self.memory.record_event(
+                project_id,
+                "execution_limit",
+                "Project-wide OpenCode call limit reached.",
+                detail={
+                    "calls": project.opencode_calls,
+                    "limit": project.max_opencode_calls,
+                },
+            )
+            self._report(project_id)
+            return (
+                "execution_limit",
+                "Project OpenCode call limit reached; increase it only after review.",
+            )
+        if any(task.state == TaskState.RUNNING for task in tasks) or any(
+            task.state == TaskState.QUEUED and task.claim_id for task in tasks
+        ):
+            return None
+        if any(task.state == TaskState.WAITING_APPROVAL for task in tasks):
+            self._report(project_id)
+            return (
+                "waiting_approval",
+                "One or more tasks need human approval; no approval was inferred.",
+            )
+        if any(task.state in {TaskState.FAILED, TaskState.BLOCKED} for task in tasks):
+            self.memory.set_project_terminal_status(project_id, "blocked")
+            self._report(project_id)
+            return (
+                "blocked",
+                "Project has failed or blocked tasks; inspect the report before "
+                "changing the plan.",
+            )
+        if any(task.state in {TaskState.PENDING, TaskState.QUEUED} for task in tasks):
+            self.memory.set_project_terminal_status(project_id, "blocked")
+            self.memory.record_event(
+                project_id,
+                "no_ready_task",
+                "Pending tasks have no available dependency path.",
+            )
+            self._report(project_id)
+            return "blocked", "No task is dependency-ready; execution stopped safely."
+        self.memory.set_project_terminal_status(project_id, "completed")
+        self._report(project_id)
+        return "completed", "Project contains no remaining tasks."
+
+    def _report(self, project_id: str) -> None:
+        try:
+            self.reporter.write(project_id)
+        except Exception:
+            logger.exception(
+                "Could not write autonomy status report for %s", project_id
+            )
+
+    def _result(
+        self,
+        project_id: str,
+        status: str,
+        tasks_started: int,
+        tasks_completed: int,
+        message: str,
+    ) -> EngineResult:
+        try:
+            path = str(self.reporter.write(project_id))
+        except Exception:
+            logger.exception("Could not write final autonomy report for %s", project_id)
+            path = None
+        return EngineResult(
+            project_id,
+            status,
+            tasks_started,
+            tasks_completed,
+            message,
+            path,
+        )
+
+
+__all__ = ["AutonomyEngine", "EngineResult"]

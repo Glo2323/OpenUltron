@@ -74,8 +74,18 @@ def test_test_yourself_runs_the_regression_check():
 
 
 def test_progress_is_real_and_ultron_knows_it(monkeypatch):
+    from ultron.autonomy import progress_reporter
     from ultron.server import ultron_brain
 
+    monkeypatch.setattr(
+        progress_reporter,
+        "live_status_snapshot",
+        lambda detailed=False: {
+            "state": "IDLE",
+            "project": None,
+            "message": "No autonomy project is stored.",
+        },
+    )
     self_dev._job.clear()
     self_dev._test.clear()
     assert _route("what's the progress?") is None  # nothing running: not ours
@@ -91,6 +101,28 @@ def test_progress_is_real_and_ultron_knows_it(monkeypatch):
     self_dev._test.update(state="failed", took=40, end=30, failed=["tsc  2 errors"])
     assert "1 of 6 checks failed: tsc" in self_dev.test_line()
     self_dev._test.clear()
+
+
+def test_conversational_project_status_comes_from_persisted_autonomy(monkeypatch):
+    from ultron.autonomy import progress_reporter
+    from ultron.server import ultron_brain
+
+    self_dev._job.clear()
+    self_dev._test.clear()
+    monkeypatch.setattr(
+        progress_reporter,
+        "live_status_snapshot",
+        lambda detailed=False: {
+            "state": "RUNNING",
+            "project": {"id": "prj_test", "objective": "Harmless test"},
+            "message": "Project prj_test is RUNNING on task one.",
+        },
+    )
+
+    assert _route("what's the progress?") == (
+        "Project prj_test is RUNNING on task one."
+    )
+    assert "Persisted autonomy status" in ultron_brain._self_awareness()
 
 
 def test_asking_about_tests_lists_them_and_system_check_routes():

@@ -448,6 +448,12 @@ export function UltronPage() {
     test?: { state: string; done: number; total: number; section: string; at: number; end?: number; took?: number;
       checks?: { name: string; ok: boolean; section: string }[] } | null;
     activity?: string;
+    autonomy?: {
+      state: 'RUNNING' | 'QUEUED' | 'IDLE' | 'BLOCKED' | 'COMPLETED' | 'FAILED';
+      message: string;
+      project: { id: string; objective: string; status: string } | null;
+      worker_active: boolean;
+    };
     actions?: { ts: number; tool: string; args: string; result: string }[];
     health?: { score: number; at: number; items: { name: string; score: number; detail: string }[] } | null;
   };
@@ -1739,15 +1745,20 @@ export function UltronPage() {
           </div>
         </aside>
 
-        <aside className={`jv-panel jv-now ${folded.now ? 'jv-folded' : ''}`} aria-label="What Ultron is doing" aria-live="polite">
+        <aside className={`jv-panel jv-now ${folded.now ? 'jv-folded' : ''}`} aria-label="Voice state and persisted work" aria-live="polite">
           <button className="jv-fold" onClick={() => fold('now')} aria-expanded={!folded.now}>
             <h2>Now</h2>
-            <span className="jv-sum"><span className={`jv-pulse jv-pulse-${phase}`} />{statusText}</span>
+            <span className="jv-sum"><span className={`jv-pulse jv-pulse-${phase}`} />Voice · {statusText}</span>
             <ChevronDown className="jv-chev" size={16} aria-hidden />
           </button>
           <div className="jv-body" inert={folded.now}>
           <div>
             {stats?.activity && <p className="jv-activity">{stats.activity}</p>}
+            {stats?.autonomy?.project && (
+              <p className="jv-activity" title={`Project ${stats.autonomy.project.id}`}>
+                {stats.autonomy.message}
+              </p>
+            )}
             <ol className="jv-feed">
               {(stats?.actions ?? []).map((a) => (
                 <li key={a.ts}>

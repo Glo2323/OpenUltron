@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "objective": "Build and test a tiny local greeting library in a dedicated scratch directory.",
+  "workspace": "C:/replace/with/a/dedicated/scratch/greeting-demo",
+  "model": "ollama/qwen3.5:9b",
+  "agent": "ultron-task",
+  "max_opencode_calls": 6,
+  "max_runtime_seconds": 1800,
+  "max_memory_mb": 4096,
+  "tasks": [
+    {
+      "key": "package",
+      "title": "Create the minimal Python package",
+      "milestone": "Package",
+      "prompt": "Create greeting_demo/__init__.py as an empty package initializer. Do not create other files.",
+      "depends_on": [],
+      "priority": 50,
+      "timeout_seconds": 180,
+      "verification": [
+        [
+          "python",
+          "-c",
+          "from pathlib import Path; assert Path('greeting_demo/__init__.py').is_file()"
+        ]
+      ]
+    },
+    {
+      "key": "greeting",
+      "title": "Implement format_greeting",
+      "milestone": "Library",
+      "prompt": "Write greeting_demo/__init__.py with format_greeting(name) returning exactly f'Hello, {name}!'. Make no other changes.",
+      "depends_on": [
+        "package"
+      ],
+      "priority": 50,
+      "timeout_seconds": 180,
+      "verification": [
+        [
+          "python",
+          "-c",
+          "from greeting_demo import format_greeting; assert format_greeting('Ultron') == 'Hello, Ultron!'"
+        ]
+      ]
+    },
+    {
+      "key": "tests",
+      "title": "Add standard-library unit tests",
+      "milestone": "Verification",
+      "prompt": "Create greeting_demo/test_greeting.py with two unittest tests for format_greeting: a normal name and an empty name. Do not change the function.",
+      "depends_on": [
+        "greeting"
+      ],
+      "priority": 50,
+      "timeout_seconds": 180,
+      "verification": [
+        [
+          "python",
+          "-c",
+          "import unittest; from greeting_demo import test_greeting; suite = unittest.defaultTestLoader.loadTestsFromModule(test_greeting); assert suite.countTestCases() >= 2; result = unittest.TextTestRunner(verbosity=0).run(suite); assert result.wasSuccessful()"
+        ]
+      ]
+    },
+    {
+      "key": "edge-case",
+      "title": "Trim names and reject blank input",
+      "milestone": "Quality",
+      "prompt": "Update greeting_demo/__init__.py so format_greeting strips surrounding whitespace and raises ValueError for blank input. Add tests for both behaviors to greeting_demo/test_greeting.py. Change no other files.",
+      "depends_on": [
+        "tests"
+      ],
+      "priority": 50,
+      "timeout_seconds": 240,
+      "verification": [
+        [
+          "python",
+          "-c",
+          "import unittest; from greeting_demo import test_greeting; from greeting_demo import format_greeting; suite = unittest.defaultTestLoader.loadTestsFromModule(test_greeting); assert suite.countTestCases() >= 4; result = unittest.TextTestRunner(verbosity=0).run(suite); assert result.wasSuccessful(); assert format_greeting('  Ultron  ') == 'Hello, Ultron!'; exec(\"try:\\n format_greeting('   ')\\nexcept ValueError:\\n pass\\nelse:\\n raise AssertionError('blank name must raise ValueError')\")"
+        ]
+      ]
+    },
+    {
+      "key": "docs",
+      "title": "Document the library and run final checks",
+      "milestone": "Release check",
+      "prompt": "Create README.md at the workspace root (not inside greeting_demo/). Accurately document the one-argument signature format_greeting(name), that it trims surrounding whitespace and raises ValueError for blank input, and that format_greeting(\"Alice\") returns \"Hello, Alice!\". Give the exact test command: python -m unittest -q greeting_demo.test_greeting. Do not describe parameters or behavior that are not in the implementation.",
+      "depends_on": [
+        "edge-case"
+      ],
+      "priority": 50,
+      "timeout_seconds": 240,
+      "verification": [
+        [
+          "python",
+          "-m",
+          "unittest",
+          "-q",
+          "greeting_demo.test_greeting"
+        ],
+        [
+          "python",
+          "-c",
+          "from pathlib import Path; p = Path('README.md'); assert p.is_file(); text = p.read_text(encoding='utf-8'); assert 'format_greeting(name)' in text, 'README must show the exact function signature'; assert 'Hello, Alice!' in text, 'README must include the actual greeting output'; assert 'ValueError' in text, 'README must explain blank-input behavior'; assert 'python -m unittest -q greeting_demo.test_greeting' in text, 'README must include the exact test command'; assert 'occasion' not in text.lower(), 'README must not invent an occasion parameter'"
+        ]
+      ],
+      "retry_safe": true,
+      "max_attempts": 2
+    }
+  ]
+}

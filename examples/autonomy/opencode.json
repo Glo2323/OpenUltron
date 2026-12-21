@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "ollama": {
+      "models": {
+        "qwen3.5:9b": {
+          "limit": {
+            "context": 8192,
+            "input": 6144,
+            "output": 2048
+          },
+          "body": {
+            "reasoning_effort": "none"
+          }
+        }
+      }
+    }
+  }
+}
