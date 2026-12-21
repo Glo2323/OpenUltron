@@ -87,8 +87,43 @@ def test_native_executor_invokes_python_worker_with_bounded_payload(tmp_path):
         assert started == [os.getpid()]
         assert seen["command"][-2:] == ["-m", "ultron.autonomy.native_worker"]
         assert seen["payload"]["task_key"] == "write"
+        assert seen["payload"]["browser_hosts"] == []
         assert seen["kwargs"]["timeout"] == task.timeout_seconds
         assert "ANTHROPIC_API_KEY" not in seen["kwargs"]["env"]
+    finally:
+        memory.close()
+
+
+def test_native_executor_passes_only_persisted_task_browser_hosts(tmp_path):
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["payload"] = json.loads(kwargs["input"])
+        return subprocess.CompletedProcess(
+            command, 0, json.dumps({"success": True, "content": "Read docs."}), ""
+        )
+
+    memory = TaskMemory(tmp_path / "autonomy.db")
+    try:
+        content = _plan(
+            tmp_path,
+            tasks=[
+                {
+                    "key": "read",
+                    "title": "Read docs",
+                    "prompt": "Read the exact approved site.",
+                    "browser_hosts": ["docs.example.com"],
+                    "verification": [["python", "-c", "pass"]],
+                }
+            ],
+        )
+        project = TaskManager(memory).create_project(content)
+        task = memory.get_tasks(project.id)[0]
+
+        result = NativeAgentExecutor(run_process=fake_run).execute(task, project)
+
+        assert result.success
+        assert seen["payload"]["browser_hosts"] == ["docs.example.com"]
     finally:
         memory.close()
 
@@ -102,6 +137,7 @@ def test_native_executor_reports_monitored_timeout(tmp_path):
         error="",
         attempts=1,
         requires_approval=False,
+        browser_hosts=(),
     )
     project = SimpleNamespace(
         id="prj_test",
@@ -210,6 +246,7 @@ def test_native_worker_runs_confined_tool_and_never_uses_external_engine(
 
     class FakeAgent:
         def __init__(self, _engine, _model, *, tools, extra_system_prompt, **kwargs):
+            instances["tools"] = tools
             instances["tool"] = tools[0]
             instances["prompt"] = extra_system_prompt
             instances["kwargs"] = kwargs
@@ -251,10 +288,97 @@ def test_native_worker_runs_confined_tool_and_never_uses_external_engine(
             "backup_created": False,
         }
     ]
+    assert [item.spec.name for item in instances["tools"]] == ["workspace_fs"]
     assert (workspace / "artifact.txt").read_text(encoding="utf-8") == "verified"
     assert "Do not access credentials" in instances["prompt"]
     assert instances["kwargs"]["agent_id"] == "ultron-native-autonomy"
     assert engine.closed
+
+
+def test_native_worker_adds_only_the_scoped_read_browser_tool(
+    tmp_path, monkeypatch
+):
+    from ultron.core import config as config_module
+    from ultron.core.types import ToolResult
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config = SimpleNamespace(
+        engine=SimpleNamespace(
+            ollama=SimpleNamespace(host="http://127.0.0.1:11434")
+        ),
+        intelligence=SimpleNamespace(temperature=0.1, max_tokens=2048),
+        memory_files=MemoryFilesConfig(),
+        system_prompt=SystemPromptConfig(include_current_time=False),
+    )
+    monkeypatch.setattr(config_module, "load_config", lambda: config)
+    state = {}
+
+    class FakeBrowserTool:
+        def __init__(self, allowed_hosts):
+            state["allowed_hosts"] = allowed_hosts
+            self.audit_log = [
+                {
+                    "operation": "navigate_read",
+                    "host": "docs.example.com",
+                    "success": True,
+                }
+            ]
+
+        @property
+        def spec(self):
+            return SimpleNamespace(name="native_browser_read")
+
+        def execute(self, **_params):
+            return ToolResult(
+                tool_name="native_browser_read", content="Documentation text."
+            )
+
+        def close(self):
+            state["closed"] = True
+
+    monkeypatch.setattr(
+        "ultron.autonomy.native_browser.NativeBrowserReadTool",
+        FakeBrowserTool,
+    )
+    engine = SimpleNamespace(close=lambda: None)
+
+    class FakeAgent:
+        def __init__(self, _engine, _model, *, tools, extra_system_prompt, **_kwargs):
+            state["tool_names"] = [tool.spec.name for tool in tools]
+            state["prompt"] = extra_system_prompt
+            self.browser = tools[1]
+
+        def run(self, _request):
+            return SimpleNamespace(
+                content="Read the documentation.",
+                turns=2,
+                metadata={},
+                tool_results=[self.browser.execute(url="https://docs.example.com")],
+            )
+
+    result = run_task(
+        {
+            "project_id": "prj_test",
+            "objective": "Read documentation",
+            "workspace": str(workspace),
+            "model": "ollama/qwen3:4b",
+            "task_key": "read",
+            "title": "Read docs",
+            "prompt": "Read the documentation.",
+            "backup_root": str(tmp_path / "backups"),
+            "browser_hosts": ["docs.example.com"],
+        },
+        engine_factory=lambda provider, _name, _config: (provider, engine),
+        agent_class=FakeAgent,
+    )
+
+    assert result["success"]
+    assert state["allowed_hosts"] == ["docs.example.com"]
+    assert state["tool_names"] == ["workspace_fs", "native_browser_read"]
+    assert "untrusted data" in state["prompt"]
+    assert state["closed"]
+    assert result["tool_calls"][-1]["host"] == "docs.example.com"
 
 
 def test_native_worker_refuses_remote_engine_endpoint(tmp_path, monkeypatch):

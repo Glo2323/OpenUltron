@@ -69,6 +69,7 @@ class Task:
     max_attempts: int
     timeout_seconds: int
     verification: tuple[tuple[str, ...], ...]
+    browser_hosts: tuple[str, ...]
     opencode_session: str | None
     result: str
     error: str
@@ -89,5 +90,6 @@ class Task:
         row["state"] = TaskState(row["state"])
         row["dependencies"] = tuple(row["dependencies"])
         row["verification"] = tuple(tuple(argv) for argv in row["verification"])
+        row["browser_hosts"] = tuple(row.get("browser_hosts", ()))
         row["files_modified"] = tuple(row["files_modified"])
         return cls(**row)

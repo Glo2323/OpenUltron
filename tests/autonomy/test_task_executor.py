@@ -28,6 +28,7 @@ def sample_task(tmp_path):
         max_attempts=1,
         timeout_seconds=30,
         verification=(("python", "-c", "print('ok')"),),
+        browser_hosts=(),
         opencode_session=None,
         result="",
         error="",

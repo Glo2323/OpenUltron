@@ -72,6 +72,7 @@ class NativeAgentExecutor:
                 )
             ),
             "requires_approval": task.requires_approval,
+            "browser_hosts": list(getattr(task, "browser_hosts", ())),
             "max_turns": 12,
             "backup_root": str(get_data_dir() / "autonomy-backups"),
         }

@@ -47,11 +47,12 @@ Implementation lives under `src/ultron/autonomy/`:
   It intentionally does not pass `--auto`; OpenCode permission prompts remain
   in effect.
 - `native_executor.py` starts Ultron's own `native_react` agent in a bounded
-  Python subprocess. Its only agent tool is `workspace_fs`, whose reads and
+  Python subprocess. Its default agent tool is `workspace_fs`, whose reads and
   writes are confined to the authorized workspace, reject common credential
   files and internal directories, and make verified backups before overwriting
-  files. Tool operation metadata and the selected backend are persisted with
-  task evidence. It does not invoke OpenCode.
+  files. A task may separately opt into the read-only, exact-host-scoped
+  `native_browser_read` tool. Tool operation metadata and the selected backend
+  are persisted with task evidence. It does not invoke OpenCode.
 - `autonomy_engine.py` claims a dependency-ready task, delegates it, verifies
   it, records the result, and selects the next authorized task.
 - `recovery_manager.py` applies bounded backoff only when the plan explicitly
@@ -136,8 +137,8 @@ ultron autonomy authorize prj_<id>
 ultron autonomy worker prj_<id>
 ```
 
-In this mode, the agent receives **only** the `workspace_fs` tool. It cannot
-run shell commands or use Ultron's browser/computer tools. File writes use
+In this mode, the agent receives `workspace_fs` by default. It cannot run shell
+commands or use Ultron's live computer-control tools. File writes use
 same-directory atomic replacement and are read-back verified; overwritten or
 moved files are copied to
 `~/.openjarvis/autonomy-backups/<project-id>/` (or the configured
@@ -147,6 +148,40 @@ task was marked `requires_approval: true` and separately approved. Copy refuses
 to overwrite. File reads are limited to 1 MiB; writes and copy/move inputs to
 10 MiB. Common credential filenames, `.git`, dependency folders, and paths
 outside the workspace are denied.
+
+### Optional browser reading
+
+Network access is off by default. To allow one task to read a public site, add
+an exact DNS hostname list to that task in the reviewed plan:
+
+```json
+{
+  "key": "research",
+  "title": "Read the documentation",
+  "prompt": "Read the public installation guide, save the Linux requirements to research-summary.md, and report the file.",
+  "browser_hosts": ["docs.example.com"],
+  "verification": [
+    ["python", "-c", "from pathlib import Path; p=Path('research-summary.md'); assert p.is_file() and p.stat().st_size > 0"]
+  ]
+}
+```
+
+Install the optional browser dependency and Chromium before running such tasks:
+`uv sync --extra browser` and `uv run playwright install chromium`.
+
+The authorization review prints each task's browser host allowlist. The browser
+tool can only navigate and read text; it cannot click, type, submit forms, or
+use the user's authenticated browser profile. It uses a fresh headless
+Playwright session in the worker subprocess with JavaScript and service workers
+disabled, permits only HTTP(S) GET/HEAD
+requests to exact listed hosts, checks the initial URL and every intercepted
+request/redirect with Ultron's SSRF policy, and records host/status/title
+metadata (not full URLs or query strings). Subresources and redirects to hosts
+not listed are blocked. List every needed public asset/API host explicitly.
+This is an application-level boundary, not a network sandbox; review hostnames
+as carefully as the rest of the task. GET endpoints can still have
+server-side effects, so approve only sites and paths you trust. Do not list
+local/private hosts. The persisted status report includes each task's host scope.
 
 Important boundaries:
 
@@ -166,9 +201,10 @@ Important boundaries:
   is interrupted after a possible file change, recovery terminates a verified
   orphan when possible and still requires human review; Ultron does not
   automatically replay the task.
-- Native mode currently supports scoped workspace file operations only. It
-  does not coordinate browser automation, Windows UI Automation, voice, or
-  other system tools. OpenCode remains available for the existing executor
+- Native mode does not coordinate Windows UI Automation, voice, authenticated
+  browser sessions, or other system tools. The existing live desktop tools
+  depend on interactive confirmations and are intentionally not exposed to a
+  background worker. OpenCode remains available for the existing executor
   workflow and remains the default for plans without `"agent": "native_react"`.
 
 ## Create and run a project

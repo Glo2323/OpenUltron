@@ -240,7 +240,79 @@ def test_execution_call_limit_has_a_generic_plan_name(memory, tmp_path):
         TaskManager(memory).create_project(mismatched_aliases)
 
 
-def test_legacy_project_schema_adds_worker_configuration(tmp_path):
+def test_native_task_browser_hosts_are_scoped_normalized_and_persisted(
+    memory, tmp_path
+):
+    content = plan(
+        tmp_path,
+        agent="native_react",
+        tasks=[
+            {
+                "key": "research",
+                "title": "Read documentation",
+                "prompt": "Read only the approved documentation.",
+                "browser_hosts": ["Docs.Example.com."],
+                "verification": [["python", "-c", "print('reviewed')"]],
+            }
+        ],
+    )
+
+    project = TaskManager(memory).create_project(content)
+    task = memory.get_tasks(project.id)[0]
+
+    assert task.browser_hosts == ("docs.example.com",)
+    assert json.loads(
+        memory._conn.execute(
+            "SELECT browser_hosts FROM autonomy_tasks WHERE id=?", (task.id,)
+        ).fetchone()["browser_hosts"]
+    ) == ["docs.example.com"]
+
+    from ultron.autonomy.progress_reporter import ProgressReporter
+
+    report = ProgressReporter(memory, tmp_path / "reports")
+    payload = report.status_payload(project.id, detailed=True)
+    assert payload["tasks"][0]["browser_hosts"] == ["docs.example.com"]
+    assert "docs.example.com" in report.render_markdown(project.id)
+
+
+def test_browser_hosts_are_rejected_for_opencode_tasks_and_private_hosts(
+    memory, tmp_path
+):
+    with pytest.raises(PlanValidationError, match="only for native_react"):
+        TaskManager(memory).create_project(
+            plan(
+                tmp_path,
+                tasks=[
+                    {
+                        "key": "research",
+                        "title": "Read documentation",
+                        "prompt": "Read the documentation.",
+                        "browser_hosts": ["docs.example.com"],
+                        "verification": [["python", "-c", "pass"]],
+                    }
+                ],
+            )
+        )
+
+    with pytest.raises(PlanValidationError, match="Invalid browser_hosts"):
+        TaskManager(memory).create_project(
+            plan(
+                tmp_path,
+                agent="native_react",
+                tasks=[
+                    {
+                        "key": "research",
+                        "title": "Read local service",
+                        "prompt": "Read a local service.",
+                        "browser_hosts": ["127.0.0.1"],
+                        "verification": [["python", "-c", "pass"]],
+                    }
+                ],
+            )
+        )
+
+
+def test_legacy_project_and_task_schema_add_worker_configuration(tmp_path):
     import sqlite3
 
     database = tmp_path / "legacy.db"
@@ -259,6 +331,39 @@ def test_legacy_project_schema_adds_worker_configuration(tmp_path):
             max_runtime_seconds INTEGER NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE autonomy_tasks (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES autonomy_projects(id),
+            task_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            milestone TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            dependencies TEXT NOT NULL,
+            priority INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            requires_approval INTEGER NOT NULL,
+            retry_safe INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL,
+            timeout_seconds INTEGER NOT NULL,
+            verification TEXT NOT NULL,
+            opencode_session TEXT,
+            result TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            files_modified TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            claim_id TEXT,
+            worker_pid INTEGER,
+            worker_started_at REAL,
+            executor_pid INTEGER,
+            executor_started_at REAL,
+            UNIQUE(project_id, task_key)
         )"""
     )
     connection.close()
@@ -281,5 +386,9 @@ def test_legacy_project_schema_adds_worker_configuration(tmp_path):
         "agent",
         "max_memory_mb",
     } <= project_columns
-    assert {"executor_pid", "executor_started_at"} <= task_columns
+    assert {
+        "executor_pid",
+        "executor_started_at",
+        "browser_hosts",
+    } <= task_columns
     upgraded.close()

@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ultron.autonomy.browser_policy import normalize_browser_hosts
 from ultron.autonomy.models import Project, Task
 from ultron.autonomy.task_memory import TaskMemory
 
@@ -90,7 +91,9 @@ class TaskManager:
             raise PlanValidationError("Plan must contain at least one task.")
         if len(tasks_data) > 100:
             raise PlanValidationError("A plan may contain at most 100 tasks.")
-        tasks = self._validate_tasks(tasks_data)
+        tasks = self._validate_tasks(
+            tasks_data, allow_browser_hosts=agent == "native_react"
+        )
         if (
             "max_execution_calls" in plan
             and "max_opencode_calls" in plan
@@ -195,7 +198,9 @@ class TaskManager:
         return value
 
     @classmethod
-    def _validate_tasks(cls, values: list[Any]) -> list[dict[str, Any]]:
+    def _validate_tasks(
+        cls, values: list[Any], *, allow_browser_hosts: bool = False
+    ) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         by_key: dict[str, dict[str, Any]] = {}
         for index, value in enumerate(values):
@@ -209,6 +214,16 @@ class TaskManager:
             milestone = str(value.get("milestone") or "Milestone 1").strip()
             if len(milestone) > 200:
                 raise PlanValidationError(f"Milestone for {key} is too long.")
+            try:
+                browser_hosts = normalize_browser_hosts(value.get("browser_hosts"))
+            except ValueError as exc:
+                raise PlanValidationError(
+                    f"Invalid browser_hosts for {key}: {exc}"
+                ) from exc
+            if browser_hosts and not allow_browser_hosts:
+                raise PlanValidationError(
+                    "browser_hosts are available only for native_react tasks."
+                )
 
             dependencies = value.get("depends_on", [])
             if (
@@ -275,6 +290,7 @@ class TaskManager:
                     maximum=3600,
                 ),
                 "verification": normalized_verification,
+                "browser_hosts": list(browser_hosts),
             }
             by_key[key] = task
             result.append(task)

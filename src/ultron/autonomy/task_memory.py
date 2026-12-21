@@ -66,6 +66,7 @@ class TaskMemory:
                     max_attempts INTEGER NOT NULL,
                     timeout_seconds INTEGER NOT NULL,
                     verification TEXT NOT NULL,
+                    browser_hosts TEXT NOT NULL DEFAULT '[]',
                     opencode_session TEXT,
                     result TEXT NOT NULL DEFAULT '',
                     error TEXT NOT NULL DEFAULT '',
@@ -107,6 +108,9 @@ class TaskMemory:
             self._ensure_column("autonomy_tasks", "worker_started_at", "REAL")
             self._ensure_column("autonomy_tasks", "executor_pid", "INTEGER")
             self._ensure_column("autonomy_tasks", "executor_started_at", "REAL")
+            self._ensure_column(
+                "autonomy_tasks", "browser_hosts", "TEXT NOT NULL DEFAULT '[]'"
+            )
             self._conn.execute(
                 "UPDATE autonomy_tasks SET state=? WHERE state=?",
                 (TaskState.QUEUED.value, TaskState.PENDING.value),
@@ -166,8 +170,8 @@ class TaskMemory:
                        (id, project_id, task_key, title, milestone, prompt,
                         dependencies, priority, state, requires_approval,
                         retry_safe, attempts, max_attempts, timeout_seconds,
-                        verification, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)""",
+                        verification, browser_hosts, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
                     (
                         task_id,
                         project_id,
@@ -183,6 +187,7 @@ class TaskMemory:
                         task["max_attempts"],
                         task["timeout_seconds"],
                         json.dumps(task["verification"]),
+                        json.dumps(task["browser_hosts"]),
                         now,
                         now,
                     ),
@@ -842,7 +847,12 @@ class TaskMemory:
         if row is None:
             return None
         data = dict(row)
-        for field in ("dependencies", "verification", "files_modified"):
+        for field in (
+            "dependencies",
+            "verification",
+            "files_modified",
+            "browser_hosts",
+        ):
             try:
                 data[field] = json.loads(data[field])
             except (TypeError, json.JSONDecodeError):

@@ -107,6 +107,11 @@ def autonomy_authorize(project_id: str) -> None:
                 + (", ".join(task.dependencies) if task.dependencies else "none"),
                 markup=False,
             )
+            if task.browser_hosts:
+                console.print(
+                    "    Read-only browser hosts: " + ", ".join(task.browser_hosts),
+                    markup=False,
+                )
             console.print(
                 "    Verification argv: "
                 + json.dumps(task.verification, ensure_ascii=False),

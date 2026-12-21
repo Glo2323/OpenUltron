@@ -134,6 +134,7 @@ class ProgressReporter:
                     else task.state.value
                 ),
                 "dependencies": list(task.dependencies),
+                "browser_hosts": list(task.browser_hosts),
                 "attempts": task.attempts,
                 "max_attempts": task.max_attempts,
                 "result": task.result[-6000:],
@@ -370,17 +371,19 @@ class ProgressReporter:
             "",
             "## Task summary",
             "",
-            "| Task | Milestone | State | Attempts | Dependencies |",
-            "|---|---|---:|---:|---|",
+            "| Task | Milestone | State | Attempts | Dependencies | Browser hosts |",
+            "|---|---|---:|---:|---|---|",
         ]
         for task in tasks:
             dependencies = ", ".join(task.dependencies) or "—"
+            browser_hosts = ", ".join(task.browser_hosts) or "—"
             title = task.title.replace("|", "\\|")
             milestone = task.milestone.replace("|", "\\|")
             lines.append(
                 f"| {title} | "
                 f"{milestone} | {task.state.value} | "
-                f"{task.attempts}/{task.max_attempts} | {dependencies} |"
+                f"{task.attempts}/{task.max_attempts} | {dependencies} | "
+                f"{browser_hosts} |"
             )
         for task in tasks:
             if task.result or task.error:
