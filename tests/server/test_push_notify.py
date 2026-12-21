@@ -132,6 +132,21 @@ def test_fired_reminder_pushes_the_phone(monkeypatch):
     assert pushed[0][0] == ("Ultron reminder", "call the dentist")
 
 
+def test_morning_brief_pushes_the_phone(monkeypatch):
+    from ultron.server import assistant_tools
+
+    events, pushed = [], []
+    monkeypatch.setattr(
+        assistant_tools, "push_event", lambda k, t: events.append((k, t))
+    )
+    monkeypatch.setattr(assistant_tools, "_telegram", lambda _t: None)
+    monkeypatch.setattr(push_notify, "notify", lambda *a, **k: pushed.append((a, k)))
+    assistant_tools._fire_brief("Good morning: 12 C, 2 meetings.")
+    assert events == [("brief", "Good morning: 12 C, 2 meetings.")]
+    assert pushed[0][0][0] == "Ultron morning brief"
+    assert pushed[0][1]["tag"] == "ultron-brief"
+
+
 def test_no_subscription_means_no_push(monkeypatch):
     monkeypatch.setattr(push_notify, "_send_finished", lambda *a, **k: None)
     assert push_notify.notify_phone_done("All done") is False

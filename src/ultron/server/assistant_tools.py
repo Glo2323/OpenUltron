@@ -218,6 +218,15 @@ def _fire_reminder(text: str) -> None:
     push_notify.notify("Ultron reminder", text, tag="ultron-reminder")
 
 
+def _fire_brief(text: str) -> None:
+    """The morning brief: queue it for the HUD, message Telegram, push the phone."""
+    push_event("brief", text)
+    _telegram(f"☀️ {text}")
+    from ultron.server import push_notify
+
+    push_notify.notify("Ultron morning brief", text, tag="ultron-brief")
+
+
 # Everything Ultron said lately, from any app (desktop, HUD). With two apps on, each
 # mic hears the other's voice; the server is the one place that knows all of it.
 _SAID: deque[tuple[float, str]] = deque(maxlen=40)
@@ -355,9 +364,7 @@ def _scheduler() -> None:
                 text, _ = ultron_brain.reply(
                     "brief", [{"role": "user", "content": "Give me my morning brief."}]
                 )
-                text = ultron_brain.persona(text)
-                push_event("brief", text)
-                _telegram(f"☀️ {text}")
+                _fire_brief(ultron_brain.persona(text))
         except Exception:
             logger.warning("Ultron scheduler error", exc_info=True)
         time.sleep(15)
