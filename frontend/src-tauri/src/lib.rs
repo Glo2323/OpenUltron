@@ -125,6 +125,19 @@ struct BootPlan {
 /// omits one (LM Studio is the canonical local server).
 const CUSTOM_FALLBACK_ENGINE: &str = "lmstudio";
 
+fn is_local_omniroute_target(engine: &str, host: &str) -> bool {
+    if !engine.eq_ignore_ascii_case("omniroute") {
+        return false;
+    }
+
+    let Ok(url) = reqwest::Url::parse(host) else {
+        return false;
+    };
+    url.scheme() == "http"
+        && url.port() == Some(20128)
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+}
+
 /// Decide what to launch/pull/serve from the inference config + system RAM.
 /// Pure: no I/O, no spawning.
 fn boot_plan(cfg: &InferenceConfig, ram_gb: f64) -> BootPlan {
@@ -437,6 +450,45 @@ fn spawn_owned_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio
     cmd.spawn()
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_local_omniroute() -> Result<tokio::process::Child, String> {
+    let appdata = std::env::var("APPDATA")
+        .map_err(|_| "Could not locate OmniRoute: APPDATA is not set.".to_string())?;
+    let entrypoint = std::path::PathBuf::from(appdata)
+        .join("npm")
+        .join("node_modules")
+        .join("omniroute")
+        .join("bin")
+        .join("omniroute.mjs");
+    if !entrypoint.is_file() {
+        return Err(format!(
+            "OmniRoute was not found at {}. Install or start OmniRoute, then relaunch.",
+            entrypoint.display()
+        ));
+    }
+
+    let node = resolve_bin("node");
+    if !std::path::Path::new(&node).is_file() {
+        return Err("Could not start OmniRoute because Node.js was not found on PATH.".into());
+    }
+
+    let mut cmd = tokio::process::Command::new(node);
+    cmd.arg(entrypoint)
+        .arg("--no-open")
+        .current_dir(home_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    spawn_owned_child(&mut cmd)
+        .map_err(|err| format!("Could not start the local OmniRoute gateway: {err}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_local_omniroute() -> Result<tokio::process::Child, String> {
+    Err("Automatic local OmniRoute startup is currently supported on Windows only.".into())
+}
+
 /// Rolling buffer holding the most recent ~16 KB of ultron stderr.
 ///
 /// Populated by a background drainer task spawned at boot so the pipe
@@ -449,6 +501,7 @@ const STDERR_TAIL_LIMIT: usize = 16 * 1024;
 struct BackendManager {
     ollama: Option<ChildHandle>,
     ultron: Option<ChildHandle>,
+    omniroute: Option<ChildHandle>,
     ultron_stderr_tail: StderrTail,
     boot_task: Option<tauri::async_runtime::JoinHandle<()>>,
 }
@@ -458,6 +511,7 @@ impl Default for BackendManager {
         Self {
             ollama: None,
             ultron: None,
+            omniroute: None,
             ultron_stderr_tail: Arc::new(Mutex::new(Vec::new())),
             boot_task: None,
         }
@@ -481,6 +535,10 @@ impl BackendManager {
             h.kill().await;
         }
         self.ollama = None;
+        if let Some(ref mut h) = self.omniroute {
+            h.kill().await;
+        }
+        self.omniroute = None;
     }
 }
 
@@ -1228,6 +1286,41 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             s.phase = "model".into();
             s.detail = format!("Connecting to {}...", host);
         }
+
+        #[cfg(target_os = "windows")]
+        if plan
+            .engine_host
+            .as_ref()
+            .is_some_and(|(engine, endpoint)| is_local_omniroute_target(engine, endpoint))
+            && !endpoint_reachable(&host, Duration::from_secs(2)).await
+        {
+            {
+                let mut s = status.lock().await;
+                s.detail = "Starting local OmniRoute gateway...".into();
+            }
+            match spawn_local_omniroute() {
+                Ok(child) => {
+                    backend.lock().await.omniroute = Some(ChildHandle { child });
+                }
+                Err(err) => {
+                    let mut s = status.lock().await;
+                    s.error = Some(err);
+                    return;
+                }
+            }
+
+            let health_url = format!("{}/healthz", host.trim_end_matches('/'));
+            if !wait_for_url(&health_url, Duration::from_secs(90)).await {
+                let mut s = status.lock().await;
+                s.error = Some(format!(
+                    "OmniRoute was started but did not become ready at {}. \
+                     Check that the OmniRoute installation is healthy, then relaunch.",
+                    host
+                ));
+                return;
+            }
+        }
+
         if host.is_empty() || !endpoint_reachable(&host, Duration::from_secs(15)).await {
             let mut s = status.lock().await;
             s.error = Some(format!(
@@ -3534,8 +3627,8 @@ mod tests {
     use super::{
         boot_plan, default_local_model, discard_pending_inference_setup_at,
         format_extension_import_failure, format_missing_rust_toolchain, format_port_unavailable,
-        format_uv_sync_failure, format_uv_sync_spawn_error, managed_cloud_key_names,
-        matching_installed_model, model_names_match, normalize_host,
+        format_uv_sync_failure, format_uv_sync_spawn_error, is_local_omniroute_target,
+        managed_cloud_key_names, matching_installed_model, model_names_match, normalize_host,
         parse_configured_inference_config, parse_ollama_model_names,
         persist_confirmed_inference_config_at, preferred_installed_model,
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
@@ -3922,6 +4015,34 @@ mod tests {
             "http://localhost:1234"
         );
         assert_eq!(normalize_host("http://host:8000"), "http://host:8000");
+    }
+
+    #[test]
+    fn only_the_local_omniroute_gateway_is_auto_started() {
+        assert!(is_local_omniroute_target(
+            "omniroute",
+            "http://127.0.0.1:20128"
+        ));
+        assert!(is_local_omniroute_target(
+            "OMNIROUTE",
+            "http://localhost:20128"
+        ));
+        assert!(!is_local_omniroute_target(
+            "lmstudio",
+            "http://127.0.0.1:20128"
+        ));
+        assert!(!is_local_omniroute_target(
+            "omniroute",
+            "https://127.0.0.1:20128"
+        ));
+        assert!(!is_local_omniroute_target(
+            "omniroute",
+            "http://api.example.com:20128"
+        ));
+        assert!(!is_local_omniroute_target(
+            "omniroute",
+            "http://127.0.0.1:9999"
+        ));
     }
 
     #[test]
@@ -4373,6 +4494,51 @@ mod tests {
         assert!(
             !completed.exists(),
             "stopping the app-owned server must terminate its child process"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopping_backend_kills_owned_omniroute_child() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "openjarvis-stop-omniroute-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let started = root.join("started");
+        let completed = root.join("completed");
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "tests::owned_child_process_helper",
+            "--nocapture",
+        ])
+        .env("OPENJARVIS_OWNED_CHILD_STARTED", &started)
+        .env("OPENJARVIS_OWNED_CHILD_COMPLETED", &completed)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        let child = spawn_owned_child(&mut cmd).unwrap();
+
+        for _ in 0..100 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(started.exists(), "helper process did not start");
+
+        let mut manager = BackendManager::default();
+        manager.omniroute = Some(ChildHandle { child });
+        manager.stop_all().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        assert!(
+            !completed.exists(),
+            "stopping the app must terminate its owned OmniRoute process"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
