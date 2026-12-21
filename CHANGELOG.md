@@ -173,6 +173,9 @@ from.
 
 ### Fixed
 
+- **Voice Mode layout in the desktop app.** Bundle the HUD stylesheet as a
+  regular asset so Tauri's content security policy no longer blocks it and
+  leaves the voice interface unstyled.
 - **Desktop app stops Ultron when it exits.** The app now holds its exit request
   until its owned backend processes have been stopped; on Windows it also
   terminates the owned process tree so a Python server spawned by `uv` cannot
