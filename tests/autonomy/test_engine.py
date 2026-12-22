@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-import psutil
 import pytest
 
 from ultron.autonomy.autonomy_engine import AutonomyEngine
@@ -79,12 +78,13 @@ class FakeExecutor:
     def verify(self, task, project):
         return VerificationResult(
             self.verification_success,
-            commands=(
+            commands=tuple(
                 {
-                    "argv": ["python", "-c", "pass"],
+                    "argv": list(argv),
                     "returncode": 0 if self.verification_success else 1,
                     "stdout": "verified",
-                },
+                }
+                for argv in task.verification
             ),
             error="" if self.verification_success else "verification failed",
         )
@@ -304,9 +304,9 @@ def test_interrupted_task_is_escalated_not_replayed(store, tmp_path):
     store.mark_task_running(
         running.id,
         claim_id=running.claim_id,
-        worker_pid=os.getpid(),
-        worker_started_at=psutil.Process().create_time(),
-        process_id=os.getpid(),
+        worker_pid=2_147_483_647,
+        worker_started_at=1.0,
+        process_id=2_147_483_647,
     )
 
     assert store.recover_interrupted_tasks(project.id) == 1
@@ -448,3 +448,34 @@ def test_failed_running_transition_escalates_possible_process_to_review(
     assert task_state.state == TaskState.WAITING_APPROVAL
     assert task_state.attempts == 1
     assert store.get_project(project.id).opencode_calls == 1
+
+
+def test_verifier_success_without_command_evidence_is_not_task_completion(
+    store, tmp_path
+):
+    task = {
+        "key": "missing-evidence",
+        "title": "Verifier omitted evidence",
+        "prompt": "Do harmless local work.",
+        "verification": [["python", "-c", "pass"]],
+    }
+    manager = TaskManager(store)
+    project = manager.create_project(make_plan(tmp_path, tasks=[task]))
+    manager.authorize_project(project.id)
+
+    class EvidenceFreeExecutor(FakeExecutor):
+        def verify(self, _task, _project):
+            return VerificationResult(True)
+
+    result = AutonomyEngine(
+        manager,
+        EvidenceFreeExecutor(),
+        reporter=ProgressReporter(store, tmp_path / "reports"),
+        recovery=RecoveryManager(store, base_backoff_seconds=0),
+    ).run(project.id)
+
+    assert result.status == "blocked"
+    assert store.get_tasks(project.id)[0].state == TaskState.FAILED
+    status = ProgressReporter(store).status_payload(project.id, detailed=False)
+    assert status["state"] == "FAILED"
+    assert "without matching successful evidence" in status["message"]

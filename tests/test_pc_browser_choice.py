@@ -9,19 +9,39 @@ from ultron.server import pc_control
 
 def test_open_website_does_not_reopen_the_same_site(monkeypatch):
     opened = []
-    monkeypatch.setattr(pc_control.webbrowser, "open", opened.append)
-    monkeypatch.setattr(pc_control, "_OPENED", {})
-    monkeypatch.setattr(pc_control, "_showing", lambda site: False)
-    # Don't look at (or switch) the real browser's tabs on the PC running the test.
-    monkeypatch.setattr(pc_control, "_switch_to_tab", lambda site: False)
+    visible = {"value": False}
+
+    def open_site(url):
+        opened.append(url)
+        visible["value"] = True
+        return True
+
+    monkeypatch.setattr(pc_control.webbrowser, "open", open_site)
+    monkeypatch.setattr(pc_control, "_switch_to_tab", lambda _site: False)
+    monkeypatch.setattr(pc_control, "_showing", lambda _site: visible["value"])
     said = "open github.com"
-    assert (
-        pc_control.run("open_website", {"url_or_search": "github.com"}, said)
-        == "Opened github.com."
-    )
+    first = pc_control.run("open_website", {"url_or_search": "github.com"}, said)
+    assert "Browser launch requested" in first
     again = pc_control.run("open_website", {"url_or_search": "github.com"}, said)
-    assert "already open" in again and "desktop_click" in again
+    assert "visible in the user's browser" in again
     assert opened == ["https://github.com"]
+
+
+def test_closed_site_is_not_assumed_open_from_a_stale_launch_record(monkeypatch):
+    opened = []
+    monkeypatch.setattr(
+        pc_control.webbrowser, "open", lambda url: opened.append(url) or True
+    )
+    monkeypatch.setattr(pc_control, "_switch_to_tab", lambda _site: False)
+    monkeypatch.setattr(pc_control, "_showing", lambda _site: False)
+
+    pc_control.run("open_website", {"url_or_search": "github.com"}, "open github.com")
+    result = pc_control.run(
+        "open_website", {"url_or_search": "github.com"}, "open github.com"
+    )
+
+    assert "Browser launch requested" in result
+    assert opened == ["https://github.com", "https://github.com"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="desktop control is Windows-only")

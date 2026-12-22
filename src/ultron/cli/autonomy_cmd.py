@@ -14,6 +14,7 @@ from rich.table import Table
 
 from ultron.autonomy.autonomy_engine import AutonomyEngine
 from ultron.autonomy.progress_reporter import ProgressReporter
+from ultron.autonomy.project_worker import ProjectWorkerLease
 from ultron.autonomy.task_manager import PlanValidationError, TaskManager
 from ultron.autonomy.task_memory import TaskMemory
 from ultron.core.paths import get_config_dir
@@ -237,37 +238,39 @@ def autonomy_worker(
             raise click.ClickException(
                 f"Project is {project.status}; it must be authorized and resumed first."
             )
-        recovered = memory.recover_interrupted_tasks(project_id)
-        if recovered:
-            console.print(
-                f"[yellow]Recovered {recovered} interrupted task(s) to "
-                "approval-required; "
-                "unknown outcomes will not be replayed automatically.[/yellow]"
-            )
         timeout = min(
             max_runtime_seconds or project.max_runtime_seconds,
             project.max_runtime_seconds,
         )
         engine = AutonomyEngine(_manager(memory))
-        console.print(
-            f"[green]Worker started for {project_id}[/green] "
-            f"(max {max_tasks} attempts, timeout {timeout}s, "
-            f"memory cap {project.max_memory_mb} MB). "
-            "Use Ctrl+C for a graceful stop; task approval prompts are never bypassed."
-        )
-        try:
-            result = engine.run(
-                project_id,
-                max_tasks=max_tasks,
-                max_runtime_seconds=max_runtime_seconds,
-                continuous=True,
-            )
-        except KeyboardInterrupt:
+        with ProjectWorkerLease(memory, project_id):
+            recovered = memory.recover_interrupted_tasks(project_id)
+            if recovered:
+                console.print(
+                    f"[yellow]Recovered {recovered} interrupted task(s) to "
+                    "approval-required; "
+                    "unknown outcomes will not be replayed automatically.[/yellow]"
+                )
             console.print(
-                "\n[yellow]Stop requested. The current bounded task may finish before "
-                "the worker exits; its outcome is saved.[/yellow]"
+                f"[green]Worker started for {project_id}[/green] "
+                f"(max {max_tasks} attempts, timeout {timeout}s, "
+                f"memory cap {project.max_memory_mb} MB). "
+                "Use Ctrl+C for a graceful stop; task approval prompts are "
+                "never bypassed."
             )
-            raise click.Abort()
+            try:
+                result = engine.run(
+                    project_id,
+                    max_tasks=max_tasks,
+                    max_runtime_seconds=max_runtime_seconds,
+                    continuous=True,
+                )
+            except KeyboardInterrupt:
+                console.print(
+                    "\n[yellow]Stop requested. The current bounded task may finish "
+                    "before the worker exits; its outcome is saved.[/yellow]"
+                )
+                raise click.Abort()
         color = "green" if result.status == "completed" else "yellow"
         console.print(f"[{color}]{result.message}[/{color}]")
         if result.report_path:

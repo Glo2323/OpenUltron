@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import hashlib
+import html
 import io
 import logging
 import os
@@ -30,9 +32,10 @@ import time
 import webbrowser
 from collections import deque
 from datetime import date, datetime, timedelta
+from datetime import time as datetime_time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import tomllib
@@ -108,8 +111,17 @@ TOOLS = [
     ),
     _fn(
         "calendar_events",
-        "The user's Google Calendar events for a day ('today', 'tomorrow' or YYYY-MM-DD).",
-        {"day": _S, "days": _I},
+        "Fresh Google Calendar events for a day ('today', 'tomorrow', a weekday or YYYY-MM-DD). "
+        "Results are in the user's local timezone, chronologically sorted, and include stable "
+        "event_id values; pass event_id to revalidate/select one exact occurrence.",
+        {"day": _S, "days": _I, "event_id": _S},
+    ),
+    _fn(
+        "verify_meeting_join",
+        "Read the current app window and report only visible evidence: event_found, link_opened, "
+        "join_screen_shown, joined, failed, or unverified. This is read-only; it never opens a "
+        "link, clicks Join, or joins a call.",
+        {"app": _S, "event_title": _S, "join_url": _S},
     ),
     _fn(
         "add_calendar_event",
@@ -422,10 +434,8 @@ def start() -> None:
 
 
 # -- calendar ---------------------------------------------------------------------
-_CAL_CACHE: dict[str, Any] = {"at": 0.0, "cal": None}
-
-
 def _calendar() -> Any:
+    """Fetch the current feed for every lookup; a cached feed can hide edits/cancellations."""
     import icalendar
 
     url = os.environ.get("GOOGLE_CALENDAR_ICS", "").strip()
@@ -433,45 +443,296 @@ def _calendar() -> Any:
         raise RuntimeError(
             "Calendar isn't connected yet: add GOOGLE_CALENDAR_ICS (the secret iCal address) to cloud-keys.env"
         )
-    if time.time() - _CAL_CACHE["at"] > 300:
-        r = httpx.get(url, timeout=20, follow_redirects=True)
-        r.raise_for_status()
-        _CAL_CACHE.update(at=time.time(), cal=icalendar.Calendar.from_ical(r.content))
-    return _CAL_CACHE["cal"]
+    r = httpx.get(url, timeout=20, follow_redirects=True)
+    r.raise_for_status()
+    return icalendar.Calendar.from_ical(r.content)
 
 
-def _day(raw: str | None) -> date:
+def _calendar_timezone() -> tuple[str, Any]:
+    """Resolve request/config timezone, with the product's stable Chicago fallback."""
+    configured = ""
+    try:
+        from ultron.core.config import load_config
+
+        configured = str(load_config().system_prompt.timezone or "")
+    except Exception:
+        logger.debug("Couldn't read configured calendar timezone", exc_info=True)
+    from ultron.prompt.time_context import resolve_timezone, valid_timezone
+
+    configured = valid_timezone(configured) or "America/Chicago"
+    name, zone = resolve_timezone(configured)
+    return name or "America/Chicago", zone
+
+
+def _day(raw: str | None, today: date | None = None, zone: Any = None) -> date:
+    if zone is None:
+        _name, zone = _calendar_timezone()
+    today = today or datetime.now(zone).date()
     raw = (raw or "today").strip().lower()
+    if raw == "today":
+        return today
     if raw == "tomorrow":
-        return date.today() + timedelta(days=1)
+        return today + timedelta(days=1)
     if raw == "yesterday":
-        return date.today() - timedelta(days=1)
+        return today - timedelta(days=1)
+    weekday = re.fullmatch(
+        r"(?:(this|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
+        raw,
+    )
+    if weekday:
+        weekdays = {
+            "monday": 0,
+            "tuesday": 1,
+            "wednesday": 2,
+            "thursday": 3,
+            "friday": 4,
+            "saturday": 5,
+            "sunday": 6,
+        }
+        delta = (weekdays[weekday.group(2)] - today.weekday()) % 7
+        if weekday.group(1) == "this":
+            delta = weekdays[weekday.group(2)] - today.weekday()
+        elif weekday.group(1) == "next" and delta == 0:
+            delta = 7
+        return today + timedelta(days=delta)
     try:
         return date.fromisoformat(raw)
-    except ValueError:
-        return date.today()
+    except ValueError as exc:
+        raise ValueError(
+            "Choose today, tomorrow, yesterday, a weekday, or a date in YYYY-MM-DD format."
+        ) from exc
 
 
-def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, str]]:
+def _as_local_datetime(value: Any, zone: Any) -> datetime:
+    if isinstance(value, datetime):
+        return (
+            value.replace(tzinfo=zone)
+            if value.tzinfo is None
+            else value.astimezone(zone)
+        )
+    if isinstance(value, date):
+        return datetime.combine(value, datetime_time.min, tzinfo=zone)
+    raise ValueError("Calendar event has no valid start time.")
+
+
+def _calendar_text(value: Any, limit: int) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+_ICAL_URL = re.compile(r"https://[^\s<>\"']+", re.I)
+
+
+def _meeting_url(ev: Any) -> str:
+    """Extract a secure meeting URL from standard iCalendar conference fields."""
+    for key in (
+        "URL",
+        "CONFERENCE",
+        "X-MICROSOFT-SKYPETEAMSMEETINGURL",
+        "X-MICROSOFT-ONLINE-MEETING-CONFLINK",
+    ):
+        value = ev.get(key)
+        if value:
+            candidates = [str(value)]
+            candidates.extend(_ICAL_URL.findall(html.unescape(str(value))))
+            for candidate in candidates:
+                candidate = html.unescape(candidate).rstrip(".,);]")
+                parsed = urlsplit(candidate)
+                if parsed.scheme.lower() == "https" and parsed.hostname:
+                    return candidate[:1000]
+    description = html.unescape(str(ev.get("DESCRIPTION", "")))
+    for candidate in _ICAL_URL.findall(description):
+        candidate = candidate.rstrip(".,);]")
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() == "https" and parsed.hostname:
+            return candidate[:1000]
+    return ""
+
+
+def _event_id(ev: Any, start: datetime, title: str, location: str) -> str:
+    uid = _calendar_text(ev.get("UID", ""), 300)
+    occurrence = (
+        f"{uid}|{start.isoformat()}"
+        if uid
+        else (f"{title}|{start.isoformat()}|{location}|{_meeting_url(ev)}")
+    )
+    return hashlib.sha256(occurrence.encode("utf-8")).hexdigest()[:24]
+
+
+def calendar_events(
+    day: str | None = "today", days: int = 1, event_id: str | None = None
+) -> list[dict[str, Any]]:
     import recurring_ical_events
 
-    start = datetime.combine(_day(day), datetime.min.time()).astimezone()
-    end = start + timedelta(days=max(1, min(int(days or 1), 7)))
-    out = []
-    for ev in recurring_ical_events.of(_calendar()).between(start, end):
-        s = ev.get("DTSTART").dt
-        all_day = not isinstance(s, datetime)
-        when = s if all_day else s.astimezone()
+    zone_name, zone = _calendar_timezone()
+    selected_day = _day(day, zone=zone)
+    try:
+        span = max(1, min(int(days or 1), 7))
+    except (TypeError, ValueError):
+        span = 1
+    end_day = selected_day + timedelta(days=span)
+    start = datetime.combine(selected_day, datetime_time.min, tzinfo=zone)
+    end = datetime.combine(end_day, datetime_time.min, tzinfo=zone)
+
+    out: list[dict[str, Any]] = []
+    events = recurring_ical_events.of(_calendar()).between(start, end)
+    for ev in events:
+        start_prop = ev.get("DTSTART")
+        raw_start = getattr(start_prop, "dt", start_prop)
+        if raw_start is None:
+            continue
+        try:
+            local_start = _as_local_datetime(raw_start, zone)
+        except (TypeError, ValueError):
+            continue
+        # DTSTART's local date is the calendar day to which the event belongs.
+        # This also handles UTC events whose UTC date differs from the user's.
+        if not selected_day <= local_start.date() < end_day:
+            continue
+
+        raw_end = ev.get("DTEND")
+        raw_end = getattr(raw_end, "dt", raw_end)
+        try:
+            local_end = (
+                _as_local_datetime(raw_end, zone) if raw_end is not None else None
+            )
+        except (TypeError, ValueError):
+            local_end = None
+
+        all_day = not isinstance(raw_start, datetime)
+        title = _calendar_text(ev.get("SUMMARY", "(no title)"), 120) or "(no title)"
+        location = _calendar_text(ev.get("LOCATION", ""), 80)
+        identity = _event_id(ev, local_start, title, location)
+        join_url = _meeting_url(ev)
+        if all_day:
+            when = f"{local_start:%a %d %b}"
+            start_value = local_start.date().isoformat()
+            end_value = local_end.date().isoformat() if local_end else None
+            sort_value = (local_start.timestamp(), identity, title.casefold())
+        else:
+            when = f"{local_start:%a %d %b %I:%M %p %Z}".strip()
+            start_value = local_start.isoformat()
+            end_value = local_end.isoformat() if local_end else None
+            sort_value = (local_start.timestamp(), identity, title.casefold())
+
         out.append(
             {
-                "title": str(ev.get("SUMMARY", "(no title)"))[:120],
-                "when": f"{when:%a %d %b}" + ("" if all_day else f" {when:%I:%M %p}"),
-                "location": str(ev.get("LOCATION", ""))[:80],
-                "_sort": str(when),
+                "event_id": identity,
+                "status": "event_found",
+                "title": title,
+                "when": when,
+                "start": start_value,
+                "end": end_value,
+                "timezone": zone_name,
+                "all_day": all_day,
+                "location": location,
+                "join_url": join_url,
+                "_sort": sort_value,
             }
         )
-    out.sort(key=lambda e: e.pop("_sort"))
+    out.sort(key=lambda event: event["_sort"])
+    for event in out:
+        event.pop("_sort")
+    if event_id:
+        selected = next((event for event in out if event["event_id"] == event_id), None)
+        return [selected] if selected else []
     return out
+
+
+_JOIN_FAILURE = re.compile(
+    r"this site can.t be reached|unable to connect|connection (?:was )?refused|"
+    r"could not connect|failed to load|meeting not found|invalid meeting|"
+    r"meeting has ended|meeting link (?:is )?expired|link (?:is )?expired",
+    re.I,
+)
+_JOINED = re.compile(
+    r"you(?:'re| are)(?: now)? in (?:the )?(?:meeting|call)|"
+    r"you(?:'ve| have) joined|meeting controls|"
+    r"\bleave (?:the )?(?:meeting|call)\b",
+    re.I,
+)
+_IN_MEETING_CONTROLS = re.compile(
+    r"\b(mute|unmute|participants|share|end call)\b", re.I
+)
+_JOIN_SCREEN = re.compile(
+    r"pre-?join|before you join|choose (?:your )?(?:audio|video)|"
+    r"camera preview|microphone preview|join now.{0,80}(?:camera|microphone|audio)|"
+    r"(?:camera|microphone|audio).{0,80}join now",
+    re.I,
+)
+
+
+def _visible_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return " ".join(_visible_text(item) for item in value.values())
+    if isinstance(value, (list, tuple, set)):
+        return " ".join(_visible_text(item) for item in value)
+    return str(value or "")
+
+
+def _meeting_state(
+    observation: Any, event_title: str = "", join_url: str = ""
+) -> dict[str, Any]:
+    text = _visible_text(observation)
+    if _JOIN_FAILURE.search(text):
+        return {
+            "status": "failed",
+            "evidence": "The visible page reports a connection or meeting-link failure.",
+        }
+    if _JOINED.search(text) or (
+        re.search(r"\b(leave|hang up)\b", text, re.I)
+        and _IN_MEETING_CONTROLS.search(text)
+    ):
+        return {
+            "status": "joined",
+            "evidence": "The visible UI shows in-meeting controls or an explicit joined state.",
+        }
+    if _JOIN_SCREEN.search(text):
+        return {
+            "status": "join_screen_shown",
+            "evidence": "The visible UI shows a pre-join screen or its device/audio controls.",
+        }
+    host = (urlsplit(join_url).hostname or "").lower() if join_url else ""
+    if host and re.search(rf"(?<![\w.-]){re.escape(host)}(?![\w.-])", text.lower()):
+        return {
+            "status": "link_opened",
+            "evidence": f"The visible UI contains the selected meeting link's host ({host}).",
+        }
+    title = re.sub(r"\s+", " ", event_title or "").strip().casefold()
+    if title and title in re.sub(r"\s+", " ", text).casefold():
+        return {
+            "status": "event_found",
+            "evidence": "The visible UI contains the selected event title.",
+        }
+    return {
+        "status": "unverified",
+        "evidence": "The current screen does not prove that the event or meeting is open.",
+    }
+
+
+def verify_meeting_join(
+    app: str, event_title: str = "", join_url: str = ""
+) -> dict[str, str]:
+    """Read a fresh app snapshot and report its strongest explicit meeting evidence."""
+    try:
+        from ultron.server import desktop_control
+
+        observation = desktop_control.run(
+            "desktop_elements", {"app": str(app or "Edge").strip()}, ""
+        )
+    except Exception:
+        logger.info("Meeting UI verification unavailable", exc_info=True)
+        return {
+            "status": "unverified",
+            "evidence": "The current app window could not be inspected.",
+        }
+    if isinstance(observation, str) and re.search(
+        r"can.t see a window|isn.t available|not on windows", observation, re.I
+    ):
+        return {
+            "status": "unverified",
+            "evidence": "The requested app window is not visible for inspection.",
+        }
+    return _meeting_state(observation, event_title, join_url)
 
 
 # -- screen ------------------------------------------------------------------------
@@ -786,9 +1047,30 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"Cancelled {n} reminder(s)." if n else "No matching reminder."
 
     if name == "calendar_events":
+        events = calendar_events(
+            args.get("day"),
+            args.get("days") or 1,
+            args.get("event_id"),
+        )
         return _untrusted(
             "the user's calendar (event titles may come from other people)",
-            calendar_events(args.get("day"), args.get("days") or 1),
+            {
+                "status": (
+                    "event_found"
+                    if events
+                    else "event_not_found"
+                    if args.get("event_id")
+                    else "no_events"
+                ),
+                "events": events,
+            },
+        )
+
+    if name == "verify_meeting_join":
+        return verify_meeting_join(
+            str(args.get("app") or "Edge"),
+            str(args.get("event_title") or ""),
+            str(args.get("join_url") or ""),
         )
 
     if name == "add_calendar_event":

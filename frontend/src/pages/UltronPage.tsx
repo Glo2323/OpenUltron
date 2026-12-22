@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router';
 import { Check, ChevronDown, Copy, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onNativePhone, onPhone, saveLink, setupLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { timeZoneHeaders } from '../lib/timezone';
 import { disablePush, enablePush, pushAvailable, pushStatus, serverPushStatus, testPush, type PushStatus } from '../lib/push';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho } from '../lib/echo';
@@ -501,11 +502,33 @@ export function UltronPage() {
     test?: { state: string; done: number; total: number; section: string; at: number; end?: number; took?: number;
       checks?: { name: string; ok: boolean; section: string }[] } | null;
     activity?: string;
+    active_projects?: {
+      id: string;
+      source: string;
+      title: string;
+      state: 'RUNNING' | 'QUEUED' | 'BLOCKED' | 'FAILED' | 'COMPLETED' | 'UNKNOWN' | 'IDLE';
+      worker_active: boolean;
+      worker_alive: boolean;
+      worker_pid: number | null;
+      worker_started_at_utc?: string | null;
+      worker_started_at_local?: string | null;
+      worker_heartbeat_at_utc?: string | null;
+      worker_heartbeat_at_local?: string | null;
+      last_event_at_utc?: string | null;
+      last_event_at_local?: string | null;
+      active_task?: { key: string; title: string } | null;
+      message: string;
+    }[];
     autonomy?: {
-      state: 'RUNNING' | 'QUEUED' | 'IDLE' | 'BLOCKED' | 'COMPLETED' | 'FAILED';
+      state: 'RUNNING' | 'QUEUED' | 'IDLE' | 'BLOCKED' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
       message: string;
       project: { id: string; objective: string; status: string } | null;
       worker_active: boolean;
+      worker_alive?: boolean;
+      worker_pid?: number | null;
+      timezone?: string;
+      updated_at_utc?: string | null;
+      updated_at_local?: string | null;
     };
     actions?: { ts: number; tool: string; args: string; result: string }[];
     health?: { score: number; at: number; items: { name: string; score: number; detail: string }[] } | null;
@@ -515,7 +538,7 @@ export function UltronPage() {
   useEffect(() => {
     if (link === 'standalone' || onPhone()) return;
     const load = () =>
-      fetch(hub() + '/v1/ultron/stats', { headers: authHeaders() })
+      fetch(hub() + '/v1/ultron/stats', { headers: authHeaders(timeZoneHeaders()) })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: Stats | null) => {
           if (!d) return;
@@ -2044,10 +2067,37 @@ export function UltronPage() {
           <div className="jv-body" inert={folded.now}>
           <div>
             {stats?.activity && <p className="jv-activity">{stats.activity}</p>}
-            {stats?.autonomy?.project && (
-              <p className="jv-activity" title={`Project ${stats.autonomy.project.id}`}>
-                {stats.autonomy.message}
-              </p>
+            {stats?.active_projects ? (
+              stats.active_projects.length ? (
+                stats.active_projects.map((p) => (
+                  <p
+                    key={`${p.source}-${p.id}`}
+                    className="jv-activity"
+                    title={`${p.source} project ${p.id}`}
+                  >
+                    <b>{p.state}</b> {p.message}
+                    {p.worker_pid != null && (
+                      <span>
+                        {' '}Worker PID {p.worker_pid}{' '}
+                        {p.worker_alive ? 'verified alive' : 'not verified alive'}.
+                      </span>
+                    )}
+                    {p.last_event_at_local && (
+                      <span> Last event {p.last_event_at_local}.</span>
+                    )}
+                  </p>
+                ))
+              ) : (
+                <p className="jv-hint">
+                  No active project worker is verified running right now.
+                </p>
+              )
+            ) : (
+              stats?.autonomy?.project && (
+                <p className="jv-activity" title={`Project ${stats.autonomy.project.id}`}>
+                  {stats.autonomy.message}
+                </p>
+              )
             )}
             <ol className="jv-feed">
               {(stats?.actions ?? []).map((a) => (

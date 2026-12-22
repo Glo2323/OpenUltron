@@ -22,11 +22,15 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
+
+import psutil
 
 from ultron.core.paths import get_config_dir
 
@@ -36,6 +40,8 @@ NAME = "ask_opencode"
 NAMES = {NAME}
 MAX_PROMPT = 8000
 MAX_ANSWER = 6000
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE: dict[str, dict[str, Any]] = {}
 
 TOOLS = [
     {
@@ -245,6 +251,76 @@ def workflow_context() -> str:
     )
 
 
+def active_work_items() -> list[dict[str, Any]]:
+    """Verified in-flight OpenCode bridge work, or a workflow waiting on a reply."""
+    items: list[dict[str, Any]] = []
+    with _ACTIVE_LOCK:
+        active = list(_ACTIVE.items())
+    for call_id, record in active:
+        pid = record.get("worker_pid")
+        started = record.get("worker_started_at")
+        alive = False
+        if pid is not None and started is not None:
+            try:
+                process = psutil.Process(int(pid))
+                alive = (
+                    process.is_running()
+                    and abs(process.create_time() - float(started)) < 1.0
+                )
+            except (psutil.Error, OSError, TypeError, ValueError):
+                alive = False
+        if not alive:
+            with _ACTIVE_LOCK:
+                _ACTIVE.pop(call_id, None)
+            continue
+        mode = str(record.get("mode") or "plan")
+        session = str(record.get("session_id") or "").strip()
+        where = f" (session {session})" if session else ""
+        items.append(
+            {
+                "source": "opencode_bridge",
+                "id": session or f"opencode-call-{call_id[:8]}",
+                "title": f"OpenCode workflow ({mode})",
+                "state": "RUNNING",
+                "worker_active": True,
+                "worker_alive": True,
+                "worker_pid": int(pid),
+                "worker_started_at": float(started),
+                "last_event_at": float(record.get("started_at") or time.time()),
+                "active_task": {"key": "opencode", "title": "OpenCode run"},
+                "message": (
+                    f"OpenCode workflow{where} is RUNNING in {mode} mode with a "
+                    f"live worker process (PID {int(pid)})."
+                ),
+            }
+        )
+    if items:
+        return items
+    state = _load_state()
+    if state.get("waiting"):
+        snippet = _pending_reply(state) or "waiting for a reply"
+        updated = state.get("updated")
+        return [
+            {
+                "source": "opencode_bridge",
+                "id": str(state.get("session_id") or "opencode-workflow"),
+                "title": "OpenCode workflow (waiting for reply)",
+                "state": "BLOCKED",
+                "worker_active": False,
+                "worker_alive": False,
+                "worker_pid": None,
+                "worker_started_at": None,
+                "last_event_at": float(updated) if updated else None,
+                "active_task": None,
+                "message": (
+                    "OpenCode workflow is BLOCKED waiting for a reply: "
+                    f'"{snippet}". No worker is running until the next reply.'
+                ),
+            }
+        ]
+    return []
+
+
 def _find_cli() -> str:
     """Locate the OpenCode CLI (env override, PATH, Rune/OpenCode installs)."""
     for env_name in ("ULTRON_OPENCODE_BIN", "OPENCODE_BIN"):
@@ -431,39 +507,59 @@ def ask(
         text, new_session = _extract_reply(proc.stdout or "")
         return text, new_session or use_session, proc
 
+    call_id = uuid.uuid4().hex
     try:
-        text, new_session, proc = _invoke(session_id)
-        # A stale saved session (deleted in OpenCode) gets one clean retry.
-        err = f"{proc.stderr or ''} {proc.stdout or ''}".lower()
-        if (
-            proc.returncode != 0
-            and session_id
-            and ("session" in err and ("not found" in err or "no such" in err))
-        ):
-            text, new_session, proc = _invoke("")
-    except subprocess.TimeoutExpired:
-        return f"OpenCode took longer than {int(timeout)} seconds and was stopped."
-    except OSError as exc:
-        return f"I couldn't run OpenCode: {exc}"
+        process = psutil.Process(os.getpid())
+        worker_pid = process.pid
+        worker_started_at = process.create_time()
+    except (psutil.Error, OSError):
+        worker_pid = os.getpid()
+        worker_started_at = None
+    with _ACTIVE_LOCK:
+        _ACTIVE[call_id] = {
+            "started_at": time.time(),
+            "worker_pid": worker_pid,
+            "worker_started_at": worker_started_at,
+            "mode": mode,
+            "session_id": session_id,
+        }
+    try:
+        try:
+            text, new_session, proc = _invoke(session_id)
+            # A stale saved session (deleted in OpenCode) gets one clean retry.
+            err = f"{proc.stderr or ''} {proc.stdout or ''}".lower()
+            if (
+                proc.returncode != 0
+                and session_id
+                and ("session" in err and ("not found" in err or "no such" in err))
+            ):
+                text, new_session, proc = _invoke("")
+        except subprocess.TimeoutExpired:
+            return f"OpenCode took longer than {int(timeout)} seconds and was stopped."
+        except OSError as exc:
+            return f"I couldn't run OpenCode: {exc}"
 
-    if new_session:
-        _save_session(new_session, mode=mode)
-    if text:
-        full_text = text
-        if len(text) > MAX_ANSWER:
-            text = text[:MAX_ANSWER].rsplit(" ", 1)[0] + "\n...(answer shortened)"
-        _save_state(
-            mode=mode,
-            last_prompt=prompt[:1000],
-            last_reply=full_text[:2000],
-            waiting=needs_reply(full_text),
-        )
-        return text
-    detail = (proc.stderr or proc.stdout or "").strip()
-    if detail:
-        detail = " ".join(detail.split())[:400]
-        return f"OpenCode failed (exit {proc.returncode}): {detail}"
-    return "OpenCode returned no text."
+        if new_session:
+            _save_session(new_session, mode=mode)
+        if text:
+            full_text = text
+            if len(text) > MAX_ANSWER:
+                text = text[:MAX_ANSWER].rsplit(" ", 1)[0] + "\n...(answer shortened)"
+            _save_state(
+                mode=mode,
+                last_prompt=prompt[:1000],
+                last_reply=full_text[:2000],
+                waiting=needs_reply(full_text),
+            )
+            return text
+        detail = (proc.stderr or proc.stdout or "").strip()
+        if detail:
+            detail = " ".join(detail.split())[:400]
+            return f"OpenCode failed (exit {proc.returncode}): {detail}"
+        return "OpenCode returned no text."
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE.pop(call_id, None)
 
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:

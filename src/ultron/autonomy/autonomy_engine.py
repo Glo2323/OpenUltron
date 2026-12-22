@@ -11,7 +11,12 @@ from typing import Any
 
 import psutil
 
-from ultron.autonomy.models import Project, Task, TaskState
+from ultron.autonomy.models import (
+    Project,
+    Task,
+    TaskState,
+    verification_is_complete,
+)
 from ultron.autonomy.native_executor import NativeAgentExecutor
 from ultron.autonomy.progress_reporter import ProgressReporter
 from ultron.autonomy.recovery_manager import RecoveryManager
@@ -101,6 +106,16 @@ class AutonomyEngine:
         if project is None:
             raise KeyError(f"Project not found: {project_id}")
         if project.status != "authorized":
+            if project.status == "completed":
+                status = self.reporter.status_payload(project_id, detailed=False)
+                if status["state"] != "COMPLETED":
+                    return self._result(
+                        project_id,
+                        str(status["state"]).lower(),
+                        0,
+                        0,
+                        status["message"],
+                    )
             return self._result(
                 project_id,
                 project.status,
@@ -138,6 +153,16 @@ class AutonomyEngine:
                     "was reached.",
                 )
             if current.status != "authorized":
+                if current.status == "completed":
+                    status = self.reporter.status_payload(project_id, detailed=False)
+                    if status["state"] != "COMPLETED":
+                        return self._result(
+                            project_id,
+                            str(status["state"]).lower(),
+                            tasks_started,
+                            tasks_completed,
+                            status["message"],
+                        )
                 return self._result(
                     project_id,
                     current.status,
@@ -163,7 +188,10 @@ class AutonomyEngine:
                 )
             if tasks_dispatched >= max_tasks:
                 tasks = self.memory.get_tasks(project_id)
-                if tasks and all(task.state == TaskState.COMPLETED for task in tasks):
+                if tasks and all(
+                    task.state == TaskState.COMPLETED and task.verified
+                    for task in tasks
+                ):
                     outcome = self._when_no_task_ready(project_id)
                     if outcome is not None:
                         status, message = outcome
@@ -346,6 +374,17 @@ class AutonomyEngine:
             verification = VerificationResult(
                 False, error=f"Verifier raised {type(exc).__name__}: {exc}"
             )
+        if verification.success and not verification_is_complete(
+            task.verification, verification.commands
+        ):
+            verification = VerificationResult(
+                False,
+                commands=verification.commands,
+                error=(
+                    "Verifier reported success without matching successful "
+                    "evidence for every authorized verification command."
+                ),
+            )
         files = executor.modified_files(project.workspace)
         if verification.success:
             self.memory.finish_task(
@@ -392,7 +431,29 @@ class AutonomyEngine:
             return "missing", "Project not found."
         self.memory.block_tasks_with_failed_dependencies(project_id)
         tasks = self.memory.get_tasks(project_id)
-        if tasks and all(task.state == TaskState.COMPLETED for task in tasks):
+        unknown = [
+            task
+            for task in tasks
+            if task.state == TaskState.UNKNOWN
+            or (task.state == TaskState.COMPLETED and not task.verified)
+        ]
+        if unknown:
+            keys = ", ".join(task.task_key for task in unknown[:5])
+            self.memory.record_event(
+                project_id,
+                "unknown_task_outcome",
+                "Execution stopped because completion evidence is unknown.",
+                detail={"task_keys": [task.task_key for task in unknown]},
+            )
+            self._report(project_id)
+            return (
+                "unknown",
+                f"Task outcome is UNKNOWN for {keys}; review evidence before "
+                "continuing.",
+            )
+        if tasks and all(
+            task.state == TaskState.COMPLETED and task.verified for task in tasks
+        ):
             self.memory.set_project_terminal_status(project_id, "completed")
             self._report(project_id)
             return (

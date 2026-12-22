@@ -17,6 +17,7 @@ class TaskState(StrEnum):
     FAILED = "FAILED"
     BLOCKED = "BLOCKED"
     WAITING_APPROVAL = "WAITING_APPROVAL"
+    UNKNOWN = "UNKNOWN"
 
 
 class ExecutionState(StrEnum):
@@ -28,6 +29,35 @@ class ExecutionState(StrEnum):
     BLOCKED = "BLOCKED"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+def verification_is_complete(
+    plan: tuple[tuple[str, ...], ...] | list[list[str]],
+    evidence: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+) -> bool:
+    """Require one successful, matching result for every authorized verifier."""
+    if (
+        not isinstance(plan, (tuple, list))
+        or not isinstance(evidence, (tuple, list))
+        or not plan
+        or len(plan) != len(evidence)
+    ):
+        return False
+    for argv, result in zip(plan, evidence, strict=True):
+        if (
+            not isinstance(argv, (tuple, list))
+            or not argv
+            or any(not isinstance(argument, str) for argument in argv)
+            or not isinstance(result, dict)
+            or result.get("argv") != list(argv)
+            or type(result.get("returncode")) is not int
+            or result.get("returncode") != 0
+            or result.get("timed_out")
+            or result.get("resource_limited")
+        ):
+            return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +76,9 @@ class Project:
     max_memory_mb: int
     created_at: str
     updated_at: str
+    worker_pid: int | None = None
+    worker_started_at: float | None = None
+    worker_heartbeat_at: str | None = None
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> Project:
@@ -83,6 +116,7 @@ class Task:
     worker_started_at: float | None = None
     executor_pid: int | None = None
     executor_started_at: float | None = None
+    verification_result: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> Task:
@@ -92,4 +126,10 @@ class Task:
         row["verification"] = tuple(tuple(argv) for argv in row["verification"])
         row["browser_hosts"] = tuple(row.get("browser_hosts", ()))
         row["files_modified"] = tuple(row["files_modified"])
+        row["verification_result"] = tuple(row.get("verification_result", ()))
         return cls(**row)
+
+    @property
+    def verified(self) -> bool:
+        """Whether persisted verifier results match this task's approved checks."""
+        return verification_is_complete(self.verification, self.verification_result)
