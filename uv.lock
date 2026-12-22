@@ -4776,11 +4776,13 @@ desktop = [
     { name = "faster-whisper" },
     { name = "numpy" },
     { name = "onnxruntime", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "pillow" },
     { name = "pydantic" },
     { name = "python-multipart" },
     { name = "scipy" },
     { name = "sounddevice" },
     { name = "soundfile" },
+    { name = "uiautomation", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
 ]
 dev = [
@@ -4895,8 +4897,10 @@ security-signing = [
 ]
 server = [
     { name = "fastapi" },
+    { name = "pillow" },
     { name = "pydantic" },
     { name = "python-multipart" },
+    { name = "uiautomation", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
 ]
 speech = [
@@ -5007,6 +5011,8 @@ requires-dist = [
     { name = "openwakeword", marker = "extra == 'ultron-desktop'", specifier = ">=0.6" },
     { name = "pdfplumber", marker = "extra == 'memory-pdf'", specifier = ">=0.10" },
     { name = "pdfplumber", marker = "extra == 'pdf'", specifier = ">=0.10" },
+    { name = "pillow", marker = "extra == 'desktop'", specifier = ">=10.0" },
+    { name = "pillow", marker = "extra == 'server'", specifier = ">=10.0" },
     { name = "pillow", marker = "extra == 'ultron-desktop'", specifier = ">=10.0" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.40" },
     { name = "polars", marker = "extra == 'framework-comparison'", specifier = ">=1.0" },
@@ -5060,6 +5066,8 @@ requires-dist = [
     { name = "twitchio", marker = "extra == 'channel-twitch'", specifier = ">=2.6" },
     { name = "tzdata", specifier = ">=2025.3" },
     { name = "uiautomation", marker = "sys_platform == 'win32' and extra == 'browser'", specifier = ">=2.0.20" },
+    { name = "uiautomation", marker = "sys_platform == 'win32' and extra == 'desktop'", specifier = ">=2.0.20" },
+    { name = "uiautomation", marker = "sys_platform == 'win32' and extra == 'server'", specifier = ">=2.0.20" },
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", marker = "extra == 'desktop'", specifier = ">=0.30" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30" },

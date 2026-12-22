@@ -105,6 +105,9 @@ server = [
     "uvicorn>=0.30",
     "pydantic>=2.0",
     "python-multipart>=0.0.9",
+    # Desktop control and screen checks load these lazily in the server.
+    "pillow>=10.0",
+    "uiautomation>=2.0.20; sys_platform == 'win32'",
 ]
 desktop = [
     "fastapi>=0.110",
@@ -122,6 +125,9 @@ desktop = [
     "scipy>=1.10",
     "sounddevice>=0.5",
     "soundfile>=0.12",
+    # Desktop control and screen checks load these lazily in the server.
+    "pillow>=10.0",
+    "uiautomation>=2.0.20; sys_platform == 'win32'",
 ]
 # Local neural TTS. Kokoro pulls spacy/misaki for G2P; espeak-ng must also be
 # present on PATH (brew install espeak-ng) for out-of-dictionary words.
