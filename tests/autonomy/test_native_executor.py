@@ -196,6 +196,51 @@ def test_native_verifiers_receive_a_credential_filtered_environment(
     assert seen["PYTHONPATH"]
 
 
+def test_native_child_environment_matches_windows_names_case_insensitively(
+    monkeypatch,
+):
+    environment = {
+        "SYSTEMROOT": r"C:\Windows",
+        "SYSTEMDRIVE": "C:",
+        "PATH": r"C:\Windows\System32",
+        "ANTHROPIC_API_KEY": "must-not-be-forwarded",
+    }
+    monkeypatch.setattr("ultron.autonomy.native_executor.os.environ", environment)
+
+    child_environment = NativeAgentExecutor._child_environment()
+
+    assert child_environment["SYSTEMROOT"] == r"C:\Windows"
+    assert child_environment["SYSTEMDRIVE"] == "C:"
+    assert "ANTHROPIC_API_KEY" not in child_environment
+    assert child_environment["PYTHONPATH"]
+
+
+def test_native_child_environment_imports_filesystem_module(tmp_path):
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import asyncio; "
+                "from ultron.autonomy.workspace_tools import WorkspaceFilesystemTool; "
+                "assert WorkspaceFilesystemTool.tool_id == 'workspace_fs'; "
+                "print('filesystem module initialized')"
+            ),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+        env=NativeAgentExecutor._child_environment(),
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert "filesystem module initialized" in process.stdout
+
+
 def test_native_verifier_runs_a_real_command_with_the_filtered_environment(
     tmp_path, monkeypatch
 ):
@@ -227,7 +272,7 @@ def test_native_worker_runs_confined_tool_and_never_uses_external_engine(
     workspace.mkdir()
     config = SimpleNamespace(
         engine=SimpleNamespace(
-            ollama=SimpleNamespace(host="http://127.0.0.1:11434")
+            ollama=SimpleNamespace(host="")
         ),
         intelligence=SimpleNamespace(temperature=0.1, max_tokens=2048),
         memory_files=MemoryFilesConfig(),
@@ -293,6 +338,57 @@ def test_native_worker_runs_confined_tool_and_never_uses_external_engine(
     assert "Do not access credentials" in instances["prompt"]
     assert instances["kwargs"]["agent_id"] == "ultron-native-autonomy"
     assert engine.closed
+
+
+def test_native_worker_does_not_accept_a_claim_without_a_successful_tool_call(
+    tmp_path, monkeypatch
+):
+    from ultron.core import config as config_module
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config = SimpleNamespace(
+        engine=SimpleNamespace(ollama=SimpleNamespace(host="")),
+        intelligence=SimpleNamespace(temperature=0.1, max_tokens=2048),
+        memory_files=MemoryFilesConfig(),
+        system_prompt=SystemPromptConfig(include_current_time=False),
+    )
+    monkeypatch.setattr(config_module, "load_config", lambda: config)
+
+    class FakeAgent:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self, _request):
+            return SimpleNamespace(
+                content="I created and verified the requested files.",
+                turns=1,
+                metadata={},
+                tool_results=[],
+            )
+
+    result = run_task(
+        {
+            "project_id": "prj_no_tool_call",
+            "workspace": str(workspace),
+            "model": "ollama/qwen3:4b",
+            "task_key": "claim",
+            "title": "Create a file",
+            "prompt": "Create proof.txt.",
+            "backup_root": str(tmp_path / "backups"),
+        },
+        engine_factory=lambda provider, _name, _config: (
+            provider,
+            SimpleNamespace(close=lambda: None),
+        ),
+        agent_class=FakeAgent,
+    )
+
+    assert not result["success"]
+    assert result["successful_tool_calls"] == 0
+    assert result["tool_calls"] == []
+    assert "successful tool call" in result["error"].lower()
+    assert not (workspace / "proof.txt").exists()
 
 
 def test_native_worker_adds_only_the_scoped_read_browser_tool(
@@ -396,6 +492,24 @@ def test_native_worker_refuses_remote_engine_endpoint(tmp_path, monkeypatch):
             "model": "ollama/qwen3:4b",
         },
         engine_factory=lambda *_args: pytest.fail("remote inference must be refused"),
+    )
+    assert not result["success"]
+    assert "not loopback-local" in result["error"]
+
+
+def test_native_worker_refuses_remote_ollama_environment_override(
+    tmp_path, monkeypatch
+):
+    from ultron.core import config as config_module
+
+    config = SimpleNamespace(engine=SimpleNamespace(ollama=SimpleNamespace(host="")))
+    monkeypatch.setattr(config_module, "load_config", lambda: config)
+    monkeypatch.setenv("OLLAMA_HOST", "https://models.example.test")
+    result = run_task(
+        {"workspace": str(tmp_path), "model": "ollama/qwen3.5:9b"},
+        engine_factory=lambda *_args: pytest.fail(
+            "remote Ollama override must be refused before engine creation"
+        ),
     )
     assert not result["success"]
     assert "not loopback-local" in result["error"]

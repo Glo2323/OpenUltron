@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,10 @@ def _is_loopback_endpoint(config: Any, provider: str) -> bool:
 
     settings = getattr(config.engine, provider, None)
     endpoint = getattr(settings, "host", "")
+    if not endpoint and provider == "ollama":
+        from ultron.engine.ollama import OllamaEngine
+
+        endpoint = os.environ.get("OLLAMA_HOST") or OllamaEngine._DEFAULT_HOST
     if not endpoint:
         return False
     hostname = (urlparse(endpoint).hostname or "").lower()
@@ -144,15 +149,27 @@ def run_task(
         failed_tools = sum(not bool(item.success) for item in tool_results)
         max_turns_exceeded = bool(metadata.get("max_turns_exceeded"))
         content = str(result.content or "")
-        success = bool(content.strip()) and not max_turns_exceeded
+        no_successful_tool_call = successful_tools == 0
+        success = (
+            bool(content.strip())
+            and not max_turns_exceeded
+            and not no_successful_tool_call
+        )
+        if max_turns_exceeded:
+            error = (
+                "Native agent reached its bounded turn limit without a final answer."
+            )
+        elif no_successful_tool_call:
+            error = (
+                "Native agent returned without a successful tool call; "
+                "work is unverified."
+            )
+        else:
+            error = ""
         return {
             "success": success,
             "content": content[-6000:],
-            "error": (
-                "Native agent reached its bounded turn limit without a final answer."
-                if max_turns_exceeded
-                else ""
-            ),
+            "error": error,
             "turns": int(result.turns or 0),
             "reported_tokens": int(metadata.get("total_tokens", 0) or 0),
             "successful_tool_calls": successful_tools,

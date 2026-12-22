@@ -191,10 +191,11 @@ class NativeAgentExecutor:
             "XDG_CONFIG_HOME",
             "VIRTUAL_ENV",
         }
+        allowed_names = {name.casefold() for name in allowed}
         environment = {
             key: value
             for key, value in os.environ.items()
-            if key in allowed and value
+            if key.casefold() in allowed_names and value
         }
         # Do not inherit caller-controlled import paths into worker/verifier
         # processes. Point Python at the installed Ultron package itself.

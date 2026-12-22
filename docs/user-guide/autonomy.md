@@ -148,6 +148,9 @@ task was marked `requires_approval: true` and separately approved. Copy refuses
 to overwrite. File reads are limited to 1 MiB; writes and copy/move inputs to
 10 MiB. Common credential filenames, `.git`, dependency folders, and paths
 outside the workspace are denied.
+The native worker also requires at least one successful supplied-tool call;
+model narration alone is not treated as execution evidence. Each task's
+independent verification commands must still pass before it is marked complete.
 
 ### Optional browser reading
 
