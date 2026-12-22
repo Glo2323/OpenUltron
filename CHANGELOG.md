@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+**Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the
+microphone, so sentences are recorded and written down by the PC instead, or by Google
+with your own key when the PC can't. The microphone button no longer hangs when iOS
+leaves the audio engine asleep. A silent microphone, a voice that isn't yours and a PC
+without speech recognition are now said out in words instead of ending in silence.
+
 ### Security
 
 **Spoken approvals and voice ID.** A merge had removed part of the approval check:

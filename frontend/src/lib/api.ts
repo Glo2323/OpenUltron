@@ -361,6 +361,7 @@ export async function fetchTraces(limit: number = 50): Promise<unknown> {
 // ---------------------------------------------------------------------------
 
 export interface TranscriptionResult {
+  ignored?: string; // the PC heard someone, but not the owner (voice ID)
   text: string;
   language: string | null;
   confidence: number | null;
