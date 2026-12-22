@@ -3,6 +3,7 @@
 import json
 
 import httpx
+import pytest
 
 from ultron.server import ultron_brain as b
 
@@ -62,6 +63,108 @@ def test_local_stream_skips_reasoning_and_streams_content(monkeypatch):
     assert seen["json"]["reasoning_effort"] == "none"
     assert seen["json"]["stream"] is True
     assert seen["url"].endswith("/v1/chat/completions")
+
+
+def test_local_fallback_gets_only_safe_filesystem_tools_and_keeps_tool_results(
+    monkeypatch,
+):
+    local_tool = {
+        "type": "function",
+        "function": {"name": "local_filesystem", "parameters": {}},
+    }
+    monkeypatch.setattr(b, "_local_tools", lambda: [local_tool])
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "call-1"}]},
+        {"role": "tool", "tool_call_id": "call-1", "content": "Created file."},
+    ]
+
+    body = b._local_body(messages, stream=True)
+    no_tools_body = b._local_body(messages, stream=False, tools=False)
+
+    assert body["tools"] == [local_tool]
+    assert body["messages"] == messages
+    assert "tools" not in no_tools_body
+    assert all(message["role"] != "tool" for message in no_tools_body["messages"])
+
+
+def test_local_stream_reassembles_streamed_tool_call(monkeypatch):
+    seen = {}
+
+    def fake_stream(_method, _url, **kwargs):
+        seen["json"] = kwargs["json"]
+        return _FakeStream(
+            _sse(
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {
+                                "name": "local_filesystem",
+                                "arguments": '{"operation":"write_new",',
+                            },
+                        }
+                    ]
+                },
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "function": {
+                                "arguments": '"path":"proof.txt","content":"ok"}'
+                            },
+                        }
+                    ]
+                },
+            )
+        )
+
+    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    chunks, msg = _drain(
+        b._local_stream([{"role": "user", "content": "create proof.txt"}])
+    )
+
+    assert chunks == []
+    assert seen["json"]["tools"][0]["function"]["name"] == "local_filesystem"
+    assert msg["tool_calls"] == [
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {
+                "name": "local_filesystem",
+                "arguments": (
+                    '{"operation":"write_new","path":"proof.txt",'
+                    '"content":"ok"}'
+                ),
+            },
+        }
+    ]
+
+
+def test_local_stream_discards_interrupted_partial_tool_calls(monkeypatch):
+    class _BrokenStream(_FakeStream):
+        def iter_lines(self):
+            yield from _sse(
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call-1",
+                            "function": {
+                                "name": "local_filesystem",
+                                "arguments": '{"operation":"write_new",',
+                            },
+                        }
+                    ]
+                }
+            )[:-1]
+            raise RuntimeError("stream interrupted")
+
+    monkeypatch.setattr(b.httpx, "stream", lambda *_args, **_kwargs: _BrokenStream([]))
+
+    with pytest.raises(RuntimeError, match="stream interrupted"):
+        _drain(b._local_stream([{"role": "user", "content": "create a file"}]))
 
 
 def test_local_non_streamed_disables_thinking(monkeypatch):

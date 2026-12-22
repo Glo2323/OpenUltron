@@ -149,6 +149,30 @@ TOOLS = [
         {"name": _S, "kind": _S, "folder": _S},
     ),
     _fn(
+        "local_filesystem",
+        "On the user's Desktop only: create a new directory, create a new UTF-8 text file "
+        "without overwriting anything, or read a text file. Paths are relative to Desktop. "
+        "This tool cannot delete, move, overwrite, or run files.",
+        {
+            "operation": {
+                "type": "string",
+                "enum": ["mkdir", "write_new", "read"],
+            },
+            "path": {
+                "type": "string",
+                "description": (
+                    "A path relative to Desktop; an optional leading 'Desktop/' "
+                    "is accepted. Never use an absolute path."
+                ),
+            },
+            "content": {
+                "type": "string",
+                "description": "UTF-8 text for write_new; omit for other operations.",
+            },
+        },
+        ["operation", "path"],
+    ),
+    _fn(
         "open_file",
         "Open a file from the last find_files result by its number.",
         {"number": _I},
@@ -558,6 +582,51 @@ def _roots(folder: str | None) -> list[Path]:
     return [r for r in roots if r.is_dir()]
 
 
+def _desktop_root() -> Path:
+    """Resolve Windows' actual Desktop, including OneDrive redirection."""
+    if os.name == "nt":
+        try:
+            path = ctypes.create_unicode_buffer(32768)
+            result = ctypes.windll.shell32.SHGetFolderPathW(0, 0x10, 0, 0, path)
+            if result == 0 and path.value:
+                return Path(path.value).resolve()
+        except (AttributeError, OSError):
+            pass
+    roots = _roots("Desktop")
+    if not roots:
+        raise OSError("The Desktop folder is unavailable.")
+    return roots[0].resolve()
+
+
+def _desktop_path(value: Any) -> tuple[Path, Path, str]:
+    """Resolve a relative Desktop path and refuse traversal or sensitive files."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("A non-empty Desktop-relative path is required.")
+    normalized = value.strip().replace("\\", "/")
+    parts = normalized.split("/")
+    if (
+        normalized.startswith("/")
+        or ":" in normalized
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        raise ValueError("Use a relative Desktop path without '.' or '..' segments.")
+    if parts[0].casefold() == "desktop":
+        parts = parts[1:]
+    if not parts:
+        raise ValueError("A path beneath Desktop is required.")
+    root = _desktop_root()
+    path = (root.joinpath(*parts)).resolve()
+    if not path.is_relative_to(root) or path == root:
+        raise ValueError("Path is outside the Desktop.")
+    if any(part.lower() in _SKIP_DIRS for part in path.relative_to(root).parts):
+        raise ValueError("Access to internal or dependency directories is denied.")
+    from ultron.security.file_policy import is_sensitive_file
+
+    if _SECRET_FILE.search(path.name) or is_sensitive_file(path):
+        raise ValueError("Access to sensitive files is denied.")
+    return root, path, "/".join(parts)
+
+
 def find_files(name: str = "", kind: str = "", folder: str = "") -> list[Path]:
     words = [w for w in re.split(r"\W+", (name or "").lower()) if w]
     ext = "." + kind.strip(". ").lower() if kind and kind.strip(". ") else ""
@@ -810,6 +879,50 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if r.returncode == 0
             else "This screen doesn't allow brightness control."
         )
+
+    if name == "local_filesystem":
+        operation = str(args.get("operation") or "").strip().lower()
+        try:
+            _root, path, relative = _desktop_path(args.get("path"))
+            if operation == "mkdir":
+                if not _asked(said, r"\b(create|make|add)\b"):
+                    return "Only create a Desktop folder when the user asks for it."
+                path.mkdir(parents=True, exist_ok=False)
+                return f"Created Desktop folder {relative}."
+            if operation == "write_new":
+                if not _asked(said, r"\b(create|make|write|save)\b"):
+                    return "Only create a Desktop file when the user asks for it."
+                content = args.get("content")
+                if not isinstance(content, str):
+                    return "File content must be text."
+                if len(content.encode("utf-8")) > 1_048_576:
+                    return "Text exceeds the 1 MiB file limit."
+                if not path.parent.is_dir():
+                    return f"Parent directory does not exist: {relative}."
+                try:
+                    with path.open("x", encoding="utf-8", newline="") as stream:
+                        stream.write(content)
+                except FileExistsError:
+                    return f"File already exists; it was not overwritten: {relative}."
+                return f"Created Desktop text file {relative}."
+            if operation == "read":
+                if not _asked(said, r"\b(read|check|verify|confirm)\b"):
+                    return "Only read a Desktop file when the user asks for it."
+                if not path.is_file():
+                    return f"Not a file: {relative}."
+                if path.stat().st_size > 1_048_576:
+                    return f"File exceeds the 1 MiB read limit: {relative}."
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    return "Only UTF-8 text files can be read by this tool."
+                return _untrusted(
+                    "a Desktop text file",
+                    {"path": relative, "content": text},
+                )
+            return "Unsupported local filesystem operation."
+        except (OSError, ValueError) as exc:
+            return f"Local filesystem operation failed: {exc}"
 
     if name == "find_files":
         found = find_files(
