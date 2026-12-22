@@ -211,3 +211,60 @@ def test_paired_phone_can_stop_pilot(client, monkeypatch):
         ultron_brain._DRAFTS.clear()
         pilot_mode.set_on(False)
         monkeypatch.setattr(pilot_mode, "_ACTIVE_STOP", None)
+def test_ai_keys_go_only_to_the_paired_phone(client, tmp_path, monkeypatch):
+    from ultron.server import cloud_router
+
+    env = tmp_path / "cloud-keys.env"
+    env.write_text(
+        "NVIDIA_API_KEY=nv-1\nOPENROUTER_API_KEY=or-1\nGEMINI_API_KEY=gem-1\n"
+        "ANTHROPIC_API_KEY=cl-1\n"
+        "TELEGRAM_BOT_TOKEN=tg-secret\nGMAIL_APP_PASSWORD=mail-secret\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cloud_router, "_CLOUD_ENV_FILE", env)
+    for ai in ("NVIDIA", "OPENROUTER", "GEMINI", "ANTHROPIC", "OPENAI"):
+        monkeypatch.delenv(f"{ai}_API_KEY", raising=False)
+    for name in ("ULTRON_PROVIDER", "ULTRON_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    url = "/v1/ultron/phone/keys"
+
+    assert client.get(url, headers=PHONE).status_code == 403  # not paired
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
+    assert client.get(url, headers=LOCAL).status_code == 403  # a page on this PC
+    good = {**PHONE, "x-ultron-phone": key}
+    assert client.get(url, headers={**good, "x-ultron-phone": "x"}).status_code == 403
+    evil = {**good, "origin": "https://evil.example"}
+    assert client.get(url, headers=evil).status_code == 403
+
+    r = client.get(url, headers=good)
+    free = {"nvidia": "nv-1", "openrouter": "or-1", "google": "gem-1"}
+    # Paid keys stay off the phone by default until requested with paid=1.
+    assert r.json() == {**free, "paid_available": ["claude"]}
+    assert r.headers["cache-control"] == "no-store"
+    assert "secret" not in r.text
+    assert "cl-1" not in r.text
+
+    r_paid = client.get(f"{url}?paid=1", headers=good)
+    assert r_paid.json() == {
+        **free,
+        "claude": "cl-1",
+        "openai": "",
+        "paid_available": ["claude"],
+    }
+
+    # Custom providers need paid=1 too; local-only servers never leave.
+    monkeypatch.setenv("ULTRON_PROVIDER", "deepseek")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-1")
+    default_other = client.get(url, headers=good).json()
+    assert "other" not in default_other
+    assert default_other["paid_available"] == ["claude", "other"]
+    other = client.get(f"{url}?paid=1", headers=good).json()["other"]
+    assert other["key"] == "ds-1" and other["base"].startswith("https://")
+    assert other["model"]
+    monkeypatch.setenv("ULTRON_API_BASE", "http://localhost:1234/v1")
+    local_res = client.get(f"{url}?paid=1", headers=good).json()
+    assert "other" not in local_res
+    assert "other" not in local_res["paid_available"]
+
+    client.delete("/v1/ultron/phone", headers=LOCAL)
+    assert client.get(url, headers=good).status_code == 403  # unpaired

@@ -12,8 +12,8 @@
     container.id = "docsearch";
 
     var nativeSearch = header.querySelector(".md-search");
-    if (nativeSearch) {
-      header.insertBefore(container, nativeSearch);
+    if (nativeSearch && nativeSearch.parentNode) {
+      nativeSearch.parentNode.insertBefore(container, nativeSearch);
       nativeSearch.style.display = "none";
     } else {
       header.appendChild(container);

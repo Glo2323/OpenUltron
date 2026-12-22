@@ -74,6 +74,19 @@ class TestEnsureBridge:
             with pytest.raises(RuntimeError, match="Node.js is required"):
                 ch._ensure_bridge()
 
+    def test_npm_install_runs_npm_cmd_on_windows(self, tmp_path):
+        ch = WhatsAppBaileysChannel()
+        ch._runtime_dir = tmp_path
+        with (
+            patch("shutil.which", side_effect=lambda name: f"C:/node/{name}"),
+            patch("ultron.channels.whatsapp_baileys.os") as fake_os,
+            patch("subprocess.run") as run,
+            pytest.raises(RuntimeError, match="Bridge entry point"),
+        ):
+            fake_os.name = "nt"
+            ch._ensure_bridge()
+        assert run.call_args[0][0][0] == "C:/node/npm.cmd"
+
 
 # ---------------------------------------------------------------------------
 # Connect / Disconnect lifecycle

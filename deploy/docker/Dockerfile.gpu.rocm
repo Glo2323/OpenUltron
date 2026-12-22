@@ -55,7 +55,6 @@ RUN uv export --frozen --no-dev --extra server --no-emit-project > requirements.
 COPY src/ src/
 COPY rust/ rust/
 COPY scripts/install scripts/install
-COPY deploy/windows deploy/windows
 COPY configs/ultron/examples configs/ultron/examples
 
 COPY --from=frontend /src/ultron/server/static src/ultron/server/static/

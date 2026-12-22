@@ -315,6 +315,13 @@ def _ollama_host() -> str:
     return os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 
 
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
 async def stream_local(
     model: str,
     messages: Sequence[Message],
@@ -332,6 +339,7 @@ async def stream_local(
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
+            "num_ctx": _int_env("ULTRON_NUM_CTX", 8192),
         },
     }
     host = _ollama_host()

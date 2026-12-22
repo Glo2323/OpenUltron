@@ -219,3 +219,29 @@ class TestCloudReporting:
         monkeypatch.setenv("NIM_HOST", "http://localhost:9000")
 
         assert NIMEngine().is_cloud is False
+
+
+class TestApiKeyResolution:
+    """NIM_API_KEY takes precedence; falls back to NVIDIA_API_KEY."""
+
+    def test_falls_back_to_nvidia_api_key(self, monkeypatch) -> None:
+        monkeypatch.delenv("NIM_API_KEY", raising=False)
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
+        engine = NIMEngine(host=_HOST)
+        try:
+            assert engine._api_key == "nvapi-test-key"
+            assert engine._client.headers["Authorization"] == "Bearer nvapi-test-key"
+        finally:
+            engine.close()
+
+    def test_nim_api_key_takes_precedence_over_nvidia_api_key(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("NIM_API_KEY", "nim-key")
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
+        engine = NIMEngine(host=_HOST)
+        try:
+            assert engine._api_key == "nim-key"
+            assert engine._client.headers["Authorization"] == "Bearer nim-key"
+        finally:
+            engine.close()

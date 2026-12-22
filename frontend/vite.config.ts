@@ -12,8 +12,17 @@ import { VitePWA } from 'vite-plugin-pwa';
 const apiTarget = process.env.OPENJARVIS_VITE_PROXY_TARGET
   || process.env.VITE_API_URL
   || 'http://localhost:8000';
+const omniTarget = (process.env.OMNIROUTE_URL || 'http://127.0.0.1:20128')
+  .replace(/\/v1\/?$/, '')
+  .replace(/\/+$/, '');
+const omniKey = (process.env.OMNIROUTE_API_KEY || '').trim();
 
 export default defineConfig({
+  define: {
+    'import.meta.env.VITE_ULTRON_CLOUD_MODEL': JSON.stringify(
+      process.env.ULTRON_CLOUD_MODEL || process.env.OMNIROUTE_MODEL || 'ultron-free',
+    ),
+  },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
@@ -113,9 +122,10 @@ export default defineConfig({
       // Voice mode talks to the local OmniRoute gateway directly: ~0.3s to
       // first token vs ~4.6s through the agent server's tool-laden prompt.
       '/omni': {
-        target: process.env.OMNIROUTE_URL || 'http://127.0.0.1:20128',
+        target: omniTarget,
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/omni/, ''),
+        ...(omniKey ? { headers: { Authorization: `Bearer ${omniKey}` } } : {}),
       },
     },
   },

@@ -16,6 +16,7 @@ Ultron assistant, speech and plain chat routes, not the wider desktop API.
 from __future__ import annotations
 
 import secrets
+from urllib.parse import urlsplit
 
 from ultron.core.paths import get_config_dir
 
@@ -84,6 +85,29 @@ def is_local(headers) -> bool:  # noqa: ANN001  (any mapping with lowercase .get
         and not headers.get("x-forwarded-for")
         and not headers.get("tailscale-user-login")
     )
+
+
+def phone_origin_allowed(
+    origin: str | None, host: str | None, *, relayed: bool = False
+) -> bool:
+    """Whether a paired phone's Origin is its own Tailscale HTTPS app.
+
+    The installable web app is served from ``https://<pc>.<tailnet>.ts.net``, so
+    its Origin is the tailnet host -- unless ``tailscale serve`` relays with a
+    local Host, in which case forwarding headers mark the request as remote.
+    Any other Origin is refused even with a valid pairing key.
+    """
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    if parsed.hostname == host_of(host):
+        return True
+    return relayed and parsed.hostname.endswith(".ts.net")
 
 
 def _is_pwa_shell(scope) -> bool:  # noqa: ANN001

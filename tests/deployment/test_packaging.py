@@ -29,7 +29,7 @@ CLAUDE_RUNNER = ROOT / "src" / "ultron" / "agents" / "claude_code_runner"
 
 
 def _pyproject() -> dict:
-    return tomllib.loads(PYPROJECT.read_text())
+    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
 
 
 def test_openjarvis_rust_not_in_published_desktop_extra() -> None:
@@ -79,7 +79,7 @@ def test_openjarvis_rust_has_local_uv_path_source() -> None:
 
 def test_desktop_app_syncs_the_native_group() -> None:
     # Otherwise the group's openjarvis_rust is never installed for the app.
-    assert '"desktop-native"' in DESKTOP_LIB_RS.read_text(), (
+    assert '"desktop-native"' in DESKTOP_LIB_RS.read_text(encoding="utf-8"), (
         "the desktop app must `uv sync --group desktop-native` so the native "
         "extension is built at launch."
     )
@@ -89,7 +89,7 @@ def test_windows_installer_syncs_the_native_group() -> None:
     # The Windows source installer does not run maturin separately.
     assert (
         "& $uvExe sync --extra desktop --group desktop-native"
-        in WINDOWS_INSTALL_PS1.read_text()
+        in WINDOWS_INSTALL_PS1.read_text(encoding="utf-8")
     ), (
         "the Windows installer must include `--group desktop-native` so "
         "openjarvis_rust is built during source install."
@@ -214,6 +214,7 @@ def test_sdist_omits_desktop_binaries_and_rebuilds_runtime_wheel(tmp_path) -> No
         else:
             for path in (project / source).rglob("*"):
                 if path.is_file():
-                    # Wheel entries always use forward slashes, also on Windows.
-                    relative = path.relative_to(project / source).as_posix()
-                    assert f"{destination}/{relative}" in wheel_files
+                    assert (
+                        f"{destination}/{path.relative_to(project / source).as_posix()}"
+                        in (wheel_files)
+                    )

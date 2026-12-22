@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from subprocess import CalledProcessError
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from ultron.core.utils import (
     _windows_process_alive,
     open_browser,
+    open_path,
     process_alive,
     terminate_process,
 )
@@ -221,3 +223,40 @@ class TestOpenBrowser:
             open_browser(self.OAUTH_URL)
 
         browser_open.assert_called_once_with(self.OAUTH_URL)
+
+
+class TestOpenPath:
+    """os.startfile exists on Windows only: opening an app or file elsewhere
+    must not raise AttributeError, and must not claim success when the OS refused."""
+
+    TARGET = "/Applications/Safari.app"
+
+    def test_mac_uses_open_without_a_shell(self) -> None:
+        with (
+            patch("ultron.core.utils.platform.system", return_value="Darwin"),
+            patch("ultron.core.utils.subprocess.run") as run,
+        ):
+            open_path(self.TARGET)
+
+        assert run.call_args.args[0] == ["open", self.TARGET]
+        assert run.call_args.kwargs["check"] is True
+
+    def test_linux_uses_xdg_open(self) -> None:
+        with (
+            patch("ultron.core.utils.platform.system", return_value="Linux"),
+            patch("ultron.core.utils.subprocess.run") as run,
+        ):
+            open_path(self.TARGET)
+
+        assert run.call_args.args[0] == ["xdg-open", self.TARGET]
+
+    def test_refused_open_raises(self) -> None:
+        with (
+            patch("ultron.core.utils.platform.system", return_value="Darwin"),
+            patch(
+                "ultron.core.utils.subprocess.run",
+                side_effect=CalledProcessError(1, "open"),
+            ),
+            pytest.raises(CalledProcessError),
+        ):
+            open_path(self.TARGET)

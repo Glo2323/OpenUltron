@@ -3,6 +3,7 @@
 import sys
 import types
 
+from tests.desktop_fakes import fake_desktop_control
 from ultron.server import pilot_mode as p
 
 
@@ -33,7 +34,7 @@ def _setup(monkeypatch, rounds, results=None):
     calls = []
     replies = iter(rounds)
     fake_dc = types.SimpleNamespace(GLIDE=False)
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", fake_dc)
+    fake_desktop_control(monkeypatch, fake_dc)
     monkeypatch.setattr(p, "_Stop", _NoStop)
     monkeypatch.setattr(p, "_stream", lambda msgs: iter([next(replies)]))
 
@@ -214,8 +215,23 @@ def test_open_app_understands_edge_browser(monkeypatch):
 
     asked = []
     monkeypatch.setattr(pc_control, "_running", lambda app: asked.append(app))
-    monkeypatch.setattr(pc_control.os, "startfile", lambda target: None, raising=False)
+    monkeypatch.setattr(pc_control, "_MAC", False)  # the Windows alias list
+    monkeypatch.setattr(pc_control, "open_path", lambda target: None)
     out = pc_control.run(
         "open_app", {"name": "the Edge browser"}, "open the edge browser"
     )
     assert asked == ["edge"] and out == "Opened the Edge browser."
+
+
+def test_typed_text_may_run_over_several_lines():
+    reply = 'type "one\ntwo\nthree"\npress enter\n'
+    for size in (1, 7, 100):  # however the stream is cut
+        chunks = [reply[i : i + size] for i in range(0, len(reply), size)]
+        got = [p.parse(line) for line in p._lines(chunks)]
+        assert got[0] == ("type", {"text": "one\ntwo\nthree", "id": None})
+        assert got[1] == ("press", {"keys": "enter"}) and len(got) == 2
+
+
+def test_a_quote_that_never_closes_types_nothing():
+    lines = list(p._lines(['type "one\ntwo\n', "press enter"]))
+    assert [p.parse(line) for line in lines] == [None]

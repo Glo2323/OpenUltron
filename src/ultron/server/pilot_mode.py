@@ -17,6 +17,7 @@ import ctypes
 import json
 import logging
 import os
+import queue
 import re
 import threading
 import time
@@ -38,6 +39,9 @@ MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
 MODEL = os.environ.get("ULTRON_PILOT_MODEL", "nvidia/qwen/qwen4-35b-a3b")
+FIRST_S = 10  # no text from Pilot's model by then: use the brain's
+SLOW_S = 300  # and don't try the silent one again for this long
+_SLOW = {"until": 0.0}
 IDLE_S = 300  # Pilot switches itself off after 5 quiet minutes: stray audio can't drive
 _RUN = threading.Lock()  # one run at a time: two would fight over the mouse
 _STOP_LOCK = threading.Lock()
@@ -76,8 +80,9 @@ Never type passwords, PINs or card numbers. If you can't do it, say why, then do
 
 _CMD = re.compile(
     r"^(?P<cmd>open|click|point|type|press|scroll|wait|say|done)\b\s*(?P<rest>.*)$",
-    re.I,
+    re.I | re.S,
 )
+_OPEN_TYPE = re.compile(r'^\s*type\b[^"]*"(?:[^"\\]|\\.)*$', re.I | re.S)
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _NUM = re.compile(r"#(\d+)")
 _SITE = re.compile(r"^(https?://|www\.)|^[\w-]+(\.[\w-]+)+(/\S*)?$")
@@ -136,8 +141,10 @@ class _Stop:
         user32 = ctypes.windll.user32
         presses: list[float] = []
         was_down = False
+        user32.GetAsyncKeyState(0x1B)  # forget a press from before this run
         while not self._done.is_set():
-            down = bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
+            # Held now, or tapped since the last look: a busy PC can miss a quick tap.
+            down = bool(user32.GetAsyncKeyState(0x1B) & 0x8001)
             if down and not was_down and time.time() > self.quiet_until:
                 presses = [t for t in presses if time.time() - t < 1.0] + [time.time()]
                 if len(presses) >= 2:
@@ -244,23 +251,35 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
     tries = [body]
     if not headers:  # OmniRoute: Pilot's own model first, the brain's if that fails
         body["reasoning_effort"] = "none"
-        tries.insert(0, {**body, "model": MODEL})
+        if time.time() > _SLOW["until"]:
+            tries.insert(0, {**body, "model": MODEL})
     for i, req in enumerate(tries):
+        last, began = i == len(tries) - 1, False
         try:
-            yield from _post(httpx, url, req, headers)
+            for piece in _post(httpx, url, req, headers, None if last else FIRST_S):
+                began = True
+                yield piece
             return
-        except httpx.HTTPStatusError:
-            if i == len(tries) - 1:
+        except (httpx.HTTPError, TimeoutError):
+            if last or began:  # never repeat a line it already wrote
                 raise
+            _SLOW["until"] = time.time() + SLOW_S
             logger.warning("Pilot model %s failed; using the brain's", req["model"])
 
 
-def _post(httpx, url: str, body: dict[str, Any], headers: dict[str, str]):  # noqa: ANN001
+def _post(  # noqa: ANN001
+    httpx, url: str, body: dict[str, Any], headers: dict[str, str], first: float | None
+):
+    """The reply's text as it streams; TimeoutError if none came in `first` seconds
+    (OmniRoute's keepalives hide a silent model from the read timeout)."""
+    began, waiting = time.time(), first is not None
     with httpx.stream(
         "POST", url, json=body, headers=headers, timeout=httpx.Timeout(60, read=20)
     ) as r:
         r.raise_for_status()  # before any text, so a fallback never repeats a line
         for line in r.iter_lines():
+            if waiting and time.time() - began > first:
+                raise TimeoutError(f"no text from {body['model']} in {first} s")
             if not line.startswith("data:") or line[5:].strip() == "[DONE]":
                 continue
             chunk = json.loads(line[5:])
@@ -270,19 +289,58 @@ def _post(httpx, url: str, body: dict[str, Any], headers: dict[str, str]):  # no
                 "content"
             )
             if delta:
+                waiting = False
                 yield delta
 
 
+def _until_stopped(chunks, stop: _Stop):  # noqa: ANN001  -> Iterator[str]
+    """The AI's text as it comes, but give up the moment Pilot is stopped: a slow
+    AI must not hold up Esc. The read goes on in its own thread until its next piece."""
+    got: queue.Queue[tuple[str, Any]] = queue.Queue()
+    left = threading.Event()
+
+    def read() -> None:
+        try:
+            for piece in chunks:
+                if left.is_set():
+                    return
+                got.put(("text", piece))
+            got.put(("end", None))
+        except Exception as exc:  # raised again below, in Pilot's own thread
+            got.put(("error", exc))
+
+    threading.Thread(target=read, daemon=True, name="pilot-ai").start()
+    try:
+        while not stop.why:
+            try:
+                kind, value = got.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if kind == "error":
+                raise value
+            if kind == "end":
+                return
+            yield value
+    finally:
+        left.set()
+
+
 def _lines(chunks):  # -> Iterator[str]
-    """Whole lines from a stream of text pieces, each as soon as it is complete."""
-    buf = ""
+    """Whole commands from a stream of text pieces, each as soon as it is complete:
+    one per line, but the text of a type command may run over several."""
+    buf = held = ""
     for piece in chunks:
         buf += piece
         while "\n" in buf:
             line, buf = buf.split("\n", 1)
-            yield line
-    if buf.strip():
-        yield buf
+            held += line
+            if _OPEN_TYPE.match(held):
+                held += "\n"
+                continue
+            yield held
+            held = ""
+    if (held + buf).strip():
+        yield held + buf
 
 
 def _do(  # noqa: ANN001
@@ -373,6 +431,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     with _STOP_LOCK:
         _ACTIVE_STOP = stop
     STATE.update(step=0, since=time.time(), took=0.0)
+    desktop_control.HALT = lambda: bool(stop.why)  # Esc also ends a long typing
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     if hasattr(desktop_control, "CURSOR"):  # the floating cursor starts at the pointer
         from ultron import pilot_cursor
@@ -440,7 +499,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 },
             ]
             acted = False
-            for line in _lines(_stream(msgs)):
+            for line in _lines(_until_stopped(_stream(msgs), stop)):
                 step = parse(line)
                 if step is None:
                     continue
@@ -511,6 +570,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         )
     finally:
         desktop_control.GLIDE = False
+        desktop_control.HALT = lambda: False
         stop.close()
         with _STOP_LOCK:
             if _ACTIVE_STOP is stop:

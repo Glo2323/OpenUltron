@@ -36,6 +36,16 @@ draggable window that stays on top, like a Teams call. Hand, face and body track
 hold up an open palm to make Ultron stop talking. "Exit vision mode" turns the
 camera off.
 
+**Android app** (`android/`). The Ultron HUD on your phone, on its own or linked to
+your PC by QR code. Orb and humanoid looks, voice, and a camera mode with the back
+camera, the front one or both at once. Without the PC it answers with free NVIDIA,
+OpenRouter and Google keys, or offline with Google's Gemma on the phone. Claude and
+OpenAI keys work too, but only after you switch one on and accept that it costs money.
+Test APKs are on the [releases page](https://github.com/codeWithNitish01/OpenUltron/releases).
+Up to 1.0.4 it also gained Pilot (taps, scrolls and types in your apps, and asks
+before it posts, sends, buys or deletes), instant commands that need no AI key,
+and weather, news, web search and memory without the PC.
+
 **Phone pairing on the PC** (`src/ultron/phone_link.py`). Settings → Phone →
 **Pair my phone** makes a pairing key in `~/.openjarvis/phone.key`. Requests
 from off the PC are refused on every route unless they carry it, including ones
@@ -202,6 +212,12 @@ from.
   Timed-out calls also interrupt the server-side OpenCode session, so a killed
   CLI client cannot keep editing files in the background. Unrelated requests
   still cannot use `build` mode.
+- On macOS, "open Chrome" (and any other app) failed with `module 'os' has no
+  attribute 'startfile'`. Installed apps are now opened with `open`, and any
+  installed app can be opened by name without a model call.
+- Opening a file on macOS or Linux also works. `.app`, `.command` and
+  `.terminal` files, and any file with the executable bit set, ask for a yes
+  first, like `.exe` does.
 - The HUD skipped speaking sentences written only in Hindi (Devanagari) script.
 
 ## [1.1.0] - 2026-12-14 · Neural orb

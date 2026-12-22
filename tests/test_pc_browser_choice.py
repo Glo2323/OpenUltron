@@ -12,6 +12,8 @@ def test_open_website_does_not_reopen_the_same_site(monkeypatch):
     monkeypatch.setattr(pc_control.webbrowser, "open", opened.append)
     monkeypatch.setattr(pc_control, "_OPENED", {})
     monkeypatch.setattr(pc_control, "_showing", lambda site: False)
+    # Don't look at (or switch) the real browser's tabs on the PC running the test.
+    monkeypatch.setattr(pc_control, "_switch_to_tab", lambda site: False)
     said = "open github.com"
     assert (
         pc_control.run("open_website", {"url_or_search": "github.com"}, said)

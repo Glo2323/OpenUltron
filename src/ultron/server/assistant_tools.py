@@ -38,6 +38,7 @@ import httpx
 import tomllib
 
 from ultron.core.paths import get_config_dir
+from ultron.core.utils import open_path
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -569,6 +570,10 @@ _RISKY_EXT = {
     ".url",
     ".iso",
     ".img",
+    # macOS `open` runs .command/.terminal files and launches .app bundles.
+    ".app",
+    ".command",
+    ".terminal",
 }
 _LAST_FILES: list[Path] = []
 
@@ -967,13 +972,16 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "action": "move_file",
                 "args": {"path": str(p), "to": dest},
             }
-        if p.suffix.lower() in _RISKY_EXT:
+        if p.suffix.lower() in _RISKY_EXT or (
+            os.name != "nt"
+            and os.access(p, os.X_OK)  # `open` runs any executable-bit file
+        ):
             return {
                 "confirm": f"{p.name} is a program or script; opening it runs it. Say yes to run it, or cancel.",
                 "action": "open_file",
                 "args": {"path": str(p)},
             }
-        os.startfile(str(p))  # noqa: S606 -- a non-executable file the user searched for
+        open_path(str(p))  # a non-executable file the user searched for
         return f"Opened {p.name}."
 
     if name == "read_clipboard":
@@ -1007,7 +1015,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run an action the user approved."""
     if action == "open_file":
-        os.startfile(args["path"])  # noqa: S606 -- approved by the user
+        open_path(args["path"])  # approved by the user
         return f"Opened {Path(args['path']).name}."
     if action == "move_file":
         src = Path(args["path"])

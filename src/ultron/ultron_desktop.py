@@ -176,6 +176,10 @@ def _uses_local_omniroute() -> bool:
     return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
 
 
+def _stt_language() -> str:
+    return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower() or "en"
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
@@ -222,7 +226,9 @@ def ensure_services() -> None:
         _CHILDREN.append(
             subprocess.Popen(
                 [
-                    str(ROOT / ".venv" / "Scripts" / "ultron.exe"),
+                    str(ROOT / ".venv" / "Scripts" / "python.exe"),
+                    "-m",
+                    "ultron.cli",
                     "gui",
                     "--no-browser",
                     "--no-server",
@@ -238,7 +244,7 @@ def ensure_services() -> None:
             )
         )
     for _ in range(180):
-        if _port_open(20128) and _port_open(port):
+        if (not _uses_local_omniroute() or _port_open(20128)) and _port_open(port):
             return
         time.sleep(1)
     log.warning("Services did not come up in time")
@@ -316,6 +322,25 @@ def report_state(state: str) -> None:
             pass
 
     threading.Thread(target=post, daemon=True).start()
+
+
+def owner_voice(audio: np.ndarray) -> bool:
+    """Ask the server whether the owner said this. Unlike the local voice_id check,
+    it refuses a clip too short to judge while a send or PC action waits for a yes (#81)."""
+    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
+    try:
+        r = httpx.post(
+            f"{API}/v1/ultron/voice/check",
+            params={"rate": SR, "conv": "desktop"},
+            content=pcm,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=5,
+        )
+        r.raise_for_status()
+        return r.json().get("owner") is not False
+    except Exception as exc:
+        log.warning("Voice check failed, checking locally: %s", exc)
+        return voice_id.is_owner(audio)
 
 
 # -- voice out ------------------------------------------------------------------------
@@ -468,10 +493,17 @@ class Brain:
         self.mouth = mouth
         self.history: list[dict] = []
 
+    @classmethod
+    def system_prompt(cls) -> str:
+        reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip()
+        if not reply_language:
+            return cls.SYSTEM
+        return f"{cls.SYSTEM} Always reply in {reply_language}, whatever language the request is in."
+
     def ask(self, text: str, on_text=None) -> str:
         self.history.append({"role": "user", "content": text})
         messages = [
-            {"role": "system", "content": self.SYSTEM},
+            {"role": "system", "content": self.system_prompt()},
             {"role": "user", "content": "Who are you, and are you made by NVIDIA?"},
             {
                 "role": "assistant",
@@ -486,7 +518,11 @@ class Brain:
                 "POST",
                 f"{API}/v1/ultron/reply/stream",
                 timeout=180,
-                json={"conversation_id": "desktop", "messages": messages},
+                json={
+                    "conversation_id": "desktop",
+                    "messages": messages,
+                    "spoken": True,
+                },
             ) as r:
                 r.raise_for_status()
                 for delta in r.iter_text():
@@ -717,7 +753,7 @@ class Ears:
         # ("bug boundary"). For more accuracy set ULTRON_DESKTOP_STT=small (about 4x slower on CPU).
         segs, _ = stt.transcribe(
             audio,
-            language="en",
+            language=_stt_language(),
             beam_size=5,
             vad_filter=True,
             initial_prompt=_STT_HINTS,
@@ -731,7 +767,7 @@ class Ears:
                 self.app.mouth.say("Yes, sir?")
                 self.app.conversing = True
             return
-        if not voice_id.is_owner(audio):
+        if not owner_voice(audio):
             log.info("Ignored: not the owner's voice")
             return
         if _LEARN.search(text):
@@ -783,41 +819,91 @@ def _hud_window() -> int:
     return found[0] if found else 0
 
 
+_HUD_LAUNCH_LOCK = threading.Lock()
+
+
+def _focus_hud() -> bool:
+    """Bring an existing HUD window to the front, returning True if one was found."""
+    hwnd = _hud_window()
+    if not hwnd:
+        return False
+    user32 = ctypes.windll.user32
+    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    # Windows only lets a background app raise a window right after a key press.
+    user32.keybd_event(0x12, 0, 0, 0)  # Alt down
+    user32.keybd_event(0x12, 0, 2, 0)  # Alt up
+    user32.SetForegroundWindow(hwnd)
+    return True
+
+
+def _acquire_hud_launch_guard() -> int | None:
+    """Acquire an in-process lock and Windows named mutex so only one HUD launch runs at once."""
+    if not _HUD_LAUNCH_LOCK.acquire(blocking=False):
+        return None
+    if sys.platform != "win32":
+        return 0
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = k32.CreateMutexW(None, False, "Local\\UltronHudOpening")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        if handle:
+            k32.CloseHandle(handle)
+        _HUD_LAUNCH_LOCK.release()
+        return None
+    return handle
+
+
+def _release_hud_launch_guard(handle: int) -> None:
+    try:
+        if sys.platform == "win32" and handle:
+            ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(handle)
+    finally:
+        _HUD_LAUNCH_LOCK.release()
+
+
 def open_hud() -> None:
     """Open the HUD in its own app window (no tabs, no address bar) once the web server
     is up, or bring the one already open to the front."""
-    if hwnd := _hud_window():
-        user32 = ctypes.windll.user32
-        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        # Windows only lets a background app raise a window right after a key press.
-        user32.keybd_event(0x12, 0, 0, 0)  # Alt down
-        user32.keybd_event(0x12, 0, 2, 0)  # Alt up
-        user32.SetForegroundWindow(hwnd)
+    if _focus_hud():
+        return
+    guard = _acquire_hud_launch_guard()
+    if guard is None:
         return
 
     def go():
-        # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
-        # the default port, so check the page itself, not just that the port is open.
-        url = HUD
-        for _ in range(120):
-            env = os.environ.get("ULTRON_HUD_PORT", "")
-            ports = [int(env)] if env.isdigit() else range(5173, 5183)
-            port = next((p for p in ports if _is_hud(p)), None)
-            if port:
-                url = (
-                    f"http://localhost:{port}/ultron?app=1"  # app=1: the page can float
+        try:
+            # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
+            # the default port, so check the page itself, not just that the port is open.
+            url = HUD
+            for _ in range(120):
+                env = os.environ.get("ULTRON_HUD_PORT", "")
+                ports = [int(env)] if env.isdigit() else range(5173, 5183)
+                port = next((p for p in ports if _is_hud(p)), None)
+                if port:
+                    url = f"http://localhost:{port}/ultron?app=1"  # app=1: the page can float
+                    break
+                time.sleep(1)
+            if _focus_hud():
+                return
+            if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
+                subprocess.Popen(
+                    [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
+                    creationflags=NOWIN,
                 )
-                break
-            time.sleep(1)
-        if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
-            subprocess.Popen(
-                [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
-                creationflags=NOWIN,
-            )
-        else:
-            webbrowser.open(url)
+            else:
+                webbrowser.open(url)
+            # Keep the guard briefly until Edge creates its window so rapid clicks don't duplicate it.
+            for _ in range(20):
+                if _hud_window():
+                    break
+                time.sleep(0.25)
+        finally:
+            _release_hud_launch_guard(guard)
 
-    threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
+    try:
+        threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
+    except BaseException:
+        _release_hud_launch_guard(guard)
+        raise
 
 
 _HUD_RECT: list[int] = []  # where the HUD window was before it floated
@@ -878,6 +964,17 @@ def orb_frames(state: str, size: int):
     return frames
 
 
+def widget_label_font(size: int) -> tuple[str, int, str]:
+    """Font for the "ULTRON" label under the orb, which is ``size`` pixels wide.
+
+    ``size`` is already scaled to real pixels for the display DPI. Tk reads a
+    positive font size as points and scales points by the DPI again, so the
+    size is given in pixels instead (a negative size). At 96 DPI the 15 pt
+    label is 20 px tall, and it keeps that share of the orb at any scale.
+    """
+    return ("Segoe UI", -max(13, round(size * 0.16 * 96 / 72)), "bold")
+
+
 class Widget:
     """Small always-on-top orb: dim when idle, bright while you talk to Ultron. Click = open Ultron, drag = move."""
 
@@ -922,7 +1019,7 @@ class Widget:
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
         # "ULTRON" under the orb — shadow first for legibility on any wallpaper.
-        font = ("Segoe UI", max(10, round(self.SIZE * 0.16)), "bold")
+        font = widget_label_font(self.SIZE)
         ty = self.SIZE + self.LABEL_H // 2
         self.canvas.create_text(
             self.SIZE // 2 + 1, ty + 1, text="ULTRON", fill="#1a0202", font=font

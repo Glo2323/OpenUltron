@@ -47,7 +47,6 @@ RUN pip install --no-cache-dir uv && \
 COPY src/ src/
 COPY rust/ rust/
 COPY scripts/install scripts/install
-COPY deploy/windows deploy/windows
 COPY configs/ultron/examples configs/ultron/examples
 
 # Copy built frontend into the server static directory

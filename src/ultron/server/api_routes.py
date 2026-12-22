@@ -988,6 +988,12 @@ async def learning_policy(request: Request):
 
 # ---- Speech routes ----
 
+# Keep uploaded audio bounded before passing it to a decoder/transcription model.
+_MAX_SPEECH_UPLOAD_BYTES = 25 * 1024 * 1024
+_SPEECH_UPLOAD_READ_CHUNK_BYTES = 64 * 1024
+# Allow room for multipart boundaries and the small language form field.
+_SPEECH_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
 speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 
 
@@ -998,12 +1004,49 @@ async def transcribe_speech(request: Request):
     if backend is None:
         raise HTTPException(status_code=501, detail="Speech backend not configured")
 
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length")
+        if declared_length > (
+            _MAX_SPEECH_UPLOAD_BYTES + _SPEECH_MULTIPART_OVERHEAD_BYTES
+        ):
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio upload exceeds {_MAX_SPEECH_UPLOAD_BYTES} bytes",
+            )
+
     form = await request.form()
     audio_file = form.get("file")
     if audio_file is None:
         raise HTTPException(status_code=400, detail="Missing 'file' field")
 
-    audio_bytes = await audio_file.read()
+    # Starlette records the actual uploaded file size while parsing multipart.
+    # Check it before reading, then retain a bounded read for implementations
+    # that do not expose UploadFile.size or report an unknown size.
+    file_size = getattr(audio_file, "size", None)
+    if file_size is not None and file_size > _MAX_SPEECH_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Audio upload exceeds {_MAX_SPEECH_UPLOAD_BYTES} bytes",
+        )
+
+    chunks = []
+    total_bytes = 0
+    while True:
+        chunk = await audio_file.read(_SPEECH_UPLOAD_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > _MAX_SPEECH_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio upload exceeds {_MAX_SPEECH_UPLOAD_BYTES} bytes",
+            )
+        chunks.append(chunk)
+    audio_bytes = b"".join(chunks)
     language = form.get("language")
 
     from ultron import voice_id

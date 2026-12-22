@@ -60,6 +60,19 @@ def test_transcribe_endpoint(client, mock_speech_backend):
     assert data["duration_seconds"] == 1.5
 
 
+def test_transcribe_endpoint_rejects_oversized_upload(client, mock_speech_backend):
+    from ultron.server import api_routes
+
+    with patch.object(api_routes, "_MAX_SPEECH_UPLOAD_BYTES", 4):
+        response = client.post(
+            "/v1/speech/transcribe",
+            files={"file": ("large.wav", b"12345", "audio/wav")},
+        )
+
+    assert response.status_code == 413
+    mock_speech_backend.transcribe.assert_not_called()
+
+
 def test_transcribe_endpoint_offloads_backend_work(client, mock_speech_backend):
     expected = TranscriptionResult(
         text="Offloaded",

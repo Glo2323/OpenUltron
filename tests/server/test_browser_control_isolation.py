@@ -8,6 +8,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.desktop_fakes import fake_desktop_control
+
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
@@ -18,7 +20,7 @@ def test_browser_devtools_preserves_open_tabs_on_relaunch(monkeypatch) -> None:
 
     monkeypatch.setattr(browser_control, "_last_f12", 0.0)
     monkeypatch.setenv("ULTRON_DISABLE_DESKTOP_CONTROL", "1")
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", None)
+    fake_desktop_control(monkeypatch, None)
 
     old_tab_1 = SimpleNamespace(url="https://example.com/1", is_closed=lambda: False)
     old_tab_2 = SimpleNamespace(url="https://example.com/2", is_closed=lambda: False)
@@ -69,7 +71,7 @@ def test_browser_devtools_does_not_reload_when_already_enabled(monkeypatch) -> N
 
     monkeypatch.setattr(browser_control, "_last_f12", 0.0)
     monkeypatch.setenv("ULTRON_DISABLE_DESKTOP_CONTROL", "1")
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", None)
+    fake_desktop_control(monkeypatch, None)
 
     active_page = MagicMock()
     active_page.url = "https://example.com/live"
@@ -101,7 +103,7 @@ def test_browser_key_f12_routes_without_desktop_control(monkeypatch) -> None:
 
     monkeypatch.setattr(browser_control, "_last_f12", 0.0)
     monkeypatch.setenv("ULTRON_DISABLE_DESKTOP_CONTROL", "1")
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", None)
+    fake_desktop_control(monkeypatch, None)
 
     fake_page = MagicMock()
     fake_page.url = "about:blank"
@@ -130,7 +132,7 @@ def test_ultron_brain_can_disable_desktop_control_and_bugbounty(monkeypatch) -> 
 
     monkeypatch.setenv("ULTRON_DISABLE_DESKTOP_CONTROL", "1")
     monkeypatch.setenv("ULTRON_DISABLE_BUGBOUNTY", "1")
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", None)
+    fake_desktop_control(monkeypatch, None)
     monkeypatch.setitem(sys.modules, "ultron.server.bugbounty", None)
 
     modules = ultron_brain._modules()
@@ -189,7 +191,7 @@ def test_ultron_brain_default_wiring_includes_optional_modules(monkeypatch) -> N
         TOOLS=[{"type": "function", "function": {"name": "desktop_click"}}],
         NAMES={"desktop_click"},
     )
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", fake_desktop)
+    fake_desktop_control(monkeypatch, fake_desktop)
 
     module_names = {m.__name__ for m in ultron_brain._modules()}
     assert "ultron.server.desktop_control" in module_names
@@ -207,13 +209,7 @@ def test_browser_devtools_presses_real_f12_when_desktop_control_on(monkeypatch) 
     monkeypatch.setattr(sys, "platform", "win32")  # desktop control is Windows-only
     pressed: list[str] = []
     fake_desktop = SimpleNamespace(focus=lambda hwnd: True, press=pressed.append)
-    monkeypatch.setitem(sys.modules, "ultron.server.desktop_control", fake_desktop)
-    # If the real module was imported earlier, `from ultron.server import
-    # desktop_control` reads the package attribute; patch that too so the test
-    # is order-independent.
-    import ultron.server as ultron_server
-
-    monkeypatch.setattr(ultron_server, "desktop_control", fake_desktop, raising=False)
+    fake_desktop_control(monkeypatch, fake_desktop)
     monkeypatch.setattr(browser_control, "_ultron_edge_hwnd", lambda: 42)
     monkeypatch.setattr(browser_control, "_confirm_f12_prompt", lambda: None)
     fake_worker = SimpleNamespace(_page=MagicMock())

@@ -235,9 +235,8 @@ class TestModelConvert:
 
         monkeypatch.setattr(model_module, "load_config", lambda: FakeConfig())
 
-        # Run the command. A wide console keeps the hint on one line: the
-        # Windows temp path is long enough to wrap "--backend llamacpp".
-        result = CliRunner().invoke(
+        # Run the command
+        result = CliRunner(env={"COLUMNS": "500"}).invoke(
             model,
             [
                 "convert",

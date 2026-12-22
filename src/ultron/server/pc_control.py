@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import time
 import webbrowser
 from pathlib import Path
@@ -21,6 +22,10 @@ from typing import Any
 from urllib.parse import quote_plus, urlparse
 
 import psutil
+
+from ultron.core.utils import open_path
+
+_MAC = sys.platform == "darwin"
 
 # site -> when open_website last opened it. ponytail: time only; a tab closed
 # within 3 minutes is "still open" until then.
@@ -292,7 +297,25 @@ _ALIASES = {
 # -- helpers -------------------------------------------------------------------
 
 
+def _app_dirs() -> list[Path]:
+    """Where macOS keeps apps: the Start Menu's equivalent."""
+    return [
+        Path("/Applications"),
+        Path("/System/Applications"),
+        Path("/Applications/Utilities"),
+        Path.home() / "Applications",
+    ]
+
+
 def _start_menu_shortcuts() -> dict[str, Path]:
+    """App name -> what opens it: Start Menu shortcuts on Windows, installed apps on macOS."""
+    if _MAC:
+        # One level only: an .app bundle nests its own helper apps.
+        found: dict[str, Path] = {}
+        for root in _app_dirs():
+            for app in root.glob("*.app"):
+                found.setdefault(app.stem.lower(), app)
+        return found
     roots = [
         Path(os.environ.get("ProgramData", r"C:\ProgramData"))
         / r"Microsoft\Windows\Start Menu\Programs",
@@ -400,19 +423,30 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
             focus(hwnd)
             return f"{target} was already open; I brought it to the front."
-        if key in _ALIASES:
-            os.startfile(_ALIASES[key])  # noqa: S606 -- fixed allow-list target
+        if key in _ALIASES and not _MAC:  # the list holds Windows targets
+            open_path(_ALIASES[key])  # a fixed allow-list target
             return f"Opened {target}."
-        hit = _shortcut_match(key, _start_menu_shortcuts())
+        lnks = _start_menu_shortcuts()
+        hit = lnks.get(key)
+        if hit is None:
+            partial = [p for n, p in lnks.items() if key in n]
+            if _MAC:  # whole words first, then the shortest name: "codex" -> Codex, not CodexBar
+                partial.sort(
+                    key=lambda p: (
+                        not re.search(rf"\b{re.escape(key)}\b", p.stem.lower()),
+                        len(p.stem),
+                    )
+                )
+            hit = partial[0] if partial else None
         if not hit and window != key:
-            hit = _shortcut_match(window, _start_menu_shortcuts())
+            hit = _shortcut_match(window, lnks)
         if hit:
-            os.startfile(str(hit))  # noqa: S606 -- a Start Menu shortcut
+            open_path(str(hit))  # noqa: S606 -- a Start Menu shortcut / installed app
             return f"Opened {hit.stem}."
         if window in _ALIASES:
             os.startfile(_ALIASES[window])  # noqa: S606 -- fixed allow-list target
             return f"Opened {target}."
-        return f"I couldn't find an app called {target} in the Start Menu."
+        return f"I couldn't find an app called {target} on this PC."
 
     if name == "open_website":
         raw = str(args.get("url_or_search", "")).strip()[:300]

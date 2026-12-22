@@ -155,6 +155,13 @@ jobs:
         run: |
           uv run pytest tests/hardware/test_hardware_profiles.py tests/cli/test_cli.py tests/cli/test_daemon_cmd.py tests/cli/test_daemon_state.py tests/core/test_utils.py tests/install/test_windows_prerequisites.py -v -m "not live and not cloud"
 
+      # Voice ID, desktop control, Pilot and packaging are what Ultron runs on
+      # Windows; until now they only ran on Linux, so Windows-only breaks slipped by.
+      - name: Verify voice, desktop control, Pilot and packaging tests
+        shell: bash
+        run: |
+          uv run --extra dev --extra server --extra browser --extra ultron-desktop pytest tests/deployment/test_packaging.py tests/server/test_browser_control_isolation.py tests/test_pc_browser_choice.py tests/test_pilot_mode.py tests/test_voice_id.py tests/test_desktop_enter_confirm.py tests/test_desktop_risky_keys.py -q -m "not live and not cloud"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

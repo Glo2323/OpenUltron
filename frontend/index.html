@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -20,7 +20,16 @@
   </style>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root" class="notranslate" translate="no"></div>
+  <script>
+    // Still empty after 10 s: this phone's browser engine is too old for the app. Old JavaScript on purpose.
+    setTimeout(function () {
+      var root = document.getElementById('root');
+      if (root.childNodes.length || !/Android/.test(navigator.userAgent)) return;
+      root.style.cssText = 'padding:80px 24px;font:18px/1.5 sans-serif';
+      root.textContent = 'Ultron can\'t start here yet. Update "Android System WebView" and Chrome in the Play Store, then open Ultron again.';
+    }, 10000);
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

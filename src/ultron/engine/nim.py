@@ -34,7 +34,8 @@ class NIMEngine(InferenceEngine):
     """NVIDIA NIM inference engine.
 
     Supports local and remote NIM deployments with OpenAI-compatible API.
-    Requires NIM_API_KEY for NVIDIA-hosted NIM endpoints, optional for self-hosted.
+    Requires NIM_API_KEY or NVIDIA_API_KEY for NVIDIA-hosted NIM endpoints;
+    optional for self-hosted.
     """
 
     engine_id = "nim"
@@ -53,7 +54,7 @@ class NIMEngine(InferenceEngine):
         self._host = (host or env_host or self._default_host).rstrip("/")
         self.is_cloud = not _host_is_local(self._host)
 
-        api_key = os.environ.get("NIM_API_KEY", "")
+        api_key = os.environ.get("NIM_API_KEY") or os.environ.get("NVIDIA_API_KEY", "")
         self._api_key = api_key if api_key else None
 
         headers = {}
