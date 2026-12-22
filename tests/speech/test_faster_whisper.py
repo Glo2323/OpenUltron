@@ -203,3 +203,58 @@ def test_hotwords_reach_the_model_only_when_set(monkeypatch):
             mock_model.transcribe.call_args.kwargs["hotwords"]
             == "OpenUltron, OmniRoute"
         )
+
+
+_NO_CUBLAS = "Library cublas64_12.dll is not found or cannot be loaded"
+
+
+def _models(gpu_error, *, at):
+    """WhisperModel stand-in whose GPU fails with *gpu_error* on load, call or read."""
+    loaded = []
+
+    def make(_size, *, device, compute_type):
+        loaded.append((device, compute_type))
+        model = MagicMock()
+        info = MagicMock(language="en", language_probability=1.0, duration=1.0)
+        heard = MagicMock(text=" open notepad", start=0.0, end=1.0)
+        if device == "cpu":
+            model.transcribe.side_effect = lambda *a, **k: (iter([heard]), info)
+        elif at == "load":
+            raise RuntimeError(gpu_error)
+        elif at == "call":
+            model.transcribe.side_effect = RuntimeError(gpu_error)
+        else:
+
+            def broken():
+                raise RuntimeError(gpu_error)
+                yield
+
+            model.transcribe.side_effect = lambda *a, **k: (broken(), info)
+        return model
+
+    return make, loaded
+
+
+@pytest.mark.parametrize("at", ["load", "call", "read"])
+def test_missing_cuda_libraries_switch_to_the_cpu_for_good(at):
+    make, loaded = _models(_NO_CUBLAS, at=at)
+    ct2 = MagicMock()
+    ct2.get_supported_compute_types.side_effect = lambda device: (
+        {"int8", "float32"} if device == "cpu" else {"float16"}
+    )
+    with (
+        patch("ultron.speech.faster_whisper.WhisperModel", side_effect=make),
+        patch("ultron.speech.faster_whisper.ctranslate2", ct2),
+    ):
+        backend = FasterWhisperBackend(device="auto")
+        assert backend.transcribe(b"audio").text == "open notepad"
+        assert backend.transcribe(b"audio").text == "open notepad"
+    assert loaded == [("auto", "float16"), ("cpu", "int8")]
+
+
+def test_other_errors_do_not_switch_to_the_cpu():
+    make, loaded = _models("Invalid data found when processing input", at="call")
+    with patch("ultron.speech.faster_whisper.WhisperModel", side_effect=make):
+        with pytest.raises(RuntimeError, match="Invalid data"):
+            FasterWhisperBackend(device="auto").transcribe(b"audio")
+    assert len(loaded) == 1

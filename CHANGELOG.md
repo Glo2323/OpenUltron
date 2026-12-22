@@ -16,6 +16,9 @@ with your own key when the PC can't. The microphone button no longer hangs when 
 leaves the audio engine asleep. A silent microphone, a voice that isn't yours and a PC
 without speech recognition are now said out in words instead of ending in silence.
 
+**Speech recognition on a PC with an NVIDIA card but no CUDA libraries.** It failed
+with "Library cublas64_12.dll is not found". It now switches to the processor.
+
 ### Security
 
 **Spoken approvals and voice ID.** A merge had removed part of the approval check:
