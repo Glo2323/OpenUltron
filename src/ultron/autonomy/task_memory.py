@@ -10,12 +10,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ultron.autonomy.models import Project, Task, TaskState
+from ultron.autonomy.models import (
+    Project,
+    Task,
+    TaskState,
+    verification_is_complete,
+)
 from ultron.core.paths import get_data_dir
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _json_verification_complete(plan: Any, evidence: Any) -> bool:
+    try:
+        decoded_plan = json.loads(plan) if isinstance(plan, str) else plan
+        decoded_evidence = (
+            json.loads(evidence) if isinstance(evidence, str) else evidence
+        )
+    except (TypeError, json.JSONDecodeError):
+        return False
+    return verification_is_complete(decoded_plan, decoded_evidence)
 
 
 class TaskMemory:
@@ -48,7 +64,10 @@ class TaskMemory:
                     max_runtime_seconds INTEGER NOT NULL,
                     max_memory_mb INTEGER NOT NULL DEFAULT 4096,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    worker_pid INTEGER,
+                    worker_started_at REAL,
+                    worker_heartbeat_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS autonomy_tasks (
                     id TEXT PRIMARY KEY,
@@ -66,6 +85,7 @@ class TaskMemory:
                     max_attempts INTEGER NOT NULL,
                     timeout_seconds INTEGER NOT NULL,
                     verification TEXT NOT NULL,
+                    verification_result TEXT NOT NULL DEFAULT '[]',
                     browser_hosts TEXT NOT NULL DEFAULT '[]',
                     opencode_session TEXT,
                     result TEXT NOT NULL DEFAULT '',
@@ -103,11 +123,19 @@ class TaskMemory:
             self._ensure_column(
                 "autonomy_projects", "max_memory_mb", "INTEGER NOT NULL DEFAULT 4096"
             )
+            self._ensure_column("autonomy_projects", "worker_pid", "INTEGER")
+            self._ensure_column("autonomy_projects", "worker_started_at", "REAL")
+            self._ensure_column("autonomy_projects", "worker_heartbeat_at", "TEXT")
             self._ensure_column("autonomy_tasks", "claim_id", "TEXT")
             self._ensure_column("autonomy_tasks", "worker_pid", "INTEGER")
             self._ensure_column("autonomy_tasks", "worker_started_at", "REAL")
             self._ensure_column("autonomy_tasks", "executor_pid", "INTEGER")
             self._ensure_column("autonomy_tasks", "executor_started_at", "REAL")
+            self._ensure_column(
+                "autonomy_tasks",
+                "verification_result",
+                "TEXT NOT NULL DEFAULT '[]'",
+            )
             self._ensure_column(
                 "autonomy_tasks", "browser_hosts", "TEXT NOT NULL DEFAULT '[]'"
             )
@@ -115,6 +143,7 @@ class TaskMemory:
                 "UPDATE autonomy_tasks SET state=? WHERE state=?",
                 (TaskState.QUEUED.value, TaskState.PENDING.value),
             )
+            self._migrate_unverified_completions()
             self._conn.commit()
 
     def _ensure_column(self, table: str, column: str, declaration: str) -> None:
@@ -125,6 +154,64 @@ class TaskMemory:
         }
         if column not in columns:
             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+    def _migrate_unverified_completions(self) -> None:
+        """Recover verifier evidence from audit rows or mark legacy claims UNKNOWN."""
+        rows = self._conn.execute(
+            """SELECT id, project_id, task_key, verification, verification_result
+               FROM autonomy_tasks WHERE state=?""",
+            (TaskState.COMPLETED.value,),
+        ).fetchall()
+        for row in rows:
+            try:
+                plan = json.loads(row["verification"])
+                evidence = json.loads(row["verification_result"])
+            except (TypeError, json.JSONDecodeError):
+                plan, evidence = [], []
+            if verification_is_complete(plan, evidence):
+                continue
+
+            events = self._conn.execute(
+                """SELECT detail FROM autonomy_events
+                   WHERE task_id=? AND kind='task_completed'
+                   ORDER BY id DESC""",
+                (row["id"],),
+            ).fetchall()
+            recovered = []
+            for event in events:
+                try:
+                    detail = json.loads(event["detail"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(detail, dict):
+                    continue
+                candidate = detail.get("verification")
+                if verification_is_complete(plan, candidate):
+                    recovered = candidate
+                    break
+            if recovered:
+                self._conn.execute(
+                    "UPDATE autonomy_tasks SET verification_result=? WHERE id=?",
+                    (json.dumps(recovered), row["id"]),
+                )
+                continue
+
+            message = (
+                "Prior completion has no persisted successful verifier evidence; "
+                "the outcome is unknown and must be reviewed."
+            )
+            self._conn.execute(
+                "UPDATE autonomy_tasks SET state=?, error=? WHERE id=?",
+                (TaskState.UNKNOWN.value, message, row["id"]),
+            )
+            self._event_locked(
+                row["project_id"],
+                row["id"],
+                "completion_unverified",
+                f"{row['task_key']} was marked UNKNOWN because verifier evidence "
+                "could not be confirmed.",
+                {},
+            )
 
     def create_project(
         self,
@@ -278,6 +365,143 @@ class TaskMemory:
             )
         return self.get_project(project_id)  # type: ignore[return-value]
 
+    def acquire_project_worker(
+        self,
+        project_id: str,
+        *,
+        worker_pid: int,
+        worker_started_at: float,
+    ) -> Project:
+        """Record the live worker owning a project across task boundaries."""
+        now = _now()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._project_row_locked(project_id)
+                if row is None:
+                    raise KeyError(f"Project not found: {project_id}")
+                existing_pid = row["worker_pid"]
+                existing_started = row["worker_started_at"]
+                if (
+                    existing_pid is not None
+                    and existing_started is not None
+                    and int(existing_pid) == int(worker_pid)
+                    and abs(float(existing_started) - float(worker_started_at)) < 0.05
+                ):
+                    # The controller registers a detached child's identity right
+                    # after spawn; the child confirms the same lease on startup.
+                    self._conn.execute(
+                        """UPDATE autonomy_projects
+                           SET worker_heartbeat_at=?, updated_at=? WHERE id=?""",
+                        (now, now, project_id),
+                    )
+                    self._conn.execute("COMMIT")
+                    return self.get_project(project_id)  # type: ignore[return-value]
+                if existing_pid is not None and existing_started is not None:
+                    try:
+                        alive = self._process_identity_matches(
+                            existing_pid, existing_started
+                        )
+                    except RuntimeError as exc:
+                        raise RuntimeError(
+                            "Could not verify the recorded project worker; refusing "
+                            "to start another."
+                        ) from exc
+                    if alive:
+                        raise RuntimeError(
+                            f"Another worker is already active for project "
+                            f"{project_id} (PID {existing_pid})."
+                        )
+                self._conn.execute(
+                    """UPDATE autonomy_projects
+                       SET worker_pid=?, worker_started_at=?,
+                           worker_heartbeat_at=?, updated_at=?
+                       WHERE id=?""",
+                    (
+                        int(worker_pid),
+                        float(worker_started_at),
+                        now,
+                        now,
+                        project_id,
+                    ),
+                )
+                self._event_locked(
+                    project_id,
+                    None,
+                    "worker_started",
+                    "Project worker started and recorded its live process identity.",
+                    {
+                        "worker_pid": int(worker_pid),
+                        "worker_started_at": float(worker_started_at),
+                    },
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return self.get_project(project_id)  # type: ignore[return-value]
+
+    def heartbeat_project_worker(
+        self,
+        project_id: str,
+        *,
+        worker_pid: int,
+        worker_started_at: float,
+    ) -> None:
+        """Refresh the worker lease only when it still belongs to this process."""
+        now = _now()
+        with self._lock, self._conn:
+            updated = self._conn.execute(
+                """UPDATE autonomy_projects SET worker_heartbeat_at=?
+                   WHERE id=? AND worker_pid=?
+                     AND ABS(worker_started_at - ?) < 0.05""",
+                (
+                    now,
+                    project_id,
+                    int(worker_pid),
+                    float(worker_started_at),
+                ),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Project worker lease is no longer held.")
+
+    def release_project_worker(
+        self,
+        project_id: str,
+        *,
+        worker_pid: int,
+        worker_started_at: float,
+        detail: dict[str, Any] | None = None,
+    ) -> bool:
+        """Clear a worker lease owned by this exact process identity."""
+        now = _now()
+        with self._lock, self._conn:
+            row = self._project_row_locked(project_id)
+            if row is None:
+                return False
+            if (
+                row["worker_pid"] != int(worker_pid)
+                or row["worker_started_at"] is None
+                or abs(float(row["worker_started_at"]) - float(worker_started_at))
+                >= 0.05
+            ):
+                return False
+            self._conn.execute(
+                """UPDATE autonomy_projects
+                   SET worker_pid=NULL, worker_started_at=NULL,
+                       worker_heartbeat_at=NULL, updated_at=?
+                   WHERE id=?""",
+                (now, project_id),
+            )
+            self._event_locked(
+                project_id,
+                None,
+                "worker_stopped",
+                "Project worker exited and released its lease.",
+                detail or {},
+            )
+            return True
+
     def claim_next_task(self, project_id: str) -> Task | None:
         """Reserve ready work without claiming its external process is running."""
         now = _now()
@@ -321,12 +545,18 @@ class TaskMemory:
                         break
                     placeholders = ",".join("?" for _ in dependencies)
                     states = self._conn.execute(
-                        f"""SELECT task_key, state FROM autonomy_tasks
+                        f"""SELECT task_key, state, verification,
+                                   verification_result
+                            FROM autonomy_tasks
                             WHERE project_id=? AND task_key IN ({placeholders})""",
                         (project_id, *dependencies),
                     ).fetchall()
                     if len(states) == len(dependencies) and all(
-                        item["state"] == TaskState.COMPLETED.value for item in states
+                        item["state"] == TaskState.COMPLETED.value
+                        and _json_verification_complete(
+                            item["verification"], item["verification_result"]
+                        )
+                        for item in states
                     ):
                         selected = row
                         break
@@ -405,7 +635,8 @@ class TaskMemory:
                     """UPDATE autonomy_tasks
                        SET state=?, attempts=attempts+1, started_at=?, updated_at=?,
                            claim_id=NULL, worker_pid=?, worker_started_at=?,
-                           executor_pid=?, executor_started_at=?
+                           executor_pid=?, executor_started_at=?,
+                           verification_result='[]'
                        WHERE id=? AND state=? AND claim_id=?""",
                     (
                         TaskState.RUNNING.value,
@@ -474,6 +705,17 @@ class TaskMemory:
             row = self._task_row_locked(task_id)
             if row is None:
                 raise KeyError(f"Task not found: {task_id}")
+            verification_result = (detail or {}).get("verification", [])
+            if state == TaskState.COMPLETED:
+                try:
+                    verification_plan = json.loads(row["verification"])
+                except (TypeError, json.JSONDecodeError):
+                    verification_plan = []
+                if not verification_is_complete(verification_plan, verification_result):
+                    raise ValueError(
+                        "A task cannot be completed without successful evidence "
+                        "for every authorized verification command."
+                    )
             if row["state"] not in {
                 TaskState.RUNNING.value,
                 TaskState.QUEUED.value,
@@ -510,6 +752,7 @@ class TaskMemory:
             self._conn.execute(
                 """UPDATE autonomy_tasks SET state=?, result=?, error=?,
                    opencode_session=COALESCE(?, opencode_session), files_modified=?,
+                   verification_result=?,
                    updated_at=?, finished_at=?, claim_id=NULL, worker_pid=NULL,
                    worker_started_at=NULL, executor_pid=NULL,
                    executor_started_at=NULL WHERE id=?""",
@@ -519,6 +762,7 @@ class TaskMemory:
                     error,
                     opencode_session,
                     json.dumps(files_modified or []),
+                    json.dumps(verification_result),
                     now,
                     finished_at,
                     task_id,
@@ -549,6 +793,23 @@ class TaskMemory:
             row = self._project_row_locked(project_id)
             if row is None:
                 raise KeyError(f"Project not found: {project_id}")
+            if status == "completed":
+                tasks = self._conn.execute(
+                    """SELECT state, verification, verification_result
+                       FROM autonomy_tasks WHERE project_id=?""",
+                    (project_id,),
+                ).fetchall()
+                if any(
+                    task["state"] != TaskState.COMPLETED.value
+                    or not _json_verification_complete(
+                        task["verification"], task["verification_result"]
+                    )
+                    for task in tasks
+                ):
+                    raise ValueError(
+                        "A project cannot be marked completed until every task "
+                        "has successful persisted verification evidence."
+                    )
             if row["status"] in {"paused", "stopped"}:
                 return
             now = _now()
@@ -592,11 +853,19 @@ class TaskMemory:
                     {},
                 )
             rows = self._conn.execute(
-                f"""SELECT id, project_id, executor_pid, executor_started_at
+                f"""SELECT id, project_id, worker_pid, worker_started_at,
+                           executor_pid, executor_started_at
                     FROM autonomy_tasks {where}""",
                 params,
             ).fetchall()
+            recovered_count = 0
             for row in rows:
+                if self._process_identity_matches(
+                    row["worker_pid"], row["worker_started_at"]
+                ):
+                    # A live worker owns this attempt. Never terminate its executor
+                    # or change its task state as part of another recovery pass.
+                    continue
                 executor_action = self._stop_recorded_executor(
                     row["executor_pid"], row["executor_started_at"]
                 )
@@ -620,11 +889,37 @@ class TaskMemory:
                     "Execution outcome is unknown; task was not automatically "
                     "repeated.",
                     {
+                        "worker_pid": row["worker_pid"],
                         "executor_pid": row["executor_pid"],
                         "executor_cleanup": executor_action,
                     },
                 )
-            return len(rows)
+                recovered_count += 1
+            return recovered_count
+
+    @staticmethod
+    def _process_identity_matches(
+        process_id: int | None, process_started_at: float | None
+    ) -> bool:
+        """Return true only when the PID still refers to the recorded process."""
+        if process_id is None or process_started_at is None:
+            return False
+        import psutil
+
+        try:
+            process = psutil.Process(int(process_id))
+            return (
+                process.is_running()
+                and abs(process.create_time() - float(process_started_at)) < 1.0
+            )
+        except psutil.NoSuchProcess:
+            return False
+        except (psutil.Error, OSError):
+            # An uninspectable worker must not be treated as a confirmed exit.
+            raise RuntimeError(
+                "Could not verify the recorded worker process; recovery is "
+                "aborted to avoid overlapping work."
+            )
 
     @staticmethod
     def _stop_recorded_executor(
@@ -850,6 +1145,7 @@ class TaskMemory:
         for field in (
             "dependencies",
             "verification",
+            "verification_result",
             "files_modified",
             "browser_hosts",
         ):

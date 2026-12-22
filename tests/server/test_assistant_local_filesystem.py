@@ -103,6 +103,51 @@ def test_local_filesystem_tool_is_offered_to_regular_brain():
     } == {"local_filesystem"}
 
 
+def test_harmless_local_filesystem_task_runs_through_brain_tool_dispatch(
+    tmp_path, monkeypatch
+):
+    from ultron import owner_lock
+    from ultron.server import ultron_brain
+
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    monkeypatch.setattr(assistant_tools, "_desktop_root", lambda: desktop)
+    monkeypatch.setattr(owner_lock, "allowed", lambda _name: True)
+    monkeypatch.setattr(ultron_brain, "log_action", lambda *_args: None)
+
+    created = ultron_brain._run_tool(
+        "harmless-e2e",
+        "local_filesystem",
+        {"operation": "mkdir", "path": "Ultron_Harmless_E2E"},
+        "Create a folder on my Desktop named Ultron_Harmless_E2E.",
+    )
+    written = ultron_brain._run_tool(
+        "harmless-e2e",
+        "local_filesystem",
+        {
+            "operation": "write_new",
+            "path": "Ultron_Harmless_E2E/proof.txt",
+            "content": "Created through Ultron's normal local tool dispatcher.",
+        },
+        "Create proof.txt with this harmless text.",
+    )
+    read = ultron_brain._run_tool(
+        "harmless-e2e",
+        "local_filesystem",
+        {"operation": "read", "path": "Ultron_Harmless_E2E/proof.txt"},
+        "Read proof.txt and verify its contents.",
+    )
+
+    assert "Created Desktop folder" in created
+    assert "Created Desktop text file" in written
+    assert "Created through Ultron's normal local tool dispatcher." in read
+    assert (
+        desktop / "Ultron_Harmless_E2E" / "proof.txt"
+    ).read_text(encoding="utf-8") == (
+        "Created through Ultron's normal local tool dispatcher."
+    )
+
+
 def test_local_filesystem_audit_omits_file_contents(monkeypatch):
     from ultron.server import ultron_brain
 

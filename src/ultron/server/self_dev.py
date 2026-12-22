@@ -23,6 +23,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 from ultron.core.paths import get_config_dir
 
 REPO = Path(__file__).resolve().parents[3]
@@ -102,7 +104,18 @@ def _rules(*skills: str) -> str:
 
 _job: dict[str, Any] = {}
 _lock = threading.Lock()
+_thread: threading.Thread | None = None
+_ACTIVE_STATES = {"planning", "coding", "reviewing", "checking"}
 _SAVED = HOME / "job.json"  # a job waiting on the user survives "restart yourself"
+
+
+def _launch(step) -> None:
+    """Start one job step thread and keep its identity for truthful status."""
+    global _thread
+    _thread = threading.Thread(
+        target=_run, args=(step,), daemon=True, name="self-dev"
+    )
+    _thread.start()
 
 
 def _save() -> None:
@@ -352,8 +365,10 @@ def start(request: str) -> str:
             branch=branch,
             state="planning",
             at=time.time(),
+            worker_pid=os.getpid(),
+            worker_started_at=psutil.Process(os.getpid()).create_time(),
         )
-    threading.Thread(target=_run, args=(_plan,), daemon=True, name="self-dev").start()
+    _launch(_plan)
     return "Planning that change now; I'll read you the plan in a minute or two."
 
 
@@ -363,8 +378,10 @@ def go(said: str) -> str:
     if not _GO.search(said or ""):
         return "I need you to say go yourself before I change my code."
     _job["state"] = "coding"
+    _job["worker_pid"] = os.getpid()
+    _job["worker_started_at"] = psutil.Process(os.getpid()).create_time()
     _save()
-    threading.Thread(target=_run, args=(_build,), daemon=True, name="self-dev").start()
+    _launch(_build)
     return "Building it now in a separate copy of my code. I'll report when it's done."
 
 
@@ -631,6 +648,57 @@ def board() -> dict[str, Any]:
 def status() -> dict[str, Any]:
     keys = ("id", "request", "state", "branch", "plan", "review", "checks", "error")
     return {k: _job[k] for k in keys if k in _job}
+
+
+def active_project() -> dict[str, Any] | None:
+    """Verified live view of the self-dev job, for unified active-project status."""
+    state = str(_job.get("state") or "")
+    if state not in _ACTIVE_STATES:
+        return None
+    pid = _job.get("worker_pid")
+    started_at = _job.get("worker_started_at")
+    worker_alive = False
+    if (
+        pid is not None
+        and started_at is not None
+        and _thread is not None
+        and _thread.is_alive()
+    ):
+        try:
+            process = psutil.Process(int(pid))
+            worker_alive = (
+                process.is_running()
+                and abs(process.create_time() - float(started_at)) < 1.0
+            )
+        except (psutil.Error, OSError, TypeError, ValueError):
+            worker_alive = False
+    title = " ".join(str(_job.get("request") or "Self-dev change").split())
+    if len(title) > 160:
+        title = title[:157].rstrip() + "..."
+    job_id = str(_job.get("id") or "self-dev")
+    if worker_alive:
+        message = (
+            f"Self-dev project {job_id} ({title}) is RUNNING ({state}) "
+            f"with a live worker process (PID {int(pid)})."
+        )
+    else:
+        message = (
+            f"Self-dev project {job_id} ({title}) is recorded as {state}, but its "
+            "worker is not verifiably alive; no active work is confirmed."
+        )
+    return {
+        "source": "self_dev",
+        "id": job_id,
+        "title": title,
+        "state": "RUNNING" if worker_alive else "BLOCKED",
+        "worker_active": worker_alive,
+        "worker_alive": worker_alive,
+        "worker_pid": int(pid) if pid is not None else None,
+        "worker_started_at": float(started_at) if started_at is not None else None,
+        "last_event_at": float(_job.get("at") or time.time()),
+        "active_task": {"key": state, "title": f"Self-dev {state}"},
+        "message": message,
+    }
 
 
 def run(name: str, args: dict[str, Any], said: str) -> str:

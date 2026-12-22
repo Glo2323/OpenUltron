@@ -19,8 +19,6 @@ import time
 from datetime import date, timedelta
 from typing import Any
 
-from ultron.server import desktop_control
-
 logger = logging.getLogger(__name__)
 
 NAME = "schedule_meeting"
@@ -84,6 +82,14 @@ TOOLS = [
         },
     }
 ]
+
+
+def _desktop_control() -> Any:
+    """Load Windows UI Automation only when scheduling an Outlook meeting."""
+    from ultron.server import desktop_control
+
+    return desktop_control
+
 
 _WEEKDAYS = {
     "MO": 0,
@@ -243,9 +249,9 @@ def _main_window(timeout: float = 12.0) -> int:
             fg = ctypes.windll.user32.GetForegroundWindow()
             for h, _ in wins:
                 if h == fg:
-                    desktop_control.focus(h)
+                    _desktop_control().focus(h)
                     return h
-            desktop_control.focus(wins[0][0])
+            _desktop_control().focus(wins[0][0])
             return wins[0][0]
         if not launched:
             launched = True
@@ -314,9 +320,9 @@ def _find_ctrl(
 
 def _click_ctrl(ctrl: Any, hwnd: int, pause: float = 0.35) -> None:
     r = ctrl.BoundingRectangle
-    desktop_control.focus(hwnd)
+    _desktop_control().focus(hwnd)
     time.sleep(0.08)
-    desktop_control.click_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+    _desktop_control().click_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
     time.sleep(pause)
 
 
@@ -362,7 +368,7 @@ def _open_outlook_calendar() -> int:
             wins = _olk_windows()
             calwins = [(h, t) for h, t in wins if t.startswith("Calendar - ")]
             if calwins:
-                desktop_control.focus(calwins[0][0])
+                _desktop_control().focus(calwins[0][0])
                 return calwins[0][0]
             time.sleep(0.35)
         return hwnd
@@ -387,7 +393,7 @@ def _open_new_event(calendar_hwnd: int) -> int:
                 if tl.startswith("new event") or (
                     h not in before and ("event" in tl or "meeting" in tl)
                 ):
-                    desktop_control.focus(h)
+                    _desktop_control().focus(h)
                     return h
             time.sleep(0.35)
     raise RuntimeError("The Outlook New event window didn't open.")
@@ -464,8 +470,8 @@ def _pick_time(win: Any, hwnd: int, button_name: str, label: str) -> None:
             raise RuntimeError(f"I couldn't find the {button_name} button.")
         _click_ctrl(btn, hwnd, pause=0.4)
     # Typing jumps the long time list to the requested time.
-    desktop_control.focus(hwnd)
-    desktop_control.type_text(label)
+    _desktop_control().focus(hwnd)
+    _desktop_control().type_text(label)
     time.sleep(0.5)
     item = _find_ctrl(
         win,
@@ -483,7 +489,7 @@ def _pick_time(win: Any, hwnd: int, button_name: str, label: str) -> None:
         )
     if item is None:
         # The list may still be on the first page; try typing again.
-        desktop_control.type_text(label)
+        _desktop_control().type_text(label)
         time.sleep(0.5)
         item = _find_ctrl(
             win, prefix=label, control_type="ListItemControl", timeout=2.0
@@ -522,8 +528,8 @@ def _type_into(win: Any, hwnd: int, control_name: str, text: str) -> bool:
     if ctrl is None:
         return False
     _click_ctrl(ctrl, hwnd, pause=0.2)
-    desktop_control.press("ctrl+a")
-    desktop_control.type_text(text)
+    _desktop_control().press("ctrl+a")
+    _desktop_control().type_text(text)
     time.sleep(0.25)
     return True
 
@@ -536,8 +542,8 @@ def _close_picker(win: Any, hwnd: int) -> None:
         )
         if save is not None:
             return
-        desktop_control.focus(hwnd)
-        desktop_control.press("esc")
+        _desktop_control().focus(hwnd)
+        _desktop_control().press("esc")
         time.sleep(0.45)
     if _find_ctrl(win, exact="Save", control_type="ButtonControl", timeout=1.0) is None:
         raise RuntimeError("I couldn't close the Outlook date/time panel.")

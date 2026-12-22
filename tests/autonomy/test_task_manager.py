@@ -150,10 +150,38 @@ def test_task_dependencies_are_claimed_only_after_prerequisite_completes(
         worker_started_at=psutil.Process().create_time(),
         process_id=os.getpid(),
     )
-    memory.finish_task(first.id, state=TaskState.COMPLETED, result="ok")
+    memory.finish_task(
+        first.id,
+        state=TaskState.COMPLETED,
+        result="ok",
+        detail={"verification": [{"argv": ["python", "-c", "pass"], "returncode": 0}]},
+    )
     second = memory.claim_next_task(project.id)
     assert second and second.task_key == "second"
     assert second.state == TaskState.QUEUED
+
+
+def test_task_cannot_complete_without_matching_successful_verifier_evidence(
+    memory, tmp_path
+):
+    manager = TaskManager(memory)
+    project = manager.create_project(plan(tmp_path))
+    manager.authorize_project(project.id)
+    task = memory.claim_next_task(project.id)
+    assert task
+    memory.mark_task_running(
+        task.id,
+        claim_id=task.claim_id,
+        worker_pid=os.getpid(),
+        worker_started_at=psutil.Process().create_time(),
+        process_id=os.getpid(),
+    )
+
+    with pytest.raises(ValueError, match="successful evidence"):
+        memory.finish_task(task.id, state=TaskState.COMPLETED, result="claimed done")
+
+    assert memory.get_task(task.id).state == TaskState.RUNNING
+    assert memory.claim_next_task(project.id) is None
 
 
 def test_retry_claim_preserves_failure_feedback(memory, tmp_path):

@@ -541,8 +541,14 @@ def test_native_worker_mode_is_selected_from_persisted_project(
                 return ExecutionResult(True, output="Native worker output.")
 
             @staticmethod
-            def verify(_task, _project):
-                return VerificationResult(True)
+            def verify(task, _project):
+                return VerificationResult(
+                    True,
+                    commands=tuple(
+                        {"argv": list(argv), "returncode": 0}
+                        for argv in task.verification
+                    ),
+                )
 
             @staticmethod
             def modified_files(_workspace):

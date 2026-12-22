@@ -9,12 +9,43 @@ use tokio::sync::Mutex;
 
 const OLLAMA_PORT: u16 = 11434;
 const ULTRON_PORT: u16 = 8000;
+// Keep Playwright installed because the assistant exposes its browser tools by
+// default. `openjarvis_rust` remains a dependency group rather than a published
+// extra so PyPI installs do not try to resolve it (#584).
 #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
-const DESKTOP_UV_SYNC_COMMAND: &str =
-    "uv sync --extra desktop --extra inference-cloud --extra inference-google --group desktop-native";
+const DESKTOP_UV_SYNC_ARGS: &[&str] = &[
+    "sync",
+    "--extra",
+    "desktop",
+    "--extra",
+    "inference-cloud",
+    "--extra",
+    "inference-google",
+    "--extra",
+    "browser",
+    "--group",
+    "desktop-native",
+];
 #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-const DESKTOP_UV_SYNC_COMMAND: &str =
-    "uv sync --python cpython-3.12-windows-x86_64-none --extra desktop --extra inference-cloud --extra inference-google --group desktop-native";
+const DESKTOP_UV_SYNC_ARGS: &[&str] = &[
+    "sync",
+    "--python",
+    "cpython-3.12-windows-x86_64-none",
+    "--extra",
+    "desktop",
+    "--extra",
+    "inference-cloud",
+    "--extra",
+    "inference-google",
+    "--extra",
+    "browser",
+    "--group",
+    "desktop-native",
+];
+
+fn desktop_uv_sync_command() -> String {
+    format!("uv {}", DESKTOP_UV_SYNC_ARGS.join(" "))
+}
 
 /// Small, fast model used when startup needs a default Ollama tag.
 const STARTUP_MODEL: &str = "qwen3.5:4b";
@@ -916,6 +947,7 @@ fn format_uv_sync_failure(root: &std::path::Path, exit_code: Option<i32>, stderr
         .map(|c| c.to_string())
         .unwrap_or_else(|| "unknown".to_string());
     let tail = uv_sync_stderr_tail(stderr, 800);
+    let sync_command = desktop_uv_sync_command();
     let rust_hint = if looks_like_rust_extension_build_error(stderr) {
         format!("\n\n{}", rust_toolchain_install_hint())
     } else {
@@ -928,7 +960,7 @@ fn format_uv_sync_failure(root: &std::path::Path, exit_code: Option<i32>, stderr
         root.display(),
         code,
         tail,
-        DESKTOP_UV_SYNC_COMMAND,
+        sync_command,
         rust_hint,
     )
 }
@@ -1037,6 +1069,7 @@ fn format_missing_rust_toolchain() -> String {
 
 fn format_extension_import_failure(root: &std::path::Path, stderr: &str) -> String {
     let tail = uv_sync_stderr_tail(stderr, 4000);
+    let sync_command = desktop_uv_sync_command();
     format!(
         "`openjarvis_rust` is still not importable after building. Last output:\n\n{}\n\n\
          Run these manually for the full build log:\n\n\
@@ -1049,7 +1082,7 @@ fn format_extension_import_failure(root: &std::path::Path, stderr: &str) -> Stri
             &tail
         },
         root.display(),
-        DESKTOP_UV_SYNC_COMMAND,
+        sync_command,
     )
 }
 
@@ -1639,19 +1672,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     }
     let mut sync_cmd = tokio::process::Command::new(&uv_bin);
     sync_cmd
-        .args([
-            "sync",
-            "--extra",
-            "desktop",
-            "--extra",
-            "inference-cloud",
-            "--extra",
-            "inference-google",
-            // openjarvis_rust lives in a uv dependency group (not the published
-            // `desktop` extra) so pip installs from PyPI don't require it (#584).
-            "--group",
-            "desktop-native",
-        ])
+        .args(DESKTOP_UV_SYNC_ARGS)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .current_dir(root);
@@ -3625,17 +3646,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        boot_plan, default_local_model, discard_pending_inference_setup_at,
-        format_extension_import_failure, format_missing_rust_toolchain, format_port_unavailable,
-        format_uv_sync_failure, format_uv_sync_spawn_error, is_local_omniroute_target,
-        managed_cloud_key_names, matching_installed_model, model_names_match, normalize_host,
+        boot_plan, default_local_model, desktop_uv_sync_command,
+        discard_pending_inference_setup_at, format_extension_import_failure,
+        format_missing_rust_toolchain, format_port_unavailable, format_uv_sync_failure,
+        format_uv_sync_spawn_error, is_local_omniroute_target, managed_cloud_key_names,
+        matching_installed_model, model_names_match, normalize_host,
         parse_configured_inference_config, parse_ollama_model_names,
         persist_confirmed_inference_config_at, preferred_installed_model,
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
         startup_installed_model, upsert_engine_host, uv_sync_stderr_tail, BackendManager,
         ChildHandle, InferenceConfig, InferenceCredentialStore, PendingInferenceRollback,
-        SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
+        SetupStatus, SourceKind, DESKTOP_UV_SYNC_ARGS, PENDING_INFERENCE_API_KEY,
     };
     use std::collections::HashMap;
     use std::path::Path;
@@ -3754,6 +3776,14 @@ mod tests {
     }
 
     #[test]
+    fn desktop_sync_installs_browser_tools_dependency() {
+        assert!(DESKTOP_UV_SYNC_ARGS
+            .windows(2)
+            .any(|pair| pair[0] == "--extra" && pair[1] == "browser"));
+        assert!(desktop_uv_sync_command().contains("--extra browser"));
+    }
+
+    #[test]
     fn failure_message_includes_exit_code_and_tail_and_hint() {
         let msg = format_uv_sync_failure(
             Path::new("/home/u/.openjarvis/src"),
@@ -3763,7 +3793,7 @@ mod tests {
         assert!(msg.contains("exit 2"));
         assert!(msg.contains("/home/u/.openjarvis/src"));
         assert!(msg.contains("failed to resolve numpy==2.1.3"));
-        assert!(msg.contains(DESKTOP_UV_SYNC_COMMAND)); // actionable next step
+        assert!(msg.contains(&desktop_uv_sync_command())); // actionable next step
     }
 
     #[test]
@@ -3815,7 +3845,7 @@ mod tests {
             "ModuleNotFoundError: No module named 'openjarvis_rust'",
         );
         assert!(msg.contains("openjarvis_rust"));
-        assert!(msg.contains(DESKTOP_UV_SYNC_COMMAND));
+        assert!(msg.contains(&desktop_uv_sync_command()));
         assert!(msg.contains("uv run python -c \"import openjarvis_rust\""));
         assert!(msg.contains("ModuleNotFoundError"));
     }

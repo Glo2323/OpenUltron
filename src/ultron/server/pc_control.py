@@ -22,10 +22,6 @@ from urllib.parse import quote_plus, urlparse
 
 import psutil
 
-# site -> when open_website last opened it. ponytail: time only; a tab closed
-# within 3 minutes is "still open" until then.
-_OPENED: dict[str, float] = {}
-
 
 def _running(app: str) -> int | None:
     try:
@@ -431,17 +427,24 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         # Only for the bare site: "github.com/x/y" may be another page of it.
         if urlparse(url).path in ("", "/") and _switch_to_tab(base):
             return f"{host} was already open; I switched to its tab."
-        if time.monotonic() - _OPENED.get(base, -1e9) < 180 or _showing(
+        if _showing(
             base
-        ):  # no duplicate tabs
+        ):  # don't duplicate a site already visible in the user's browser
             return (
-                f"{host} is already open in the user's browser. Use desktop_elements and "
-                "desktop_click with app 'Edge' to read or click on it."
+                f"{host} is visible in the user's browser. Its page state is not verified; "
+                "read it with desktop_elements or verify_meeting_join before reporting success."
             )
         if base.split(".")[0] in said.lower() or base in said.lower():
-            webbrowser.open(url)
-            _OPENED[base] = time.monotonic()
-            return f"Opened {host}."
+            try:
+                opened = webbrowser.open(url)
+            except Exception:
+                return f"Failed to open {host} in the browser."
+            if not opened:
+                return f"Failed to open {host}: the browser did not accept the request."
+            return (
+                f"Browser launch requested for {host}; the link load is not verified. "
+                "Read the current page or call verify_meeting_join."
+            )
         # Not named by the user: could be injected (data exfiltration via URL).
         return {
             "confirm": f"I'd like to open {host}. Say yes to open it, or cancel.",
@@ -526,8 +529,17 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run a user-approved action prepared by run()."""
     if action == "open_url":
-        webbrowser.open(args["url"])
-        return f"Opened {urlparse(args['url']).hostname}."
+        host = urlparse(args["url"]).hostname or "the requested host"
+        try:
+            opened = webbrowser.open(args["url"])
+        except Exception:
+            return f"Failed to open {host} in the browser."
+        if not opened:
+            return f"Failed to open {host}: the browser did not accept the request."
+        return (
+            f"Browser launch requested for {host}; the link load is not verified. "
+            "Read the current page or call verify_meeting_join."
+        )
 
     if action == "close_app":
         procs = _match_processes(args["name"])

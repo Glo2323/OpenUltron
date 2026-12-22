@@ -62,6 +62,16 @@ GUIDES: dict[str, str] = {
   not only today. Use the date picker / "Go to date" or the next-week view for "next week".
   Click an event to see its exact start/end, attendees, location and Teams link. Read the
   exact times from the event; never invent or estimate them.
+- For any request to open or join a calendar meeting, validate the selected event title,
+  local date/time and link before acting. Re-fetch it with calendar_events(event_id=...) just
+  before acting; if that occurrence is no longer returned, stop and report it as unavailable.
+  A calendar result proves only "event found"; a browser-launch response alone does not prove
+  the link loaded. After opening, call
+  verify_meeting_join with the current app, event title and selected HTTPS link, then follow
+  its visible evidence. Re-read after each UI change. Report only the verified state:
+  event found, link opened, join screen shown, joined, failed, or unverified. Never say
+  "joined" unless the verifier sees explicit in-meeting controls/state. Do not join until the
+  user has asked to join; if the request is ambiguous, ask first.
 - New event: for scheduling any meeting, first prefer the schedule_meeting tool; it
   drives the New event window and repeat controls itself. If you must do it by hand:
   clicking "New event" opens a separate window titled "New event - Calendar -
@@ -117,8 +127,12 @@ GUIDES: dict[str, str] = {
   message box and press Enter or Send. Don't send until the user confirms.
 - Channels: Teams -> pick team -> channel -> Posts/Files tabs. Use search (top) to find
   messages.
-- Meetings: click Calendar for today/next meeting; click Join to join (ask before joining).
-  In a call, use the mic/camera/leave buttons only when asked.
+- Meetings: click Calendar for today/next meeting. Validate the event and link before opening
+  it. A click or browser launch is not proof of success: call verify_meeting_join with app
+  "Teams", the event title and selected HTTPS link after each transition. Report only its
+  visible state (event found, link opened, join screen shown, joined, failed, or unverified);
+  never claim joined without explicit in-meeting evidence. Join only when the user has asked
+  to join. In a call, use the mic/camera/leave buttons only when asked.
 - Read message text from desktop_elements; don't guess unread counts or people's names.""",
     "word": """Microsoft Word playbook:
 - Open with open_app name "Word" or open_file for a document. Dismiss the start screen with
