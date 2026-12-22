@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 from typing import List, Optional
 
@@ -21,6 +22,10 @@ except ImportError:
     ctranslate2 = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+# CTranslate2 finds an NVIDIA card without checking that the CUDA libraries are
+# installed. That shows only when it runs: "Library cublas64_12.dll is not found".
+_GPU_FAILURE = re.compile(r"cuda|cublas|cudnn", re.I)
 
 
 @SpeechRegistry.register("faster-whisper")
@@ -77,6 +82,22 @@ class FasterWhisperBackend(SpeechBackend):
         )
         return fallback
 
+    def _load(self) -> WhisperModel:
+        return WhisperModel(
+            self._model_size,
+            device=self._device,
+            compute_type=self._resolve_compute_type(),
+        )
+
+    def _leave_gpu(self, exc: Exception) -> bool:
+        """Switch to the CPU for good when *exc* says the GPU can't be used."""
+        if self._device == "cpu" or not _GPU_FAILURE.search(str(exc)):
+            return False
+        logger.warning("Speech recognition can't use the GPU (%s); using the CPU", exc)
+        self._device = "cpu"
+        self._model = None
+        return True
+
     def _ensure_model(self) -> WhisperModel:
         """Lazy-load the Whisper model on first use."""
         if self._model is None:
@@ -86,12 +107,12 @@ class FasterWhisperBackend(SpeechBackend):
                     "Install with: uv sync --extra desktop"
                 )
                 raise ImportError(self._last_error)
-            compute_type = self._resolve_compute_type()
-            self._model = WhisperModel(
-                self._model_size,
-                device=self._device,
-                compute_type=compute_type,
-            )
+            try:
+                self._model = self._load()
+            except Exception as exc:
+                if not self._leave_gpu(exc):
+                    raise
+                self._model = self._load()
         self._last_error = None
         return self._model
 
@@ -122,8 +143,15 @@ class FasterWhisperBackend(SpeechBackend):
                 if hotwords := os.environ.get("ULTRON_STT_HOTWORDS", "").strip():
                     kwargs["hotwords"] = hotwords  # names Whisper mishears
 
-                segments_iter, info = model.transcribe(tmp.name, **kwargs)
-                segments_list = list(segments_iter)
+                try:
+                    segments_iter, info = model.transcribe(tmp.name, **kwargs)
+                    segments_list = list(segments_iter)  # the work happens here
+                except Exception as exc:
+                    if not self._leave_gpu(exc):
+                        raise
+                    model = self._ensure_model()
+                    segments_iter, info = model.transcribe(tmp.name, **kwargs)
+                    segments_list = list(segments_iter)
             finally:
                 try:
                     os.unlink(tmp.name)
