@@ -308,6 +308,43 @@ describe('a prompt whose stream broke', () => {
   });
 });
 
+describe('the microphone on an iPhone', () => {
+  it('records instead of trusting Safari once someone can write it down', async () => {
+    const phone = await import('./phone');
+    const { recordsOnApple } = await import('./ears');
+    device(IPHONE);
+    expect(recordsOnApple()).toBe(false); // Safari, alone, no key: its own recognition is all there is
+    phone.saveLink({ ...phone.loadLink(), google: GO });
+    expect(recordsOnApple()).toBe(true);
+    device(ANDROID);
+    expect(recordsOnApple()).toBe(false);
+    device(IPHONE, { standalone: true });
+    phone.saveLink({ ...phone.loadLink(), google: '' });
+    expect(recordsOnApple()).toBe(true);
+  });
+  it('replaces an audio context that iOS never wakes', async () => {
+    vi.useFakeTimers();
+    const { awake } = await import('./ears');
+    class Ctx {
+      state = 'suspended';
+      close = vi.fn(async () => undefined);
+      async resume() {
+        this.state = 'running';
+      }
+    }
+    vi.stubGlobal('AudioContext', Ctx);
+    const good = new Ctx() as unknown as AudioContext;
+    expect(await awake(good)).toBe(good);
+    const stuck = Object.assign(new Ctx(), { resume: () => new Promise<void>(() => undefined) });
+    const got = awake(stuck as unknown as AudioContext);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await got).state).toBe('running');
+    expect(await got).not.toBe(stuck);
+    expect(stuck.close).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});
+
 describe('hearing without the PC', () => {
   it('writes a WAV that starts with the right header', async () => {
     const { wav } = await import('./ears');

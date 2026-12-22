@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
 import { Check, ChevronDown, Copy, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
-import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
+import { authHeaders, synthesizeSpeech, transcribeAudio, type TranscriptionResult } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, knowsPc, listenOnce, loadLink, logTurn, onApple, onAppleHomeScreen, onNativePhone, onPhone, onWebPhone, saveLink, setupLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { timeZoneHeaders } from '../lib/timezone';
 import { disablePush, enablePush, pushAvailable, pushStatus, serverPushStatus, testPush, type PushStatus } from '../lib/push';
@@ -23,7 +23,7 @@ import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRo
 import { hydrateVault } from '../lib/vault';
 import { parseCommand, runCommand } from '../lib/commands';
 import { dueReminders, tryOpen, webCommand, type Did } from '../lib/webCommands';
-import { earsKey, hearAlone, NO_EARS } from '../lib/ears';
+import { awake, earsKey, hearAlone, NOT_YOU, NO_EARS, PC_DEAF, recordsOnApple, SILENT } from '../lib/ears';
 import { cancelTurn, TURN_NOTES, turnEnd, type TurnEnd } from '../lib/turns';
 import { fly, pilotState } from '../lib/pilot';
 import { facts, memoryCommand, memoryNote } from '../lib/skills';
@@ -632,7 +632,7 @@ export function UltronPage() {
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const vadRef = useRef({ floor: 0.01, aboveSince: 0, belowSince: 0, speech: false, speechStart: 0, recStart: 0 });
+  const vadRef = useRef({ floor: 0.01, aboveSince: 0, belowSince: 0, speech: false, speechStart: 0, recStart: 0, peak: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
   // Phone: the prompt the PC is working on. cut: give up its stream, not the work.
@@ -749,7 +749,7 @@ export function UltronPage() {
     rec.ondataavailable = (e) => e.data.size && chunksRef.current.push(e.data);
     rec.start();
     recorderRef.current = rec;
-    Object.assign(vadRef.current, { speech: false, aboveSince: 0, belowSince: 0, recStart: performance.now() });
+    Object.assign(vadRef.current, { speech: false, aboveSince: 0, belowSince: 0, recStart: performance.now(), peak: 0 });
   }, []);
 
   const stopRecorder = useCallback(
@@ -966,7 +966,7 @@ export function UltronPage() {
     }
     if (!streamRef.current) return go('idle');
     go('listening');
-    if (settingsRef.current.ears === 'whisper' || onAppleHomeScreen() || !startRecognition()) startRecorder();
+    if (settingsRef.current.ears === 'whisper' || recordsOnApple() || !startRecognition()) startRecorder();
   }, [go, startRecognition, startRecorder]);
   resumeRef.current = resume;
 
@@ -1471,9 +1471,22 @@ export function UltronPage() {
       const ext = /mp4/.test(blob.type) ? 'mp4' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
       // Only the owner's voice gets answered here too (a no-op until a voice is learned).
       const alone = onWebPhone() && !isSynced(); // no PC to transcribe it, nor one whose actions need a voice check
-      const [{ text }, owner] = alone
-        ? [{ text: await hearAlone(blob, settingsRef.current.lang, loadLink()) }, { owner: true, short: false }]
-        : await Promise.all([transcribeAudio(blob, `utterance.${ext}`), isOwnerBlob(blob)]);
+      const hear = () => hearAlone(blob, settingsRef.current.lang, loadLink());
+      const [{ text, ignored }, owner]: [Pick<TranscriptionResult, 'text' | 'ignored'>, Verdict] = alone
+        ? [{ text: await hear() }, { owner: true, short: false }]
+        : await Promise.all([
+            transcribeAudio(blob, `utterance.${ext}`).catch(async (e: Error) => {
+              if (!onWebPhone()) throw e;
+              // The PC can't: your own Google key can, if you added one.
+              if (earsKey(loadLink())) return { text: await hear() };
+              throw /not configured/i.test(e.message) ? new Error(PC_DEAF) : e;
+            }),
+            isOwnerBlob(blob),
+          ]);
+      if (ignored && onPhone()) {
+        say({ role: 'system', text: NOT_YOU });
+        return resume();
+      }
       const said = (text || '').trim();
       if (said && !owner.owner && !STOP_WORDS.test(said)) {
         say({ role: 'system', text: ignoredNote(said, owner) });
@@ -1490,12 +1503,16 @@ export function UltronPage() {
   // ---------------------------------------------------------------- session
   const startMic = useCallback(async () => {
     try {
+      // Woken inside the tap: later, iOS may refuse.
+      const old = ctxRef.current ?? new AudioContext();
+      ctxRef.current = old;
+      void old.resume().catch(() => undefined);
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      const ctx = ctxRef.current ?? new AudioContext();
+      const ctx = await awake(old);
+      if (ctx !== old) outAnalyserRef.current = null; // it belonged to the old one
       ctxRef.current = ctx;
-      await ctx.resume().catch(() => undefined); // created suspended in some browsers
       const mic = ctx.createAnalyser();
       mic.fftSize = 1024;
       const src = ctx.createMediaStreamSource(stream);
@@ -1741,6 +1758,7 @@ export function UltronPage() {
 
       if (p === 'listening' && recorderRef.current) {
         const v = vadRef.current;
+        v.peak = Math.max(v.peak, micLevel);
         const thr = Math.max(THRESHOLDS[settingsRef.current.sensitivity - 1] ?? 0.018, v.floor * 3);
         if (!v.speech) v.floor = v.floor * 0.98 + Math.min(micLevel, 0.05) * 0.02;
         if (micLevel > thr) {
@@ -1756,6 +1774,9 @@ export function UltronPage() {
         }
         if (v.speech && ((v.belowSince && t - v.belowSince > settingsRef.current.pauseMs) || t - v.speechStart > MAX_UTTERANCE_MS)) {
           void finishUtterance();
+        } else if (!v.speech && t - v.recStart > IDLE_RECORDER_RESET_MS && v.peak === 0 && onWebPhone()) {
+          stopMicRef.current(); // even a quiet room is not exactly zero
+          say({ role: 'system', text: SILENT });
         } else if (!v.speech && t - v.recStart > IDLE_RECORDER_RESET_MS) {
           void stopRecorder().then(() => phaseRef.current === 'listening' && startRecorder());
         }
@@ -1826,7 +1847,7 @@ export function UltronPage() {
       cancelAnimationFrame(raf);
       orb?.dispose();
     };
-  }, [finishUtterance, startRecorder, stopRecorder, settings.orb]);
+  }, [finishUtterance, say, startRecorder, stopRecorder, settings.orb]);
 
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
