@@ -12,17 +12,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 const apiTarget = process.env.OPENJARVIS_VITE_PROXY_TARGET
   || process.env.VITE_API_URL
   || 'http://localhost:8000';
-const omniTarget = (process.env.OMNIROUTE_URL || 'http://127.0.0.1:20128')
-  .replace(/\/v1\/?$/, '')
-  .replace(/\/+$/, '');
-const omniKey = (process.env.OMNIROUTE_API_KEY || '').trim();
 
 export default defineConfig({
-  define: {
-    'import.meta.env.VITE_ULTRON_CLOUD_MODEL': JSON.stringify(
-      process.env.ULTRON_CLOUD_MODEL || process.env.OMNIROUTE_MODEL || 'ultron-free',
-    ),
-  },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
@@ -34,20 +25,48 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
+        id: '/ultron',
         name: 'Ultron',
         short_name: 'Ultron',
-        description: 'On-device AI assistant',
-        theme_color: '#161618',
-        background_color: '#161618',
+        description: 'Your PC’s AI assistant, securely in your pocket',
+        theme_color: '#070b11',
+        background_color: '#070b11',
         display: 'standalone',
+        display_override: ['standalone', 'minimal-ui'],
+        start_url: '/ultron',
+        scope: '/',
         icons: [
           { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
           { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png' },
         ],
       },
       workbox: {
+        // Web Push / notificationclick handlers live in the public folder so
+        // they survive service-worker regenerations on every build.
+        importScripts: ['sw-push.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        // Desktop-only lazy chunks are large (~1.4 MB raw). Keep them out of
+        // the install-time precache so a phone does not download them; they
+        // are cached on demand by the runtime route below.
+        globIgnores: [
+          'assets/App-*.js',
+          'assets/App-*.css',
+          'assets/charts-*.js',
+          'assets/markdown-*.js',
+          'assets/core-*.js',
+          'assets/dist-js-*.js',
+        ],
         navigateFallbackDenylist: [/^\/v1\//, /^\/health/, /^\/dashboard/, /^\/api\//],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'ultron-assets',
+              expiration: { maxEntries: 80, maxAgeSeconds: 60 * 60 * 24 * 30 },
+            },
+          },
+        ],
       },
     }),
   ],
@@ -65,8 +84,13 @@ export default defineConfig({
               name: 'markdown',
               test: /node_modules[\\/](react-markdown|rehype-highlight|remark-gfm)[\\/]/,
             },
+            // react-router uses use-sync-external-store (also a recharts dependency).
+            // Keep it with the router so the phone never pulls in the charts chunk.
+            {
+              name: 'router',
+              test: /node_modules[\\/](react-router|use-sync-external-store)[\\/]/,
+            },
             { name: 'charts', test: /node_modules[\\/]recharts[\\/]/ },
-            { name: 'router', test: /node_modules[\\/]react-router[\\/]/ },
           ],
         },
       },
@@ -89,10 +113,9 @@ export default defineConfig({
       // Voice mode talks to the local OmniRoute gateway directly: ~0.3s to
       // first token vs ~4.6s through the agent server's tool-laden prompt.
       '/omni': {
-        target: omniTarget,
+        target: process.env.OMNIROUTE_URL || 'http://127.0.0.1:20128',
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/omni/, ''),
-        ...(omniKey ? { headers: { Authorization: `Bearer ${omniKey}` } } : {}),
       },
     },
   },

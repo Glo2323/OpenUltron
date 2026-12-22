@@ -1,11 +1,15 @@
 /**
- * The Android app's link to the desktop Ultron.
+ * A phone's link to the desktop Ultron.
  *
- * Synced: the PC answered at the saved Tailscale address with the pairing key,
- * so the phone uses the PC's brain, tools, voice and shared history.
- * Standalone: no PC in reach, so the phone talks to a cloud model with the
- * user's own key, speaks with Android's voice, and queues chat lines to upload
- * to the PC's history on the next sync.
+ * Native Android shell: synced mode uses the saved Tailscale address and
+ * pairing key, so the phone uses the PC's brain, tools, voice and history.
+ * Standalone mode talks to a cloud model with the user's own key and queues
+ * chat lines to upload on the next sync.
+ *
+ * Installable web app (Android and iPhone): the page is served by the PC over
+ * Tailscale HTTPS, so API calls stay same-origin. The pairing key is required
+ * on every API request; the key arrives in the setup link's URL fragment (never
+ * sent in request logs), is saved locally, and is stripped from the address bar.
  *
  * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
  * every call stays same-origin, exactly as before.
@@ -52,15 +56,68 @@ const DEFAULTS: PhoneLink = {
   gemmaFirst: false,
 };
 
-export const onPhone = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
+/** Pure UA check so Android, iPhone and iPad (desktop-mode UA) all get the phone UI. */
+export function isPhoneDevice(
+  userAgent = '',
+  platform = '',
+  maxTouchPoints = 0,
+): boolean {
+  return (
+    /Android|iPhone|iPad|iPod/i.test(userAgent) ||
+    (platform === 'MacIntel' && maxTouchPoints > 1)
+  );
+}
+
+/** True inside the native Android shell, false in a phone browser. */
+export const onNativePhone = (): boolean =>
+  isTauri() &&
+  typeof navigator !== 'undefined' &&
+  isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
+
+/** True for both the native shell and the installable Android/iPhone web app. */
+export const onPhone = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
+
+/** Read a pairing key from the URL fragment: #pair=<key>. */
+export function pairingHashKey(hash: string): string {
+  const raw = hash.replace(/^#/, '');
+  if (!raw) return '';
+  return new URLSearchParams(raw).get('pair')?.trim() || '';
+}
+
+/** Build the setup link shown on the PC. The fragment is not sent to the server. */
+export function setupLink(address: string, key: string): string {
+  const base = address.trim().replace(/\/+$/, '');
+  return base && key ? `${base}/ultron#pair=${encodeURIComponent(key)}` : '';
+}
 
 export function loadLink(): PhoneLink {
+  let link: PhoneLink;
   try {
     const raw = JSON.parse(localStorage.getItem(LINK) || '{}') as Partial<PhoneLink>;
-    return useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
+    link = useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
   } catch {
-    return DEFAULTS;
+    link = DEFAULTS;
   }
+  // A web-app setup link carries the key after '#', which browsers never send
+  // to the server. Keep it only on the phone and remove it from the address bar.
+  if (onPhone() && !onNativePhone() && typeof window !== 'undefined') {
+    const key = pairingHashKey(window.location.hash);
+    if (key) {
+      link = { ...link, key };
+      if (!link.address && window.location.origin.startsWith('https://')) {
+        link.address = window.location.origin;
+      }
+      saveLink(link);
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
+  }
+  return link;
 }
 
 export function saveLink(l: PhoneLink): void {
@@ -82,24 +139,36 @@ export function saveLink(l: PhoneLink): void {
 let synced = false;
 export const isSynced = (): boolean => !onPhone() || synced;
 
-/** Prefix for Ultron API calls: '' on the PC, the PC's address on a synced phone. */
-export const hub = (): string => (onPhone() && synced ? loadLink().address : '');
+/** Prefix for Ultron API calls: '' on the PC and in the browser web app, the
+ * PC's address inside the native phone shell when it is synced. */
+export const hub = (): string => {
+  if (!onPhone() || !synced) return '';
+  return onNativePhone() ? loadLink().address : '';
+};
 
 /** Is the PC reachable right now? Updates hub(). On sync, uploads queued chat. */
 export async function checkLink(): Promise<boolean> {
   if (!onPhone()) return true;
   const { address, key, standalone, paid } = loadLink();
   const safeAddress = parseTailnetAddress(address);
+  // The installable web app is served by the PC, so it calls the same origin;
+  // only the native shell needs the saved Tailscale address.
+  const base = onNativePhone() ? safeAddress : '';
   let ok = false;
-  if (safeAddress && key && !standalone) {
+  if (key && !standalone && (base || !onNativePhone())) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
     try {
-      const r = await fetch(`${safeAddress}/v1/ultron/phone`, {
-        headers: { 'X-Ultron-Phone': key },
-        signal: AbortSignal.timeout(3000),
+      const r = await fetch(`${base}/v1/ultron/phone`, {
+        headers: { ...authHeaders(), 'X-Ultron-Phone': key },
+        cache: 'no-store',
+        signal: ctrl.signal,
       });
       ok = r.ok;
     } catch {
       ok = false;
+    } finally {
+      clearTimeout(timer);
     }
   }
   const was = synced;

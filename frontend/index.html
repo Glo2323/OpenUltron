@@ -1,13 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" translate="no">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#070b11" />
-  <meta name="description" content="Ultron — on-device AI assistant" />
+  <meta name="description" content="Ultron — your PC's AI assistant, securely in your pocket" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Ultron" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="icon" href="/favicon.ico" />
   <title>Ultron</title>
+  <style>
+    /* Dark launch screen for the installed app, before the HUD styles load. */
+    @media (display-mode: standalone) {
+      html body { background: #070b11 !important; }
+    }
+  </style>
 </head>
 <body>
   <div id="root" class="notranslate" translate="no"></div>

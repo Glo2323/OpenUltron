@@ -52,6 +52,10 @@ dependencies = [
     # IANA time-zone fallback for Windows and minimal container images.
     "tzdata>=2025.3",
     "websockets>=15.0.1",
+    # Free Web Push (no paid gateway) for phone notifications from the PWA.
+    "pywebpush>=2.5",
+    "py-vapid>=1.9",
+    "cryptography>=43",
 ]
 
 [project.optional-dependencies]

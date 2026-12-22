@@ -3,7 +3,8 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onNativePhone, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { disablePush, enablePush, pushAvailable, pushStatus, serverPushStatus, testPush, type PushStatus } from '../lib/push';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho } from '../lib/echo';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
@@ -363,6 +364,10 @@ export function UltronPage() {
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
   const [pairing, setPairing] = useState<{ key: string; address: string | null } | null>(null);
+  const [pushState, setPushState] = useState<PushStatus | null>(null);
+  const [pushDevices, setPushDevices] = useState<number | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNote, setPushNote] = useState('');
   // Sponsorware: a supporter key opens new features a few weeks before everyone gets them.
   const [supporter, setSupporter] = useSupporter();
   const [supKey, setSupKey] = useState('');
@@ -403,6 +408,51 @@ export function UltronPage() {
       clearInterval(id);
     };
   }, [relink]);
+
+  // Notifications: show whether this phone is subscribed. iOS needs the PWA
+  // added to the home screen before Web Push is available.
+  useEffect(() => {
+    if (!pushAvailable()) return;
+    let alive = true;
+    const load = () => {
+      void pushStatus().then((s) => alive && setPushState(s)).catch(() => undefined);
+      // The PC's count catches a subscription lost on its side (DB reset,
+      // unsubscribed elsewhere) even when the phone still has one locally.
+      void serverPushStatus()
+        .then((s) => alive && setPushDevices(s ? s.devices : null))
+        .catch(() => undefined);
+    };
+    load();
+    const id = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(id); };
+  }, [link]);
+
+  const togglePush = useCallback(async () => {
+    setPushBusy(true);
+    setPushNote('');
+    try {
+      setPushState(await (pushState?.subscribed ? disablePush() : enablePush()));
+    } catch (e) {
+      setPushNote((e as Error).message);
+    } finally {
+      setPushBusy(false);
+    }
+  }, [pushState]);
+
+  const sendTestPush = useCallback(async () => {
+    setPushBusy(true);
+    const result = await testPush().catch(() => null);
+    setPushNote(
+      !result
+        ? 'Could not send the test notification.'
+        : result.subscriptions === 0
+          ? 'No phone is subscribed yet.'
+          : result.sent > 0
+            ? `Test notification sent to ${result.sent} device${result.sent === 1 ? '' : 's'}${result.failed ? ` (${result.failed} failed)` : ''}.`
+            : `The push service rejected the notification (${result.failed} failed).`,
+    );
+    setPushBusy(false);
+  }, []);
   const [draft, setDraft] = useState('');
   // Owner lock: when on, only this window can change or restart Ultron.
   const [locked, setLocked] = useState(() => !!localStorage.getItem('ultron.owner'));
@@ -429,7 +479,9 @@ export function UltronPage() {
   const [bounty, setBounty] = useState<Bounty>({ active: null });
 
   // Active bug-bounty session + findings, refreshed often (they grow during recon).
+  // The System/Now/Hunt panels are desktop-only; phones skip this polling.
   useEffect(() => {
+    if (onPhone()) return;
     const load = () =>
       fetch(hub() + '/v1/ultron/bugbounty', { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
@@ -453,6 +505,7 @@ export function UltronPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [cpuHist, setCpuHist] = useState<number[]>([]);
   useEffect(() => {
+    if (onPhone()) return;
     const load = () =>
       fetch(hub() + '/v1/ultron/stats', { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
@@ -796,8 +849,9 @@ export function UltronPage() {
 
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
-    if (onPhone()) {
-      // Android: the phone's recognizer, one sentence at a time, while the mic is on.
+    if (onNativePhone()) {
+      // Native Android shell: the phone's recognizer, one sentence at a time,
+      // while the mic is on.
       if (!phoneEarsRef.current) return go('idle');
       go('listening');
       void listenOnce(settingsRef.current.lang).then(
@@ -855,8 +909,12 @@ export function UltronPage() {
         const s = settingsRef.current;
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
-        // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang).catch(() => undefined).then(resolve);
+        // The native Android WebView has no speechSynthesis: use its plugin voice.
+        // Phone browsers (Android/iOS) use the standard Web Speech path below.
+        if (onNativePhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang).catch(() => undefined).then(resolve);
+        if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+          return resolve();
+        }
         const u = new SpeechSynthesisUtterance(text);
         const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
@@ -875,8 +933,8 @@ export function UltronPage() {
     markSpoke(); // keep filtering echo of the cut-off reply
     abortRef.current?.abort();
     abortRef.current = null;
-    if (onPhone()) stopNative();
-    else speechSynthesis.cancel();
+    if (onNativePhone()) stopNative();
+    else if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
     try {
       sourceRef.current?.stop();
     } catch {
@@ -1172,7 +1230,10 @@ export function UltronPage() {
     const tick = () => {
       // While the setup records your voice the desktop app must not answer it either.
       const listening = streamRef.current || tourRef.current !== null ? 1 : 0;
-      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
+      // The PC uses this to decide whether to push: only a foreground phone
+      // poll (visible=1) suppresses a notification for a finished reply.
+      const visible = document.visibilityState === 'visible' ? 1 : 0;
+      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}&visible=${visible}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
@@ -1247,7 +1308,9 @@ export function UltronPage() {
     if (!blob || blob.size < 2000) return resume();
     try {
       // Only the owner's voice gets answered here too (a no-op until a voice is learned).
-      const [{ text }, owner] = await Promise.all([transcribeAudio(blob, 'utterance.webm'), isOwnerBlob(blob)]);
+      // iPhone/Safari records audio/mp4; the server picks its decoder by extension.
+      const ext = /mp4/.test(blob.type) ? 'mp4' : /ogg/.test(blob.type) ? 'ogg' : 'webm';
+      const [{ text }, owner] = await Promise.all([transcribeAudio(blob, `utterance.${ext}`), isOwnerBlob(blob)]);
       const said = (text || '').trim();
       if (said && !owner.owner && !STOP_WORDS.test(said)) {
         say({ role: 'system', text: ignoredNote(said, owner) });
@@ -1331,7 +1394,7 @@ export function UltronPage() {
     if (p === 'thinking' || p === 'speaking') {
       interrupt();
       resume();
-    } else if (onPhone()) {
+    } else if (onNativePhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
       if (!phoneEarsRef.current) stopNative();
       resume();
@@ -2084,6 +2147,38 @@ export function UltronPage() {
               <PhoneLinkSettings link={phoneLink} linked={link === 'synced'} onChange={setPhoneLink} onSave={savePhoneLink} onScan={() => (setVision(false), setScan(true))}
                 onSetup={() => setSetup('start')}
                 onForget={() => (forgetPcKeys(), savePhoneLink({ ...phoneLink, address: '', key: '', standalone: true, paid: '' }))} />
+            )}
+            {onPhone() && !onNativePhone() && link === 'synced' && (
+              <fieldset>
+                <legend>Phone notifications</legend>
+                <button
+                  className="jv-reset"
+                  disabled={pushBusy || pushState?.supported === false}
+                  onClick={() => void togglePush()}
+                >
+                  {pushBusy
+                    ? 'Working…'
+                    : pushState?.subscribed
+                      ? 'Turn off notifications'
+                      : 'Notify me when Ultron is done'}
+                </button>
+                {pushState?.subscribed && (
+                  <button className="jv-reset" disabled={pushBusy} onClick={() => void sendTestPush()}>
+                    Send test notification
+                  </button>
+                )}
+                <p className="jv-hint">
+                  {pushState?.subscribed
+                    ? `Ultron will notify you here when a phone prompt finishes while this app is closed or in the background.${pushDevices !== null ? ` Registered on the PC: ${pushDevices} device${pushDevices === 1 ? '' : 's'}.` : ''}`
+                    : 'Get a phone notification when a prompt finishes while you are not in the app. On iPhone, add this app to your Home Screen first.'}
+                </p>
+                {pushState?.subscribed && pushDevices === 0 && (
+                  <p className="jv-hint">
+                    The PC has no subscription for this phone: turn notifications off and on again.
+                  </p>
+                )}
+                {pushNote && <p className="jv-hint">{pushNote}</p>}
+              </fieldset>
             )}
             <fieldset>
               <legend>Theme</legend>

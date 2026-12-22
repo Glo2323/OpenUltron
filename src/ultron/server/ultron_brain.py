@@ -486,6 +486,14 @@ _GUARD_BUGBOUNTY = (
     "asks the user first), bugbounty_findings and bugbounty_report. Only ever test hosts the user put in scope; "
     "the tools refuse anything out of scope, and you never submit a report automatically. "
 )
+_GUARD_PHONE = (
+    "Your paired phone can get browser notifications when a prompt finishes. In the "
+    "phone app open Settings > Phone > 'Notify me when Ultron is done' (on iPhone add "
+    "the app to the Home Screen first), then 'Send test notification'. You already "
+    "notify the phone automatically when a phone prompt finishes while the app is "
+    "closed or in the background, and say 'Ultron needs your approval' when you are "
+    "waiting for the user. Never claim you cannot notify the phone. "
+)
 _GUARD_OUTRO = (
     "You can change your own code: when the user wants something added, changed or fixed in "
     "Ultron itself (a button, the desktop app, the HUD, your voice, your tools, how you behave), "
@@ -533,6 +541,7 @@ def _guard_prompt() -> str:
         + (_GUARD_DESKTOP if desktop_control_enabled() else "")
         + _GUARD_CORE_TOOLS
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
+        + _GUARD_PHONE
         + _GUARD_OUTRO
     )
 
@@ -1978,14 +1987,26 @@ def _check(request: Request, json_body: bool = False) -> None:
     log, reminders or app usage.
     """
     origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
     from ultron import owner_lock, phone_link
 
+    phone_ok = phone_link.verify(request.headers.get(phone_link.HEADER))
+    # The installable phone web app is same-origin with its Tailscale HTTPS
+    # host, which is not in the desktop/localhost allowlist. A valid pairing key
+    # proves the request is the owner's phone, and the Origin must still be that
+    # tailnet app -- a foreign site cannot send the custom header anyway because
+    # CORS preflights only allow the desktop origins.
+    relayed = bool(
+        request.headers.get("x-forwarded-for")
+        or request.headers.get("tailscale-user-login")
+    )
+    phone_origin_ok = phone_ok and phone_link.phone_origin_allowed(
+        origin, request.headers.get("host"), relayed=relayed
+    )
+    if origin is not None and origin not in _ALLOWED_ORIGINS and not phone_origin_ok:
+        raise HTTPException(status_code=403, detail="Origin not allowed")
+
     # Off this PC: only the paired phone (Tailscale), carrying its key.
-    if not phone_link.is_local(request.headers) and not phone_link.verify(
-        request.headers.get(phone_link.HEADER)
-    ):
+    if not phone_link.is_local(request.headers) and not phone_ok:
         raise HTTPException(status_code=403, detail="Host not allowed")
 
     owner_lock.owner_ok.set(owner_lock.verify(request.headers.get("x-ultron-owner")))
@@ -2009,9 +2030,13 @@ def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
         return {"text": _UNVERIFIED.strip(), "draft_pending": True}
     text, pending = reply(req.conversation_id, req.messages)
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, push_notify
 
     assistant_tools.remember_said(text)
+    # Same phone notification as the streaming route: the answer is ready, and
+    # a pending draft means Ultron is waiting on the user.
+    if push_notify.is_phone_request(request):
+        push_notify.notify_phone_done(text, needs_attention=pending)
     return {"text": text, "draft_pending": pending}
 
 
@@ -2023,11 +2048,18 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     in so the HUD orb can show thinking effort and tool use.
     """
     _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    # Only prompts sent from the paired phone need a phone notification. Capture
+    # this before streaming: the generator runs after the request may be gone.
+    phone_prompt = push_notify.is_phone_request(request)
+    started = time.time()
 
     def body():
         from ultron.server import assistant_tools
 
         said = ""  # each sentence is remembered as soon as it's complete
+        full = ""  # the whole answer, for the phone notification
         if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
             yield _UNVERIFIED
             return
@@ -2057,6 +2089,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             for item in reply_events(req.conversation_id, messages):
                 if isinstance(item, str):
                     said += item
+                    full += item
                     if re.search(r"[.!?।]\s*$", said):
                         assistant_tools.remember_said(said)
                         said = ""
@@ -2070,6 +2103,14 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             yield " Sorry, something went wrong there."
         finally:
             assistant_tools.remember_said(said)
+            if phone_prompt:
+                # An approval draft means Ultron is waiting for the user; any
+                # other finished reply just says the work is done.
+                push_notify.notify_phone_done(
+                    full,
+                    needs_attention=req.conversation_id in _DRAFTS,
+                    started_at=started,
+                )
 
     return StreamingResponse(
         body(),
@@ -2386,7 +2427,14 @@ def ultron_phone_pair(request: Request) -> dict[str, Any]:
     _local_only(request)
     from ultron import phone_link
 
-    return {"paired": True, "key": phone_link.pair(), "address": _tailnet_address()}
+    port = request.url.port or 8000
+    return {
+        "paired": True,
+        "key": phone_link.pair(),
+        "address": _tailnet_address(),
+        "port": port,
+        "serve_command": f"tailscale serve --bg {port}",
+    }
 
 
 @ultron_router.get("/v1/ultron/phone/keys")
@@ -2445,6 +2493,70 @@ def ultron_phone_unpair(request: Request) -> dict[str, bool]:
 
     phone_link.unpair()
     return {"paired": False}
+
+
+@ultron_router.get("/v1/ultron/push/key")
+def ultron_push_key(request: Request) -> dict[str, Any]:
+    """VAPID public key the PWA needs to subscribe to browser push."""
+    _check(request)
+    from ultron.server import push_notify
+
+    return {"key": push_notify.public_key()}
+
+
+@ultron_router.post("/v1/ultron/push/subscribe")
+def ultron_push_subscribe(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Save a phone's Web Push subscription so Ultron can notify it later."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    count = push_notify.subscribe(
+        body.get("subscription"), request.headers.get("user-agent", "")
+    )
+    return {"ok": True, "devices": count}
+
+
+@ultron_router.post("/v1/ultron/push/unsubscribe")
+def ultron_push_unsubscribe(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Remove one (or all when ``all`` is true) stored push subscriptions."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    removed = push_notify.unsubscribe(
+        str(body.get("endpoint") or ""), all_devices=bool(body.get("all"))
+    )
+    return {"ok": True, "removed": removed}
+
+
+@ultron_router.post("/v1/ultron/push/test")
+def ultron_push_test(request: Request) -> dict[str, Any]:
+    """Send a test notification to every registered phone."""
+    _check(request)
+    from ultron.server import push_notify
+
+    return push_notify.send_test()
+
+
+@ultron_router.post("/v1/ultron/push/step")
+def ultron_push_step(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Debug trace from the phone's notification setup (pairing key required)."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    push_notify.client_step(str(body.get("step") or ""), str(body.get("detail") or ""))
+    return {"ok": True}
+
+
+@ultron_router.get("/v1/ultron/push/status")
+def ultron_push_status(request: Request) -> dict[str, Any]:
+    _check(request)
+    from ultron.server import push_notify
+
+    return {
+        "devices": push_notify.subscription_count(),
+        "steps": push_notify.client_steps(),
+        "last": push_notify.last_push(),
+    }
 
 
 def _history_file():  # noqa: ANN202
@@ -2521,14 +2633,22 @@ def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any
 
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
-    request: Request, client: str = "hud", listening: bool = False
+    request: Request,
+    client: str = "hud",
+    listening: bool = False,
+    visible: bool = True,
 ) -> dict[str, Any]:
     """Reminders / morning brief waiting to be spoken. The HUD reports when it
     is listening so the background desktop app pauses its own mic (no double answers)."""
     _check(request)
     import time as _time
 
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, push_notify
+
+    # The phone app polls this route every few seconds. A visible tab means the
+    # user is in the app and does not need a push; a hidden/closed app does.
+    if push_notify.is_phone_request(request):
+        push_notify.note_phone_poll(visible)
 
     if client == "hud" and listening:
         assistant_tools._HUD_LISTENING["at"] = _time.time()
