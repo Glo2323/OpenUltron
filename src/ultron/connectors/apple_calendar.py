@@ -244,7 +244,6 @@ class AppleCalendarConnector(BaseConnector):
             start_ts, end_ts, start_tz, bool(all_day)
         )
 
-
         if all_day:
             date_str = f"{start_dt:%A, %B} {start_dt.day} {start_dt:%Y} (all day)"
         else:

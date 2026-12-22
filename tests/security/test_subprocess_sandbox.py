@@ -26,6 +26,7 @@ def _py(code: str) -> str:
     """Portable shell command running a Python one-liner (no POSIX utilities)."""
     return f'"{sys.executable}" -c "{code}"'
 
+
 # ---------------------------------------------------------------------------
 # build_safe_env tests
 # ---------------------------------------------------------------------------

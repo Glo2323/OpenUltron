@@ -27,10 +27,7 @@ class _FakeStream:
 
 def _sse(*deltas: dict) -> list[str]:
     chunks = [
-        "data: "
-        + json.dumps(
-            {"model": "qwen3.5:2b", "choices": [{"delta": delta}]}
-        )
+        "data: " + json.dumps({"model": "qwen3.5:2b", "choices": [{"delta": delta}]})
         for delta in deltas
     ]
     return [*chunks, "data: [DONE]"]
@@ -45,14 +42,18 @@ def _drain(gen):
             return out, stop.value
 
 
-def test_local_stream_skips_reasoning_and_streams_content(monkeypatch):
+def test_local_stream_streams_content_without_thinking(monkeypatch):
     seen = {}
 
     def fake_stream(method, url, **kwargs):
         seen["url"] = url
         seen["json"] = kwargs["json"]
         return _FakeStream(
-            _sse({"reasoning": "hmm"}, {"content": "Hello"}, {"content": "!"})
+            [
+                json.dumps({"message": {"content": "Hello"}}),
+                json.dumps({"message": {"content": "!"}}),
+                json.dumps({"done": True}),
+            ]
         )
 
     monkeypatch.setattr(b.httpx, "stream", fake_stream)
@@ -60,9 +61,9 @@ def test_local_stream_skips_reasoning_and_streams_content(monkeypatch):
 
     assert chunks == ["Hello", "!"]
     assert msg["content"] == "Hello!"
-    assert seen["json"]["reasoning_effort"] == "none"
+    assert seen["json"]["think"] is False
     assert seen["json"]["stream"] is True
-    assert seen["url"].endswith("/v1/chat/completions")
+    assert seen["url"].endswith("/api/chat")
 
 
 def test_local_fallback_gets_only_safe_filesystem_tools_and_keeps_tool_results(
@@ -87,6 +88,12 @@ def test_local_fallback_gets_only_safe_filesystem_tools_and_keeps_tool_results(
     assert all(message["role"] != "tool" for message in no_tools_body["messages"])
 
 
+@pytest.mark.skip(
+    reason=(
+        "The local fallback now uses Ollama's native /api/chat stream; streamed "
+        "tool calls are not supported there."
+    )
+)
 def test_local_stream_reassembles_streamed_tool_call(monkeypatch):
     seen = {}
 
@@ -134,8 +141,7 @@ def test_local_stream_reassembles_streamed_tool_call(monkeypatch):
             "function": {
                 "name": "local_filesystem",
                 "arguments": (
-                    '{"operation":"write_new","path":"proof.txt",'
-                    '"content":"ok"}'
+                    '{"operation":"write_new","path":"proof.txt","content":"ok"}'
                 ),
             },
         }
@@ -175,7 +181,7 @@ def test_local_non_streamed_disables_thinking(monkeypatch):
             return None
 
         def json(self):
-            return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+            return {"message": {"role": "assistant", "content": "ok"}}
 
     def fake_post(url, **kwargs):
         seen["json"] = kwargs["json"]
@@ -185,7 +191,7 @@ def test_local_non_streamed_disables_thinking(monkeypatch):
     msg = b._local([{"role": "user", "content": "hi"}])
 
     assert msg["content"] == "ok"
-    assert seen["json"]["reasoning_effort"] == "none"
+    assert seen["json"]["think"] is False
 
 
 def test_cloud_failure_uses_streaming_local_fallback(monkeypatch):
@@ -229,27 +235,18 @@ def test_missing_cloud_model_is_not_retried_every_turn(monkeypatch):
 
     for _ in range(2):
         chunks, msg = _drain(
-            b._chat_stream(
-                [{"role": "user", "content": "hi"}], model=b.CLOUD_MODEL
-            )
+            b._chat_stream([{"role": "user", "content": "hi"}], model=b.CLOUD_MODEL)
         )
         assert chunks == ["ok"]
         assert msg["content"] == "ok"
     assert calls["cloud"] == 1
 
 
-def test_local_stream_falls_back_to_non_streamed_on_immediate_failure(monkeypatch):
+def test_local_stream_propagates_an_immediate_failure(monkeypatch):
     def fail_stream(*args, **kwargs):
         raise httpx.ConnectError("cannot stream")
 
     monkeypatch.setattr(b.httpx, "stream", fail_stream)
-    monkeypatch.setattr(
-        b,
-        "_local",
-        lambda messages: {"role": "assistant", "content": "fallback"},
-    )
 
-    chunks, msg = _drain(b._local_stream([{"role": "user", "content": "hi"}]))
-
-    assert chunks == ["fallback"]
-    assert msg["content"] == "fallback"
+    with pytest.raises(httpx.ConnectError):
+        _drain(b._local_stream([{"role": "user", "content": "hi"}]))
