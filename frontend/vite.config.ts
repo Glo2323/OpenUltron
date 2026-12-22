@@ -53,7 +53,7 @@ export default defineConfig({
         // Web Push / notificationclick handlers live in the public folder so
         // they survive service-worker regenerations on every build.
         importScripts: ['sw-push.js'],
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         // Desktop-only lazy chunks are large (~1.4 MB raw). Keep them out of
         // the install-time precache so a phone does not download them; they
         // are cached on demand by the runtime route below.
@@ -62,8 +62,8 @@ export default defineConfig({
           'assets/App-*.css',
           'assets/charts-*.js',
           'assets/markdown-*.js',
-          'assets/core-*.js',
-          'assets/dist-js-*.js',
+          // Not core-*.js or dist-js-*.js: the phone page needs them to start offline.
+          'assets/jsQR-*.js', // only for scanning, which needs the PC anyway
         ],
         navigateFallbackDenylist: [/^\/v1\//, /^\/health/, /^\/dashboard/, /^\/api\//],
         runtimeCaching: [

@@ -1,11 +1,12 @@
 /**
- * Encrypted storage bridge for Android: keeps AI keys and the PC pairing key in
- * Android Keystore (AES-256-GCM via BrainPlugin.kt) instead of plain text in
- * localStorage, while keeping synchronous reads via an in-memory cache hydrated
- * at startup. On the PC browser / non-Android builds, localStorage behavior stays
- * unchanged so existing flows and Vitest suites work without Tauri.
+ * Encrypted storage bridge for phones: keeps AI keys and the PC pairing key in
+ * Android Keystore (AES-256-GCM via BrainPlugin.kt), or on the iPhone web app under a
+ * browser-held key (webVault.ts), instead of plain text in localStorage, while keeping
+ * synchronous reads via an in-memory cache hydrated at startup. On the PC browser,
+ * localStorage behavior stays unchanged so existing flows work without Tauri.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { webVaultGet, webVaultPossible, webVaultSet } from './webVault';
 
 export const LINK_STORAGE = 'ultron.phone';
 export const PC_KEYS_STORAGE = 'ultron.phone.pckeys';
@@ -40,7 +41,10 @@ let secretsTouched = false;
 let pcKeysTouched = false;
 let writeChain: Promise<void> = Promise.resolve();
 
-export const useVault = (): boolean => onPhoneApp() && keystoreWritable;
+// The web app's vault counts only once it has been read: until then localStorage is used.
+let webReady = false;
+
+export const useVault = (): boolean => (onPhoneApp() || webReady) && keystoreWritable;
 
 function hasAnyValue(o: Record<string, unknown>): boolean {
   return Object.values(o).some((v) => (Array.isArray(v) ? v.length > 0 : !!v));
@@ -51,7 +55,7 @@ function persistVault(): Promise<void> {
   const data = empty ? '' : JSON.stringify(cache);
   const next = writeChain
     .catch(() => undefined)
-    .then(() => invoke('plugin:ultronbrain|vaultset', { data }).then(() => undefined));
+    .then(() => (webReady ? webVaultSet(data) : invoke('plugin:ultronbrain|vaultset', { data }).then(() => undefined)));
   writeChain = next.catch(() => undefined);
   return next;
 }
@@ -66,14 +70,19 @@ function safeParse<T extends object>(raw: string | null): Partial<T> {
   }
 }
 
-/** Hydrate in-memory secrets from Android Keystore and migrate any legacy plaintext keys out of localStorage. */
-export async function hydrateVault(): Promise<void> {
-  if (!onPhoneApp()) return;
+/**
+ * Hydrate in-memory secrets from the phone's vault and migrate any legacy plaintext keys out of
+ * localStorage. *web*: this is the phone web app (main.tsx says so, before anything is drawn).
+ */
+export async function hydrateVault(web = false): Promise<void> {
+  if (webReady || (!onPhoneApp() && !(web && webVaultPossible()))) return;
   let fromVault: VaultPayload = {};
   try {
-    const res = await invoke<{ data?: string }>('plugin:ultronbrain|vaultget');
-    fromVault = safeParse<VaultPayload>(res?.data ?? '');
+    const data = onPhoneApp() ? (await invoke<{ data?: string }>('plugin:ultronbrain|vaultget'))?.data : await webVaultGet();
+    fromVault = safeParse<VaultPayload>(data ?? '');
+    webReady = !onPhoneApp();
   } catch {
+    if (!onPhoneApp()) return; // storage is blocked or broken: stay with localStorage, and touch nothing
     fromVault = {};
   }
 
@@ -100,8 +109,10 @@ export async function hydrateVault(): Promise<void> {
     }
   }
 
-  if (!secretsTouched) cache.linkSecrets = { ...legacyLinkSecrets, ...(fromVault.linkSecrets ?? {}) };
-  if (!pcKeysTouched) cache.pcKeys = { ...legacyPcKeys, ...(fromVault.pcKeys ?? {}) };
+  // On the web app a plain entry was written after the vault last failed, so it is the newer one.
+  const merge = <T extends object>(plain: T, kept: T | undefined): T => (webReady ? { ...kept, ...plain } : { ...plain, ...kept });
+  if (!secretsTouched) cache.linkSecrets = merge(legacyLinkSecrets, fromVault.linkSecrets);
+  if (!pcKeysTouched) cache.pcKeys = merge(legacyPcKeys, fromVault.pcKeys);
 
   if (hasLegacyLinkSecrets || hasLegacyPcKeys) {
     try {
@@ -212,6 +223,7 @@ export async function clearVaultPcKeys(): Promise<void> {
 export function resetVaultCache(): void {
   cache = { linkSecrets: {}, pcKeys: {} };
   keystoreWritable = true;
+  webReady = false;
   secretsTouched = false;
   pcKeysTouched = false;
   writeChain = Promise.resolve();

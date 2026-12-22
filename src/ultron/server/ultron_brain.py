@@ -17,6 +17,7 @@ import os
 import re
 import smtplib
 import sys
+import threading
 import time
 from datetime import datetime
 from email.header import decode_header, make_header
@@ -136,7 +137,8 @@ def _approves(said: str, question: str) -> bool:
     if _NO.match(said):
         return False
     m = _APPROVE_START.match(said)
-    if not m:
+    # Only a-z is compared below, so a no in another script would be lost.
+    if not m or not said[m.end() :].isascii():
         return False
     asked = set(re.findall(r"[a-z]+", question.lower()))
     if not re.search(rf"\b{re.escape(m[1].lower())}", question.lower()):
@@ -228,9 +230,10 @@ def _unverified_spoken_reply(
         ),
         "",
     )
-    # Only what _approved would act on: a yes, or a yes restating a PC action.
+    # Everything _approved would act on: a yes, or a PC action restated ("close it").
+    say = draft.get("say", "")
     runs = _YES.match(last) or (
-        draft.get("kind") == "pc" and _restates(last, draft.get("say", ""))
+        draft.get("kind") == "pc" and (_approves(last, say) or _restates(last, say))
     )
     if not voice_id.active() or not runs:
         return False
@@ -2895,6 +2898,9 @@ class _ReplyRequest(BaseModel):
     image: str | None = Field(None, max_length=3_000_000)
     # Heard rather than typed: answering a pending action then needs a voice match.
     spoken: bool = False
+    # Made by the phone for each prompt, so it can finish without the stream
+    # and be asked about later (phone_turns).
+    turn_id: str | None = Field(None, max_length=40)
 
 
 # A status frame in the reply stream: ASCII record separator, one JSON line.
@@ -3001,14 +3007,17 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     in so the HUD orb can show thinking effort and tool use.
     """
     _check(request, json_body=True)
-    from ultron.server import push_notify
+    from ultron.server import phone_turns, push_notify
 
     # Only prompts sent from the paired phone need a phone notification. Capture
     # this before streaming: the generator runs after the request may be gone.
     phone_prompt = push_notify.is_phone_request(request)
     started = time.time()
+    broke = False  # an error was turned into a spoken apology
 
     def body():
+        nonlocal broke
+        finished = False  # produced to its end, not stopped or cut off
         from ultron.server import assistant_tools
 
         said = ""  # each sentence is remembered as soon as it's complete
@@ -3049,27 +3058,89 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
                     yield item
                 elif req.events:
                     yield event_frame(item)
+            finished = True
         except Exception as exc:
+            broke = True
             logger.warning("Ultron stream failed: %s", exc)
             if req.events:
                 yield event_frame({"type": "error"})
             yield " Sorry, something went wrong there."
         finally:
             assistant_tools.remember_said(said)
-            if phone_prompt:
+            if phone_prompt and finished:
                 # An approval draft means Ultron is waiting for the user; any
-                # other finished reply just says the work is done.
+                # other finished reply just says the work is done. A reply that
+                # was stopped or failed never says "finished".
                 push_notify.notify_phone_done(
                     full,
                     needs_attention=req.conversation_id in _DRAFTS,
                     started_at=started,
                 )
 
+    chunks = body()
+    if phone_prompt and phone_turns.valid_id(req.turn_id):
+        turn_id = str(req.turn_id)
+        asked = next(
+            (
+                m.get("content")
+                for m in reversed(req.messages)
+                if m.get("role") == "user"
+            ),
+            "",
+        )
+
+        def keep(text: str) -> None:
+            # Same ids as the phone uses, so the pair is stored only once.
+            now = time.time()
+            _add_history(
+                [
+                    {
+                        "id": f"phone-{turn_id}-u",
+                        "ts": started,
+                        "role": "user",
+                        "text": asked,
+                        "from": "phone",
+                    },
+                    {
+                        "id": f"phone-{turn_id}-r",
+                        "ts": now,
+                        "role": "ultron",
+                        "text": text.strip(),
+                        "from": "phone",
+                    },
+                ]
+            )
+
+        chunks = phone_turns.run(
+            turn_id,
+            chunks,
+            is_text=lambda c: not c.startswith(EVENT_MARK),
+            failed=lambda: broke,
+            on_left=keep,
+        )
     return StreamingResponse(
-        body(),
+        chunks,
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+@ultron_router.get("/v1/ultron/reply/status")
+def ultron_reply_status(request: Request, turn_id: str) -> dict[str, Any]:
+    """How a phone prompt is going, for a phone whose stream broke."""
+    _check(request)
+    from ultron.server import phone_turns
+
+    return phone_turns.status(turn_id)
+
+
+@ultron_router.post("/v1/ultron/reply/cancel")
+def ultron_reply_cancel(request: Request, body: dict[str, Any]) -> dict[str, bool]:
+    """The phone's Stop: a broken stream alone no longer stops its prompt."""
+    _check(request, json_body=True)
+    from ultron.server import phone_turns
+
+    return {"stopped": phone_turns.cancel(str(body.get("turn_id") or ""))}
 
 
 class _SpeakRequest(BaseModel):
@@ -3549,9 +3620,21 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
     """Append chat lines (the PC after each reply, the phone when it reconnects).
     Each line has a client-made id, so a retried upload is not stored twice."""
     _check(request, json_body=True)
+    return {"added": _add_history((body.get("entries") or [])[:200])}
+
+
+_HISTORY_LOCK = threading.Lock()
+
+
+def _add_history(entries: list[Any]) -> int:
+    with _HISTORY_LOCK:
+        return _append_history(entries)
+
+
+def _append_history(entries: list[Any]) -> int:
     seen = {e.get("id") for e in _history_tail(2000)}
     added = []
-    for e in (body.get("entries") or [])[:200]:
+    for e in entries:
         if not isinstance(e, dict) or e.get("role") not in ("user", "ultron"):
             continue
         text, eid = e.get("text"), str(e.get("id") or "")[:64]
@@ -3572,7 +3655,7 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.writelines(json.dumps(a, ensure_ascii=False) + "\n" for a in added)
-    return {"added": len(added)}
+    return len(added)
 
 
 @ultron_router.get("/v1/ultron/learned")

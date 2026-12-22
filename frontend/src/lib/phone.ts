@@ -79,6 +79,22 @@ export const onPhone = (): boolean =>
   typeof navigator !== 'undefined' &&
   isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
 
+/** The installable web app in a phone's browser or on its Home Screen: Ultron on an iPhone. */
+export const onWebPhone = (): boolean => onPhone() && !onNativePhone();
+
+/** iPhone or iPad, whose words and limits differ from Android's. */
+export const onApple = (): boolean =>
+  onWebPhone() && (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+/** Opened from the iPhone's Home Screen, where Safari has no working speech recognition. */
+export const onAppleHomeScreen = (): boolean => onApple() && (navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+/** The PC this phone belongs to. The web app only ever talks to the PC that serves it. */
+export const pcAddress = (l: PhoneLink): string => (onWebPhone() ? window.location.origin : l.address);
+/** Set up before: the first screen needn't ask. */
+export const knowsPc = (l: PhoneLink): boolean => !!(onWebPhone() ? l.key : l.address);
+export const isPaired = (l: PhoneLink): boolean => !!(l.key && pcAddress(l));
+
 /** Read a pairing key from the URL fragment: #pair=<key>. */
 export function pairingHashKey(hash: string): string {
   const raw = hash.replace(/^#/, '');
@@ -108,11 +124,12 @@ export function loadLink(): PhoneLink {
     const key = pairingHashKey(window.location.hash);
     if (key) {
       link.key = key;
+      link.standalone = false; // opening the PC's link means: use the PC
       if (!link.address && window.location.origin.startsWith('https://')) {
         link.address = window.location.origin;
       }
       try {
-        localStorage.setItem(LINK, JSON.stringify(link));
+        saveLink(link);
       } catch {
         /* private mode: the key still works for this visit */
       }
@@ -179,7 +196,8 @@ export async function checkLink(): Promise<boolean> {
   }
   const was = synced;
   synced = ok;
-  if (ok && !was && safeAddress) await Promise.all([flushQueue(), copyPcKeys(safeAddress, key, !!paid)]);
+  // The web app's base is '' (same origin), saved address or not.
+  if (ok && !was) await Promise.all([flushQueue(), copyPcKeys(base ?? '', key, !!paid)]);
   return ok;
 }
 
@@ -224,13 +242,14 @@ async function flushQueue(): Promise<void> {
 }
 
 /** Store one exchange in the shared history (or queue it until the PC is back). */
-export async function logTurn(user: string, reply: string): Promise<void> {
+export async function logTurn(user: string, reply: string, turn = ''): Promise<void> {
   const ts = Date.now() / 1000;
   const from = onPhone() ? 'phone' : 'pc';
-  const id = () => `${from}-${crypto.randomUUID()}`;
+  // A turn the PC finished on its own is stored there under the same ids, so it is kept once.
+  const id = (who: string) => `${from}-${turn ? `${turn}-${who}` : crypto.randomUUID()}`;
   const entries: HistoryEntry[] = [
-    { id: id(), ts, role: 'user', text: user, from },
-    { id: id(), ts: ts + 0.001, role: 'ultron', text: reply, from },
+    { id: id('u'), ts, role: 'user', text: user, from },
+    { id: id('r'), ts: ts + 0.001, role: 'ultron', text: reply, from },
   ];
   if (isSynced() && (await postHistory(entries, authHeaders()))) return;
   if (onPhone()) {
@@ -303,6 +322,8 @@ export async function readQr(v: HTMLVideoElement): Promise<string> {
   const g = c.getContext('2d', { willReadFrequently: true })!;
   g.drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, n, n);
   const px = g.getImageData(0, 0, n, n).data;
+  // Safari has no QR reader of its own: this one is loaded when the scanner opens.
+  if (onWebPhone()) return (await import('jsqr')).default(px, n, n, { inversionAttempts: 'dontInvert' })?.data ?? '';
   let gray = '';
   for (let i = 0; i < px.length; i += 4) gray += String.fromCharCode((px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8);
   const r = await invoke<{ text?: string }>('plugin:ultronvoice|qr', { gray: btoa(gray), width: n });

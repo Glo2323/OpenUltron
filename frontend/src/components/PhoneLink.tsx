@@ -1,22 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, Sparkles, X } from 'lucide-react';
 import { cloudNames, pcKeys } from '../lib/brain';
-import { readQr, type PhoneLink } from '../lib/phone';
+import { isPaired, onWebPhone, pcAddress, readQr, type PhoneLink } from '../lib/phone';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
-import { CAM_CSS, openCam } from './PhoneVision';
+import { CAM_CSS, CAMERA_DENIED, openCam } from './PhoneVision';
 
 /** On the PC: the code the phone scans. Dark on white, with the quiet border readers need. */
 export function LinkQr({ address, pairKey }: { address: string; pairKey: string }) {
+  return <QrCode text={linkCode(address, pairKey)} label="QR code that links your phone" />;
+}
+
+export function QrCode({ text, label }: { text: string; label: string }) {
   const path = useMemo(() => {
     try {
-      return qr(linkCode(address, pairKey)).flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join('');
+      return qr(text).flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join('');
     } catch {
       return ''; // a very long PC name: type it in instead
     }
-  }, [address, pairKey]);
+  }, [text]);
   if (!path) return null;
   return (
-    <svg viewBox="0 0 45 45" role="img" aria-label="QR code that links your phone" shapeRendering="crispEdges" style={{ width: 220, maxWidth: '100%', borderRadius: 12, background: '#fff' }}>
+    <svg viewBox="0 0 45 45" role="img" aria-label={label} shapeRendering="crispEdges" style={{ width: 220, maxWidth: '100%', borderRadius: 12, background: '#fff' }}>
       <path d={path} fill="#000" />
     </svg>
   );
@@ -42,7 +46,8 @@ export function PhoneLinkSettings(p: {
   onForget: () => void;
 }) {
   const { link } = p;
-  const paired = !!(link.address && link.key);
+  const paired = isPaired(link);
+  const web = onWebPhone();
   const clouds = cloudNames(link);
   const pc = pcKeys();
   const hasPcKeys = (['nvidia', 'openrouter', 'google', 'claude', 'openai'] as const).some((k) => !!pc[k]) || !!pc.other;
@@ -55,7 +60,7 @@ export function PhoneLinkSettings(p: {
     },
   });
   const saveManual = () => {
-    const res = validateManualLink(link.address, link.key);
+    const res = validateManualLink(pcAddress(link), link.key);
     if ('error' in res) return setLinkError(res.error);
     setLinkError('');
     p.onSave({ ...link, ...res });
@@ -73,7 +78,7 @@ export function PhoneLinkSettings(p: {
         <>
           <p className="jv-hint" role="status">
             {p.linked
-              ? `Linked to ${link.address.replace('https://', '')}. Same brain, tools and chat as your PC.`
+              ? `Linked to ${pcAddress(link).replace('https://', '')}. Same brain, tools and chat as your PC.`
               : paired
                 ? 'Your PC isn’t answering, so Ultron runs on this phone until it does.'
                 : 'On your PC, open Ultron, then Settings, Phone, Pair my phone. Scan the code it shows.'}
@@ -83,10 +88,12 @@ export function PhoneLinkSettings(p: {
           </button>
           <details>
             <summary>Type it in instead</summary>
-            <label>
-              PC address (Tailscale)
-              <input {...field('address')} placeholder="https://my-pc.tail1234.ts.net" autoCapitalize="none" />
-            </label>
+            {!web && (
+              <label>
+                PC address (Tailscale)
+                <input {...field('address')} placeholder="https://my-pc.tail1234.ts.net" autoCapitalize="none" />
+              </label>
+            )}
             <label>
               Pairing key (from the PC)
               <input type="password" {...field('key')} />
@@ -100,7 +107,9 @@ export function PhoneLinkSettings(p: {
       <p className="jv-hint">
         {clouds.length
           ? `Without the PC: ${clouds.join(', ')}${hasPcKeys ? ' (keys copied from your PC)' : ''}.`
-          : 'Without the PC, Ultron needs a free AI key or Gemma on this phone.'}
+          : web
+            ? 'Without the PC, Ultron needs a free OpenRouter or Google key.'
+            : 'Without the PC, Ultron needs a free AI key or Gemma on this phone.'}
       </p>
       <button className="jv-reset jv-go" onClick={p.onSetup}><Sparkles size={18} aria-hidden /> Set up Ultron’s brain</button>
       <details>
@@ -118,6 +127,7 @@ export function PhoneLinkSettings(p: {
           <input {...field('cloudBase')} autoCapitalize="none" />
         </label>
         <button className="jv-reset" onClick={() => p.onSave(link)}>Save</button>
+        {web && <p className="jv-hint">The web app can reach only OpenRouter, Google, Claude and OpenAI by itself. Any other address works through your PC.</p>}
         <p className="jv-hint">Your key stays on this phone and goes only to this address. It may cost you, so it stays off until you switch it on: Set up Ultron’s brain, AI key.</p>
       </details>
     </fieldset>
@@ -147,13 +157,19 @@ export function PhoneScan({ onLink, onExit }: { onLink: (l: { address: string; k
           if (dead) return;
           if (text) {
             const l = readLinkCode(text);
+            // The web app talks only to the PC that serves it.
+            if (l && onWebPhone() && l.address !== window.location.origin) {
+              setNote(`That is another PC’s code. Open ${l.address}/ultron in Safari to use that one.`);
+              await new Promise((r) => setTimeout(r, 1000));
+              continue;
+            }
             if (l) return setFound(l);
             setNote('That isn’t an Ultron code. On your PC: Settings, Phone, Pair my phone.');
           }
           await new Promise((r) => setTimeout(r, 250));
         }
       } catch (e) {
-        if (!dead) setNote((e as Error).name === 'NotAllowedError' ? 'Ultron needs the camera. Allow it in Android Settings, Apps, Ultron, Permissions.' : 'The scanner didn’t start. Choose “Type it in instead”.');
+        if (!dead) setNote((e as Error).name === 'NotAllowedError' ? CAMERA_DENIED() : 'The scanner didn’t start. Choose “Type it in instead”.');
       }
     })();
     return () => {

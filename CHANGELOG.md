@@ -8,7 +8,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+**Spoken approvals and voice ID.** A merge had removed part of the approval check:
+a spoken reply while a PC action waited for approval crashed the request. It is
+restored. The owner check now also covers every phrase that approves an action
+("close it"), not only the ones that start with "yes". `es-toolkit` is updated for
+GHSA-mc5p-3gj7-h877.
+
 ### Added
+
+**The iPhone web app catches up with Android.** The My PC and Activity tabs,
+the humanoid look, QR linking, PC Pilot and its Stop button, and answers, weather,
+news and voice without the PC now work in the web app. Keys on the phone are
+encrypted. Instant commands use links, the web app itself, or Apple Shortcuts you
+add once. A prompt sent from the phone now goes on when the iPhone is locked: the
+app asks the PC afterwards whether it is done, failed or was stopped. The installed
+app opens offline. [What still differs](docs/user-guide/iphone-parity.md).
 
 **Phone notifications when Ultron finishes (`push_notify`).** Settings → Phone on
 the paired phone has **Notify me when Ultron is done**. It uses the browser's free
@@ -63,8 +79,8 @@ and stores it on the phone. Phones get a compact HUD and skip the desktop
 bundle (lazy-loaded app + on-demand asset caching). **Stop PC actions** on the
 phone calls `POST /v1/ultron/pilot/stop`, which discards pending approvals,
 switches Pilot off and signals the active run to stop before its next action.
-The standalone native shell keeps its cloud-key fallback; the browser web app
-pairs with the PC instead.
+Without the PC, the web app also answers with your own OpenRouter, Google, Claude
+or OpenAI key, like the Android app does.
 
 **Faster local replies.** The local fallback now answers without Qwen's hidden
 thinking (`reasoning_effort: none` — short replies went from tens of seconds to

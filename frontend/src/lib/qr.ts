@@ -34,6 +34,11 @@ export function parseTailnetAddress(raw: string): string | null {
 
 /** The link inside a scanned code, or null. Only a PC on a tailnet (https, *.ts.net) counts. */
 export function readLinkCode(text: string): { address: string; key: string } | null {
+  const setup = text.match(/^(https:\/\/[^/?#]+)\/ultron#pair=([A-Za-z0-9_-]{16,64})$/); // the iPhone's code
+  if (setup) {
+    const address = parseTailnetAddress(setup[1]);
+    return address ? { address, key: setup[2] } : null;
+  }
   if (!text.startsWith(PREFIX)) return null;
   const rest = text.slice(PREFIX.length);
   const hash = rest.indexOf('#');
