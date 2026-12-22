@@ -424,7 +424,7 @@ Logs: `~/.openjarvis/desktop.log` (orb) and `~/.openjarvis/server.log` (server).
 <a id="is-it-really-free"></a>
 **Is it really free?** Yes. NVIDIA and OpenRouter both offer free, rate-limited tiers, and Ollama is free and fully local. You never need a credit card to run Ultron. Pilot uses the same free key as the assistant, so there's no extra account.
 
-**Is there an iPhone app, or a Play Store version?** Not yet. The Android app is a download from this repo while we test it.
+**Is there an iPhone app, or a Play Store version?** On an iPhone, Ultron is a web app: your PC serves it over Tailscale and you add it to the Home Screen. [What it can and can't do there](docs/user-guide/iphone-parity.md). There is no App Store or Play Store version yet; the Android app is a download from this repo while we test it.
 
 **Do I need the PC to use the phone app?** No. It works alone with a free key, or offline with Gemma. Linking a PC adds the PC's tools, such as your calendar and Gmail.
 

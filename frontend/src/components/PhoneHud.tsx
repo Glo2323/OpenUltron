@@ -43,7 +43,12 @@ export function PhoneHud(p: {
   waking: boolean; // the humanoid is loading
   vision: boolean;
   pilot: boolean;
-  pilotCard: 'old' | 'off' | 'ready' | null; // the pop-up at every switch-on
+  pilotNote: string; // web app: what Pilot is doing on the PC
+  pilotCard: 'old' | 'off' | 'ready' | 'unlinked' | null; // the pop-up at every switch-on
+  web: boolean; // the installable web app (iPhone), not the Android app
+  tap: { label: string; href: string } | null; // what an iPhone does only when you tap it
+  onStopPc: () => void;
+  onLink: () => void;
   onPilot: () => void;
   onPilotCard: (next: 'close' | 'start' | 'coffee') => void;
   draft: string;
@@ -125,10 +130,25 @@ export function PhoneHud(p: {
         </section>
       )}
 
+      {(p.tap || (p.web && p.pilot)) && !p.vision && (
+        <div className="ph-acts">
+          {p.tap && (
+            <a className="ph-tap" href={p.tap.href} {...(p.tap.href.startsWith('https://') ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>
+              {p.tap.label}
+            </a>
+          )}
+          {p.web && p.pilot && (
+            <button className="ph-stop" onClick={p.onStopPc}>
+              <Square size={15} aria-hidden /> Stop PC actions{p.pilotNote && p.pilotNote !== 'ready' ? ` · ${p.pilotNote.slice(0, 28)}` : ''}
+            </button>
+          )}
+        </div>
+      )}
+
       {!talked && !p.vision && (
         <div className="ph-ideas">
           <button onClick={p.onVision}><Camera size={16} aria-hidden /> Ask about what you see</button>
-          <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> Pilot: I use your phone for you</button>
+          <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> {p.web ? 'Pilot: I use your PC for you' : 'Pilot: I use your phone for you'}</button>
           {IDEAS.map((i) => <button key={i} onClick={() => p.onAsk(i)}>{i}</button>)}
         </div>
       )}
@@ -178,7 +198,20 @@ export function PhoneHud(p: {
         </div>
       )}
 
-      {p.pilotCard && (
+      {p.pilotCard === 'unlinked' && (
+        <div className="ph-scrim" onClick={() => p.onPilotCard('close')}>
+          <section className="ph-sheet ph-pilot" role="dialog" aria-label="Pilot" onClick={(e) => e.stopPropagation()}>
+            <header>
+              <h2>Pilot uses your PC for you</h2>
+              <button className="ph-ico" onClick={() => p.onPilotCard('close')} aria-label="Close"><X size={22} /></button>
+            </header>
+            <p>Your PC isn’t linked right now. Link it, and you can tell Ultron from here what to do there.</p>
+            <p className="ph-fine">Apple lets no app tap or type in other apps, so Pilot can’t use this phone’s own apps.</p>
+            <button className="ph-start" onClick={p.onLink}>Open Settings</button>
+          </section>
+        </div>
+      )}
+      {p.pilotCard && p.pilotCard !== 'unlinked' && (
         <div className="ph-scrim" onClick={() => p.onPilotCard('close')}>
           <section className="ph-sheet ph-pilot" role="dialog" aria-label="Pilot" onClick={(e) => e.stopPropagation()}>
             <header>
@@ -259,6 +292,11 @@ const CSS = `
 .ph-note{margin:14px 0 0;padding:10px 16px;border-radius:16px;background:var(--glass);font-size:14px;line-height:1.45;color:var(--text)}
 .ph-ideas{flex:none;display:flex;gap:8px;overflow-x:auto;padding:0 16px 14px;scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding:16px}
 .ph-ideas button,.pv-asks button{flex:none;display:inline-flex;align-items:center;gap:8px;height:48px;padding:0 18px;border:1px solid var(--edge);border-radius:24px;background:var(--glass);color:var(--text);font:400 15px "Geist Variable",sans-serif;scroll-snap-align:start}
+.ph-acts{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding:0 16px 14px}
+.ph-tap,.ph-stop{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;border:0;border-radius:24px;background:var(--text);color:#1a0505;font:600 16px "Geist Variable",sans-serif;text-decoration:none}
+.ph-stop{border:1px solid #ff5a4d;background:rgba(255,60,50,.22);color:#fff}
+.ph-body .ph-stop{flex:none;margin-top:12px}
+.ph-job{flex:none;margin:0;padding:12px 16px;border-radius:18px;background:rgba(255,255,255,.06);font-size:15px;line-height:1.45}.ph-job small{display:block;margin-top:4px;font-size:13px;color:var(--muted)}
 .ph-dock{flex:none;display:flex;align-items:center;gap:4px;margin:0 14px 6px;padding:7px;border-radius:36px;background:var(--glass);backdrop-filter:blur(22px) saturate(1.5);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 1px var(--edge),0 12px 40px rgba(0,0,0,.5)}
 .ph-dock::before{content:"";position:absolute;inset:-14px 6%;z-index:-1;border-radius:50px;background:linear-gradient(90deg,var(--acc),var(--warm),var(--acc)) 0/200% 100%;filter:blur(24px);opacity:.16;transition:opacity .5s;animation:ph-flow 5s linear infinite}
 .ph-dock-listening::before,.ph-dock-speaking::before{opacity:.45}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { X } from 'lucide-react';
-import { isBlack, type Cam } from '../lib/phone';
+import { isBlack, onApple, onWebPhone, type Cam } from '../lib/phone';
 import { visionFrame } from './VisionMode';
 
 /**
@@ -16,6 +16,13 @@ const ASKS: [string, string][] = [
   ['Fix my plant', 'Look at this plant. Which pest, disease or problem do you see, and how do I fix it?'],
 ];
 const BOTH_FAILED = 'This phone can’t run both cameras at once, so I’m using the back one.';
+
+export const CAMERA_DENIED = (): string =>
+  onApple()
+    ? 'Ultron needs the camera. Close Ultron, open it again and tap Allow when your iPhone asks. If it doesn’t ask: Settings, Apps, Safari, Camera.'
+    : onWebPhone()
+      ? 'Ultron needs the camera. Allow it for this page in your browser’s settings.'
+      : 'Ultron needs the camera. Allow it in Android Settings, Apps, Ultron, Permissions.';
 
 const halt = (s: MediaStream) => s.getTracks().forEach((t) => t.stop());
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -123,7 +130,7 @@ export function PhoneVision({ cam, onCam, onExit, onAsk }: { cam: Cam; onCam: (c
         const name = (e as Error).name;
         setNote(
           name === 'NotAllowedError'
-            ? 'Ultron needs the camera. Allow it in Android Settings, Apps, Ultron, Permissions.'
+            ? CAMERA_DENIED()
             : name === 'OverconstrainedError' || name === 'NotFoundError'
               ? `This phone has no ${cam === 'front' ? 'front' : 'back'} camera.`
               : 'The camera didn’t start. Close other camera apps and try again.',

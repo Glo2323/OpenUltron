@@ -37,3 +37,31 @@ def test_a_yes_with_a_no_in_any_language_approves_nothing(said, asked):
 @pytest.mark.parametrize("said", ["yes", "Yes, delete it", "okay, click delete"])
 def test_a_plain_yes_still_works(said):
     assert approves(said, DELETE)
+
+
+@pytest.mark.parametrize(
+    ("said", "asked"),
+    [("click delete नहीं", DELETE), ("close it не надо", "Say yes to close it.")],
+)
+def test_a_restated_action_with_a_no_in_any_language_approves_nothing(said, asked):
+    assert not brain._approves(said, asked)
+
+
+@pytest.mark.parametrize("said", ["yes", "close it", "yes, close the calculator"])
+def test_every_spoken_approval_needs_the_owners_voice(monkeypatch, said):
+    import time
+
+    from ultron import voice_id
+
+    draft = {
+        "ts": time.time(),
+        "kind": "pc",
+        "say": "I'm about to close Calculator. Say yes to close it.",
+    }
+    monkeypatch.setattr(voice_id, "active", lambda: True)
+    monkeypatch.setattr(brain, "_DRAFTS", {"c": draft})
+    monkeypatch.setattr(brain, "_OWNER_MATCH", {})
+    assert brain._approves(said, draft["say"])
+    asked = [{"role": "user", "content": said}]
+    assert brain._unverified_spoken_reply("c", True, asked)
+    assert not brain._unverified_spoken_reply("c", False, asked)  # typed

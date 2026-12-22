@@ -4,7 +4,8 @@
  * One that fails hands over to the next, which on the PC is OmniRoute's job.
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { withImage, type PhoneLink } from './phone';
+import { onWebPhone, withImage, type PhoneLink } from './phone';
+import WEB_HOSTS from './webHosts.json';
 import { clearVaultPcKeys, readVaultPcKeys, writeVaultPcKeys, type VaultPcKeys } from './vault';
 
 type Msg = { role: string; content: string };
@@ -59,6 +60,21 @@ const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; see
     more: { reasoning_effort: 'none' },
   },
 };
+
+/**
+ * Can this phone ask *base* itself? The native app can ask any. The web app only those that
+ * accept calls from web pages (NVIDIA doesn't) and that the PC's security headers let through:
+ * webHosts.json, the same list as WEB_APP_HOSTS in src/ultron/server/middleware.py.
+ */
+export function reachable(base: string): boolean {
+  if (!onWebPhone()) return true;
+  try {
+    return WEB_HOSTS.includes(new URL(base).origin);
+  } catch {
+    return false;
+  }
+}
+export const usable = (p: Provider): boolean => reachable(CLOUDS[p].base);
 
 // ----------------------------------------------------- the PC's keys on the phone
 export function pcKeys(): AiKeys {
@@ -120,6 +136,7 @@ export const cloudNames = (link: PhoneLink, pc: AiKeys = pcKeys()): string[] => 
 export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: string | null, gemma: boolean, extra: object = {}, pilot = false): Route[] {
   const cloud: Route[] = [];
   const add = (name: string, o: Other, more: object = {}) => {
+    if (!reachable(o.base)) return;
     const body: Record<string, unknown> = { ...extra, ...more, model: o.model, messages: withImage(messages, image) };
     if (/^https:\/\/api\.(anthropic|openai)\.com\//.test(o.base)) {
       // Their new models refuse a temperature, and count silent thinking as length.
@@ -195,7 +212,10 @@ async function* native(command: string, args: object, signal: AbortSignal): Asyn
 const NO_CORS = /^https:\/\/(integrate\.api\.nvidia\.com|api\.anthropic\.com|api\.z\.ai)\//; // refuse web pages
 
 async function* web(url: string, key: string, body: string, signal: AbortSignal): AsyncGenerator<string> {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body, signal });
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
+  // Anthropic answers web pages only when they say the key is the user's own, as it is here.
+  if (url.startsWith('https://api.anthropic.com/')) headers['anthropic-dangerous-direct-browser-access'] = 'true';
+  const r = await fetch(url, { method: 'POST', headers, body, signal });
   if (!r.ok || !r.body) throw new Error(String(r.status));
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
@@ -228,7 +248,7 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
   const both = AbortSignal.any([signal, quiet.signal]);
   const body = JSON.stringify({ ...route.body, stream: true });
   try {
-    for await (const line of NO_CORS.test(route.url)
+    for await (const line of NO_CORS.test(route.url) && !onWebPhone()
       ? native('cloud', { url: route.url, key: route.key, body }, both)
       : web(route.url, route.key, body, both)) {
       const text = sseText(line);
@@ -259,6 +279,7 @@ export function why(name: string, e: unknown): string {
 
 /** Try a new key with a tiny question. Returns '' when it works, else what to do. */
 export async function tryKey(link: PhoneLink, p: Provider, key: string): Promise<string> {
+  if (!usable(p)) return `${CLOUDS[p].name} doesn’t accept calls from a web app, so this iPhone can use it only through your PC. Add a free OpenRouter or Google key instead.`;
   const ask = [{ role: 'user', content: 'Say OK.' }];
   const [route] = routes({ ...link, cloudKey: '', nvidia: '', openrouter: '', google: '', claude: '', openai: '', [p]: key, off: [], paid: FREE.includes(p) ? '' : (p as Paid) }, {}, ask, null, false, { max_tokens: 8 });
   try {
@@ -272,8 +293,8 @@ export async function tryKey(link: PhoneLink, p: Provider, key: string): Promise
 
 // ---------------------------------------------------------------------- gemma
 export type GemmaState = { state: 'none' | 'loading' | 'waiting' | 'checking' | 'ready' | 'failed'; done: number; lowMemory: boolean };
-export const gemmaState = (): Promise<GemmaState> =>
-  invoke<GemmaState>('plugin:ultronbrain|gemmastatus').catch(() => ({ state: 'none', done: 0, lowMemory: false }) as GemmaState);
+export const gemmaState = async (): Promise<GemmaState> =>
+  onWebPhone() ? { state: 'none', done: 0, lowMemory: false } : invoke<GemmaState>('plugin:ultronbrain|gemmastatus').catch(() => ({ state: 'none', done: 0, lowMemory: false }) as GemmaState);
 /** Load Gemma before you ask, when it is the one that will answer. */
 export async function warmGemma(link: PhoneLink): Promise<void> {
   const g = await gemmaState();
@@ -282,5 +303,24 @@ export async function warmGemma(link: PhoneLink): Promise<void> {
 }
 export const gemmaGet = (): Promise<void> => invoke('plugin:ultronbrain|gemmaget');
 export const gemmaDelete = (): Promise<void> => invoke('plugin:ultronbrain|gemmadelete');
-export const openKeyPage = (page: Provider | 'star'): Promise<void> => invoke('plugin:ultronbrain|open', { page });
-export const pasteKey = async (): Promise<string> => (await invoke<{ text?: string }>('plugin:ultronbrain|paste')).text ?? '';
+/** The same pages as PAGES in BrainPlugin.kt, for the web app. */
+const KEY_PAGES: Record<Provider | 'star', string> = {
+  openrouter: 'https://openrouter.ai/settings/keys',
+  nvidia: 'https://build.nvidia.com/settings/api-keys',
+  google: 'https://aistudio.google.com/apikey',
+  claude: 'https://platform.claude.com/settings/keys',
+  openai: 'https://platform.openai.com/api-keys',
+  star: 'https://github.com/codeWithNitish01/OpenUltron',
+};
+export async function openKeyPage(page: Provider | 'star'): Promise<void> {
+  if (onWebPhone()) return void window.open(KEY_PAGES[page], '_blank', 'noopener');
+  await invoke('plugin:ultronbrain|open', { page });
+}
+export async function pasteKey(): Promise<string> {
+  if (!onWebPhone()) return (await invoke<{ text?: string }>('plugin:ultronbrain|paste')).text ?? '';
+  try {
+    return await navigator.clipboard.readText(); // Safari shows its own Paste button first
+  } catch {
+    throw new Error('Nothing was pasted. Tap “Paste” when your phone asks, or paste the key into the box below.');
+  }
+}

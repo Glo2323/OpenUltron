@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { initApiBase } from './lib/api';
-import { onPhone } from './lib/phone';
+import { onPhone, onWebPhone } from './lib/phone';
+import { hydrateVault } from './lib/vault';
 import { initAnalytics } from './lib/analytics';
 import './index.css';
 
@@ -35,8 +36,9 @@ applyTheme();
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures ULTRON_PORT is defined in one place (the Rust backend).
-// In non-Tauri environments this is a no-op.
-initApiBase().finally(() => {
+// In non-Tauri environments this is a no-op. The phone web app's keys are unlocked first
+// too: the first screen depends on whether this phone is paired.
+Promise.all([initApiBase(), onWebPhone() ? hydrateVault(true) : undefined]).finally(() => {
   // Kick off analytics init in the background — it's never awaited so
   // a slow/failed identity fetch never delays UI render.
   void initAnalytics();

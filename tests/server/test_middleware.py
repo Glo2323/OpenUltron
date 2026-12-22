@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
+import json
+import pathlib
 from unittest.mock import patch
 
-from ultron.server.middleware import SECURITY_HEADERS, create_security_middleware
+import pytest
+
+from ultron.server.middleware import (
+    SECURITY_HEADERS,
+    WEB_APP_HOSTS,
+    create_security_middleware,
+)
+
+
+@pytest.fixture
+def client():
+    fastapi = pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    app = fastapi.FastAPI()
+    app.add_middleware(create_security_middleware())
+
+    @app.get("/{path:path}")
+    def page(path: str) -> dict:
+        return {"path": path}
+
+    return TestClient(app)
 
 
 class TestSecurityHeaders:
@@ -134,7 +157,31 @@ class TestSpeechHeaders:
         assert "microphone=(self)" in policy
         assert "microphone=()" not in policy
 
-    def test_camera_and_geolocation_stay_blocked(self):
+    def test_camera_only_for_same_origin_and_no_geolocation(self):
+        """Vision mode and the phone's QR scanner need the camera here."""
         policy = SECURITY_HEADERS["Permissions-Policy"]
-        assert "camera=()" in policy
+        assert "camera=(self)" in policy
         assert "geolocation=()" in policy
+
+
+class TestPhoneWebAppHeaders:
+    """The phone web app is a page of this server, so these headers bind it."""
+
+    def test_connects_only_to_the_listed_hosts(self):
+        csp = SECURITY_HEADERS["Content-Security-Policy"]
+        connect = next(p for p in csp.split("; ") if p.startswith("connect-src "))
+        assert connect.split()[1:] == ["'self'", *WEB_APP_HOSTS]
+        assert all(h.startswith("https://") and "*" not in h for h in WEB_APP_HOSTS)
+
+    def test_same_hosts_as_the_frontend(self):
+        path = pathlib.Path(__file__).parents[2] / "frontend/src/lib/webHosts.json"
+        assert json.loads(path.read_text(encoding="utf-8")) == list(WEB_APP_HOSTS)
+
+    def test_only_the_humanoid_may_be_framed(self, client):
+        page = client.get("/test").headers
+        assert page["X-Frame-Options"] == "DENY"
+        humanoid = client.get("/sentinel/index.html").headers
+        assert humanoid["X-Frame-Options"] == "SAMEORIGIN"
+        assert "frame-ancestors 'self'" in humanoid["Content-Security-Policy"]
+        # It runs code from a CDN: it must not be able to reach this server.
+        assert "'self'" not in humanoid["Content-Security-Policy"].split("frame-anc")[0]

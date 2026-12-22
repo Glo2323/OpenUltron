@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Check, KeyRound, Monitor, Smartphone, X } from 'lucide-react';
-import { cloudNames, copyPcKeys, errorText, forgetPaidPcKeys, FREE, gemmaDelete, gemmaGet, gemmaState, keyOwner, openKeyPage, pasteKey, pcKeys, tryKey, type GemmaState, type Paid, type Provider } from '../lib/brain';
-import type { PhoneLink } from '../lib/phone';
+import { cloudNames, copyPcKeys, errorText, forgetPaidPcKeys, FREE, gemmaDelete, gemmaGet, gemmaState, keyOwner, openKeyPage, pasteKey, pcKeys, tryKey, usable, type GemmaState, type Paid, type Provider } from '../lib/brain';
+import { isPaired, onWebPhone, type PhoneLink } from '../lib/phone';
 
 export type SetupStep = 'start' | 'key' | 'gemma';
 const NAMES: Record<Provider, string> = { openrouter: 'OpenRouter', nvidia: 'NVIDIA', google: 'Google', claude: 'Claude', openai: 'OpenAI' };
@@ -19,12 +19,14 @@ const MAKE: Record<Provider, string> = { openrouter: 'Create Key', nvidia: 'Gene
 export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: SetupStep) => void; onSave: (l: PhoneLink) => void; onScan: () => void; onClose: () => void }) {
   const { link, step, onStep: setStep } = p;
   const [gemma, setGemma] = useState<GemmaState | null>(null);
+  const web = onWebPhone();
   useEffect(() => {
+    if (web) return; // Gemma needs the Android app
     const look = () => void gemmaState().then(setGemma);
     look();
     const id = setInterval(look, 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [web]);
   const clouds = cloudNames(link);
   const ready = clouds.length > 0 || gemma?.state === 'ready';
   return (
@@ -36,19 +38,21 @@ export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: Se
       {step === 'start' && (
         <>
           <h2>How should I think?</h2>
-          <p>Pick one. Each has a free way, and you can add the others later.</p>
+          <p>Pick one. Each has a free way, and you can add {web ? 'the other' : 'the others'} later.</p>
           <button className="pu-way" onClick={p.onScan}>
             <Monitor size={26} aria-hidden />
             <span><b>Link my PC</b><small>Already use Ultron there? Scan its code. Your AI keys and OmniRoute come along.</small></span>
           </button>
           <button className="pu-way" onClick={() => setStep('key')}>
             {clouds.length ? <Check size={26} aria-hidden /> : <KeyRound size={26} aria-hidden />}
-            <span><b>AI key</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : 'Free from OpenRouter, NVIDIA or Google. Or your own Claude or OpenAI.'}</small></span>
+            <span><b>AI key</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : web ? 'Free from OpenRouter or Google. Or your own Claude or OpenAI.' : 'Free from OpenRouter, NVIDIA or Google. Or your own Claude or OpenAI.'}</small></span>
           </button>
-          <button className="pu-way" onClick={() => setStep('gemma')}>
-            {gemma?.state === 'ready' ? <Check size={26} aria-hidden /> : <Smartphone size={26} aria-hidden />}
-            <span><b>On this phone</b><small>{gemma?.state === 'ready' ? 'Ready: Google Gemma' : 'Google Gemma. No key, private, works offline. 2.5 GB.'}</small></span>
-          </button>
+          {!web && (
+            <button className="pu-way" onClick={() => setStep('gemma')}>
+              {gemma?.state === 'ready' ? <Check size={26} aria-hidden /> : <Smartphone size={26} aria-hidden />}
+              <span><b>On this phone</b><small>{gemma?.state === 'ready' ? 'Ready: Google Gemma' : 'Google Gemma. No key, private, works offline. 2.5 GB.'}</small></span>
+            </button>
+          )}
           <button className={ready ? 'jv-reset jv-go' : 'jv-reset'} onClick={p.onClose}>{ready ? 'Done' : 'Later'}</button>
         </>
       )}
@@ -101,11 +105,11 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
     const hasOwn = b === 'other' ? !!link.cloudKey : !!link[b];
     const hasCopied = b === 'other' ? !!cur.other : !!cur[b];
     if (!hasOwn && !hasCopied) {
-      if (!link.address || !link.key) {
+      if (!isPaired(link)) {
         return setPaidNote('Link your PC first to copy its key, or add one below.');
       }
       setPaidBusy(true);
-      const ok = await copyPcKeys(link.address, link.key, true);
+      const ok = await copyPcKeys(onWebPhone() ? '' : link.address, link.key, true);
       setPaidBusy(false);
       const latest = pcKeys();
       const copied = ok && (b === 'other' ? !!latest.other : !!latest[b]);
@@ -129,6 +133,12 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
         const has = hasCopied || pcHasAvail;
         if (b === 'other' && !has) return null; // added under Settings, "Use another AI"
         const name = b === 'other' ? 'Another AI' : NAMES[b];
+        if (b !== 'other' && !usable(b))
+          return (
+            <section key={b} className="pu-ai" aria-label={name}>
+              <div><p><b>{name}</b><small>Only through your linked PC. It doesn’t accept calls from a web app.</small></p></div>
+            </section>
+          );
         const on = hasCopied && (free ? !link.off.includes(b as Provider) : link.paid === b);
         const keySource = mine ? 'Key added' : pc[b] ? 'Key from your PC' : 'Key on your PC';
         return (
