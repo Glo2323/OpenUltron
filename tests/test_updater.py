@@ -15,7 +15,14 @@ import pytest
 
 from ultron import updater
 
-needs_fakes = pytest.mark.skipif(os.name == "nt", reason="the fakes are shell scripts")
+# Stands in for uv and npm: notes the call, and fails when told to.
+FAKE = """
+import pathlib, sys
+tmp, name, *args = sys.argv[1:]
+with open(pathlib.Path(tmp, "calls"), "a") as f:
+    print(name, *args, file=f)
+sys.exit(pathlib.Path(tmp, name + "-fails").exists())
+"""
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -46,39 +53,50 @@ def repos(tmp_path, monkeypatch):
     _git(tmp_path, "clone", "-q", str(published), str(installed))
     (installed / "frontend" / "node_modules").mkdir()
 
-    if os.name == "nt":  # the fakes below are shell scripts; preflight needs none
-        monkeypatch.setattr(updater, "find_uv", lambda: "uv")
-        return published, installed
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    fake = bin_dir / "fake.py"
+    fake.write_text(FAKE)
     for name in ("uv", "npm"):
-        script = bin_dir / name
-        script.write_text(
-            f'#!/bin/sh\necho "{name} $*" >> "{tmp_path}/calls"\n'
-            f'[ ! -e "{tmp_path}/{name}-fails" ]\n'
-        )
-        script.chmod(0o755)
+        call = f'"{sys.executable}" "{fake}" "{tmp_path}" {name}'
+        if os.name == "nt":
+            (bin_dir / f"{name}.cmd").write_text(f"@{call} %*\n")
+        else:
+            (bin_dir / name).write_text(f'#!/bin/sh\nexec {call} "$@"\n')
+            (bin_dir / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     return published, installed
 
 
-def _update(tmp_path: Path, installed: Path, *extra: str) -> dict:
+def _release(published: Path, installed: Path, **files: str) -> str:
+    """Publish a release and check it, as the desktop app does before it closes."""
+    sha = _commit(published, **files)
+    updater.preflight(installed, sha)
+    return sha
+
+
+def _update(tmp_path: Path, installed: Path, sha: str, *extra: str) -> dict:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
+    back = tmp_path / "relaunched"
     proc = subprocess.run(
         [sys.executable, "-I", updater.__file__, "--root", str(installed)]
-        + ["--prefix", "/venv", "--python", "/venv/python", "--home", str(home)]
-        + ["--version", "1.2.0", "--relaunch=touch"]
-        + [f"--relaunch={tmp_path}/relaunched", *extra],
+        + ["--prefix", "venv", "--python", "venv-python", "--home", str(home)]
+        + ["--version", "1.2.0", "--sha", sha, f"--relaunch={sys.executable}"]
+        + ["--relaunch=-c", f"--relaunch=open({str(back)!r}, 'w').close()", *extra],
         capture_output=True,
         text=True,
     )
-    for _ in range(50):
-        if (tmp_path / "relaunched").exists():
-            break
-        time.sleep(0.1)
-    assert (tmp_path / "relaunched").exists(), proc.stderr
+    assert _appears(back), proc.stdout + proc.stderr
     return json.loads((home / "update-status.json").read_text())
+
+
+def _appears(path: Path) -> bool:
+    for _ in range(100):
+        if path.exists():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _calls(tmp_path: Path) -> list[str]:
@@ -102,14 +120,14 @@ def test_uncommitted_changes_are_named(repos):
     _, installed = repos
     (installed / "app").write_text("mine")
     with pytest.raises(updater.UpdateError, match="not committed(.|\n)*app"):
-        updater.preflight(installed)
+        updater.preflight(installed, "a" * 40)
 
 
 def test_own_commits_block_the_update(repos):
     published, installed = repos
     sha = _commit(published, app="new")
     _commit(installed, other="mine")
-    with pytest.raises(updater.UpdateError, match="has commits that are not on"):
+    with pytest.raises(updater.UpdateError, match="not in the release"):
         updater.preflight(installed, sha)
 
 
@@ -137,6 +155,19 @@ def test_a_token_in_the_remote_address_is_not_shown(repos, monkeypatch):
     assert "secret" not in str(exc.value)
 
 
+def test_already_past_the_release_but_without_it(repos):
+    """A release made from a side branch can't be reached by moving forward."""
+    published, installed = repos
+    _git(published, "checkout", "-q", "-b", "side")
+    sha = _commit(published, side="release")
+    _git(published, "checkout", "-q", "main")
+    _commit(published, app="newer")
+    _git(installed, "pull", "-q")
+    _git(published, "merge", "-q", "--no-edit", "side")
+    with pytest.raises(updater.UpdateError, match="not in the release"):
+        updater.preflight(installed, sha)
+
+
 def test_untracked_file_in_the_way(repos):
     published, installed = repos
     sha = _commit(published, added="theirs")
@@ -156,89 +187,99 @@ def test_not_on_a_branch(repos):
 # -- the update --------------------------------------------------------------------
 
 
-@needs_fakes
 def test_updates_and_starts_ultron_again(tmp_path, repos):
     published, installed = repos
-    sha = _commit(published, app="new")
-    status = _update(tmp_path, installed, "--sync-arg=--extra", "--sync-arg=desktop")
+    sha = _release(published, installed, app="new")
+    status = _update(
+        tmp_path, installed, sha, "--sync-arg=--extra", "--sync-arg=desktop"
+    )
     assert status["ok"] is True and status["seen"] is False
     assert _git(installed, "rev-parse", "HEAD") == sha
     assert _calls(tmp_path) == [
-        "uv sync --python /venv/python --inexact --reinstall-package openjarvis "
+        "uv sync --python venv-python --inexact --reinstall-package openjarvis "
         "--extra desktop"
     ]
 
 
-@needs_fakes
 def test_hud_packages_follow_the_lock_file(tmp_path, repos):
     published, installed = repos
-    _commit(published, **{"frontend__package-lock.json": "new"})
-    assert _update(tmp_path, installed)["ok"]
+    sha = _release(published, installed, **{"frontend__package-lock.json": "new"})
+    assert _update(tmp_path, installed, sha)["ok"]
     assert _calls(tmp_path)[1:] == ["npm install --no-save --no-audit --no-fund"]
 
 
-@needs_fakes
 def test_phone_app_is_rebuilt_only_where_it_was_built(tmp_path, repos):
     published, installed = repos
     static = installed / "src/ultron/server/static"
     static.mkdir(parents=True)
     (static / "index.html").write_text("built")
-    _commit(published, frontend__page="new")
-    assert _update(tmp_path, installed)["ok"]
+    sha = _release(published, installed, frontend__page="new")
+    assert _update(tmp_path, installed, sha)["ok"]
     assert _calls(tmp_path)[1:] == ["npm run build"]
 
 
-@needs_fakes
+def test_installs_the_release_and_nothing_newer(tmp_path, repos):
+    published, installed = repos
+    sha = _commit(published, app="new")
+    _commit(published, app="unreleased")
+    updater.preflight(installed, sha)
+    assert _update(tmp_path, installed, sha)["ok"]
+    assert _git(installed, "rev-parse", "HEAD") == sha
+    assert (installed / "app").read_text() == "new"
+    # The next release still installs from there.
+    later = _release(published, installed, app="newer")
+    assert _update(tmp_path, installed, later)["ok"]
+    assert _git(installed, "rev-parse", "HEAD") == later
+
+
 @pytest.mark.parametrize("broken", ["uv", "npm"])
 def test_a_failed_step_goes_back_to_the_old_version(tmp_path, repos, broken):
     published, installed = repos
     before = _git(installed, "rev-parse", "HEAD")
-    _commit(published, app="new", **{"frontend__package-lock.json": "new"})
+    sha = _release(
+        published, installed, app="new", **{"frontend__package-lock.json": "new"}
+    )
     (tmp_path / f"{broken}-fails").touch()
-    status = _update(tmp_path, installed)
+    status = _update(tmp_path, installed, sha)
     assert status["ok"] is False and "failed" in status["message"]
     assert _git(installed, "rev-parse", "HEAD") == before
     assert (installed / "app").read_text() == "old"
 
 
-@needs_fakes
 def test_changes_made_meanwhile_are_kept(tmp_path, repos):
     published, installed = repos
-    _commit(published, app="new")
+    sha = _release(published, installed, app="new")
     (installed / "app").write_text("mine")
-    status = _update(tmp_path, installed)
+    status = _update(tmp_path, installed, sha)
     assert status["ok"] is False
     assert (installed / "app").read_text() == "mine"
     assert _calls(tmp_path) == []
 
 
-@needs_fakes
 def test_build_output_does_not_block_updates(tmp_path, repos):
     published, installed = repos
     info = "frontend__tsconfig.tsbuildinfo"
     _commit(published, **{info: "one"})
     _git(installed, "pull", "-q")
     (installed / info.replace("__", "/")).write_text("rewritten by npm run build")
-    sha = _commit(published, **{info: "two"})
-    updater.preflight(installed, sha)
-    assert _update(tmp_path, installed)["ok"]
+    sha = _release(published, installed, **{info: "two"})
+    assert _update(tmp_path, installed, sha)["ok"]
     assert _git(installed, "rev-parse", "HEAD") == sha
 
 
-@needs_fakes
 def test_waits_for_the_app_to_close(tmp_path, repos):
     published, installed = repos
-    _commit(published, app="new")
-    app = subprocess.Popen(["sleep", "1"])
+    sha = _release(published, installed, app="new")
+    app = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"])
     threading.Thread(target=app.wait, daemon=True).start()
     start = time.time()
-    assert _update(tmp_path, installed, f"--wait-pid={app.pid}")["ok"]
+    assert _update(tmp_path, installed, sha, f"--wait-pid={app.pid}")["ok"]
     assert time.time() - start >= 0.8
 
 
 @pytest.mark.skipif(not shutil.which("uv"), reason="needs uv")
 def test_with_the_real_uv(tmp_path):
-    """Also on Windows: wait for the app, pull, sync its environment, start it again."""
+    """Wait for the app, move to the release, sync its environment, start again."""
     published = tmp_path / "published"
     published.mkdir()
     _git(published, "init", "-q", "-b", "main")
@@ -253,7 +294,7 @@ def test_with_the_real_uv(tmp_path):
     venv = installed / ".venv"
     subprocess.run(["uv", "venv", "-q", "-p", sys.executable, str(venv)], check=True)
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    sha = _commit(published, app="new")
+    sha = _release(published, installed, app="new")
 
     app = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
     threading.Thread(target=app.wait, daemon=True).start()
@@ -262,7 +303,7 @@ def test_with_the_real_uv(tmp_path):
     proc = subprocess.run(
         [sys.executable, "-I", updater.__file__, "--root", str(installed)]
         + ["--prefix", str(venv), "--python", str(python), "--home", str(tmp_path)]
-        + ["--version", "1.2.0", f"--wait-pid={app.pid}"]
+        + ["--version", "1.2.0", "--sha", sha, f"--wait-pid={app.pid}"]
         + ["--sync-arg=--extra", "--sync-arg=desktop", f"--relaunch={python}"]
         + ["--relaunch=-c", f"--relaunch=open({str(back)!r}, 'w').close()"],
         capture_output=True,
@@ -271,11 +312,7 @@ def test_with_the_real_uv(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert time.time() - start > 1
     assert _git(installed, "rev-parse", "HEAD") == sha
-    for _ in range(100):
-        if back.exists():
-            break
-        time.sleep(0.1)
-    assert back.exists()
+    assert _appears(back)
 
 
 def test_status_file_that_cannot_be_read(tmp_path):

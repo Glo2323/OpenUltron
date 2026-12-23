@@ -108,9 +108,9 @@ def check_clean(root: Path) -> None:
         )
 
 
-def preflight(root: Path, release_sha: str = "") -> None:
-    """Fetch, then raise UpdateError unless a plain fast-forward will work and will
-    bring ``release_sha``. Changes no files, so the app can keep running."""
+def preflight(root: Path, release_sha: str) -> None:
+    """Fetch, then raise UpdateError unless a plain fast-forward to the release's own
+    commit will work. Changes no files, so the app can keep running."""
     check_clean(root)
     if find_uv() is None:
         raise UpdateError(
@@ -120,7 +120,7 @@ def preflight(root: Path, release_sha: str = "") -> None:
     out = git(root, *fetch)
     if out.returncode:
         raise UpdateError(f"Couldn't download the update.\n{out.stderr.strip()[-400:]}")
-    if release_sha and has_commit(root, release_sha):
+    if has_commit(root, release_sha):
         return
     out = git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
     upstream = out.stdout.strip()
@@ -132,17 +132,17 @@ def preflight(root: Path, release_sha: str = "") -> None:
     url = git(root, "remote", "get-url", upstream.split("/", 1)[0]).stdout.strip()
     # A URL can hold a token (https://token@github.com/...): show only what follows it.
     source = f"{upstream} ({url.rsplit('@', 1)[-1]})" if url else upstream
-    if release_sha and not has_commit(root, release_sha, upstream):
+    if not has_commit(root, release_sha, upstream):
         raise UpdateError(
             f"This release is not on {source} yet, which is where this copy of "
             "Ultron gets its updates. Merge the release there first."
         )
-    if not has_commit(root, "HEAD", upstream):
+    if not has_commit(root, "HEAD", release_sha):
         raise UpdateError(
-            f"This copy of Ultron has commits that are not on {source}, so it can't "
-            "simply move forward. Merge or rebase it yourself first."
+            "This copy of Ultron has commits that are not in the release, so it can't "
+            "simply move forward to it. Update it yourself with Git."
         )
-    incoming = git(root, "diff", "--name-only", "-z", "HEAD", upstream).stdout
+    incoming = git(root, "diff", "--name-only", "-z", "HEAD", release_sha).stdout
     untracked = git(root, "ls-files", "--others", "-z").stdout
     clash = sorted(set(incoming.split("\0")) & set(untracked.split("\0")) - {""})
     if clash:
@@ -158,8 +158,9 @@ def preflight(root: Path, release_sha: str = "") -> None:
 def find_uv() -> str | None:
     """uv from PATH, or from where its installer puts it (an app started at login may
     have an older PATH)."""
-    if shutil.which("uv"):
-        return "uv"
+    found = shutil.which("uv")
+    if found:
+        return found
     name = "uv.exe" if os.name == "nt" else "uv"
     for folder in (".local/bin", ".cargo/bin"):
         path = Path.home() / folder / name
@@ -227,18 +228,21 @@ def head(root: Path) -> str:
 
 def upgrade(
     root: Path,
+    release_sha: str,
     python: str,
     prefix: str,
     sync_args: list[str],
     run: Run,
     echo: Callable[[str], object],
 ) -> None:
-    """Pull, rebuild and update the HUD. If a step fails, go back to the old version."""
+    """Move to the release (preflight fetched it), rebuild and update the HUD. If a
+    step fails, go back to the old version."""
     check_clean(root)  # again: time has passed since preflight
     reset_generated(root)
     before = head(root)
-    echo("Downloading the new version...")
-    _step(run, ["git", "pull", "--ff-only"], "git pull", cwd=root)
+    echo("Moving to the new version...")
+    # Not `git pull`: that would also install whatever came after the release.
+    _step(run, ["git", "merge", "--ff-only", release_sha], "git merge", cwd=root)
     changed = changed_files(root, before, head(root))
     if "desktop-native" in sync_args and any(f.startswith("rust/") for f in changed):
         sync_args = [*sync_args, "--reinstall-package", "openjarvis-rust"]
@@ -341,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--python", required=True, help="the Python in that environment")
     p.add_argument("--home", type=Path, required=True, help="where the log goes")
     p.add_argument("--version", required=True)
+    p.add_argument("--sha", required=True, help="the release's commit")
     p.add_argument("--wait-pid", type=int, action="append", default=[])
     p.add_argument("--sync-arg", action="append", default=[])
     p.add_argument("--relaunch", action="append", default=[])
@@ -357,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise UpdateError("Ultron didn't close, so nothing was updated.")
             upgrade(
                 a.root,
+                a.sha,
                 a.python,
                 a.prefix,
                 a.sync_arg,

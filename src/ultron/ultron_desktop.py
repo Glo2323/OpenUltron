@@ -375,7 +375,7 @@ def _own_pids() -> list[int]:
     return pids
 
 
-def start_updater(version: str) -> None:
+def start_updater(release: update_check.Release) -> None:
     """Start the helper that updates Ultron once this app has closed."""
     exe = Path(sys.executable)
     extras = [f"--sync-arg={a}" for a in _sync_args()]
@@ -385,7 +385,16 @@ def start_updater(version: str) -> None:
     relaunch = [str(exe), "-m", "ultron.ultron_desktop"]
     cmd = [_base_python(), "-I", str(Path(updater.__file__)), "--root", str(ROOT)]
     cmd += ["--prefix", sys.prefix, "--python", str(python)]
-    cmd += ["--home", str(HOME_DIR), "--version", version, *pids, *extras]
+    cmd += [
+        "--home",
+        str(HOME_DIR),
+        "--version",
+        release.version,
+        "--sha",
+        release.sha,
+        *pids,
+        *extras,
+    ]
     cmd += [f"--relaunch={a}" for a in relaunch]
     # Install scripts of packages have no business with your API keys.
     env = {k: v for k, v in os.environ.items() if k not in _KEY_NAMES}
@@ -1467,17 +1476,17 @@ class UltronApp:
                 f"minutes.\n\nWhat's new: {release.url}",
                 question=True,
             ):
-                self._install(release.version)
+                self._install(release)
         except (updater.UpdateError, OSError) as exc:
             log.warning("Couldn't start the update", exc_info=True)
             ask(f"The update could not start.\n\n{exc}")
         finally:
             self.updating.release()
 
-    def _install(self, version: str) -> None:
+    def _install(self, release: update_check.Release) -> None:
         """Hand over to the updater and close. Exit code 0: the watchdog stops too."""
-        start_updater(version)
-        log.info("Closing to update to v%s", version)
+        start_updater(release)
+        log.info("Closing to update to v%s", release.version)
         self.mouth.stop()
         stop_services()
         stop_server()
@@ -1505,7 +1514,7 @@ class UltronApp:
             updater.preflight(ROOT, release.sha)
             check_no_terminals()
             if not updater.has_commit(ROOT, release.sha):
-                self._install(release.version)
+                self._install(release)
         except (updater.UpdateError, OSError, ValueError) as exc:
             log.info("No automatic update: %s", exc)
 

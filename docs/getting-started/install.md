@@ -126,10 +126,12 @@ once a day. When a newer one is out, the tray menu shows **Update available
 confirm. **Check for updates** in the same menu looks right away.
 
 On **Yes**, Ultron closes, updates in a window that shows each step, and starts
-again. If a step fails it goes back to the version you had. The log is
+again. It moves to the release's own commit, not to newer unreleased work on `main`
+(`ultron self-update` is the one that takes the latest source). If a step fails it goes back to the version you had. The log is
 `~/.openjarvis/update.log`. The update does not start, and says why, when:
 
-- tracked files have uncommitted changes, or your copy has commits of its own;
+- tracked files have uncommitted changes, or your copy has commits that are not in the
+  release;
 - the repository your copy follows (a fork, for example) doesn't have the release yet;
 - an `ultron` command is still running in a terminal or as the background service.
 
