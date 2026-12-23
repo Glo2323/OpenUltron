@@ -23,7 +23,7 @@ from ultron.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
 
-REPO = "codeWithNitish01/OpenUltron"
+REPO = "Glo2323/OpenUltron"  # updater test only
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
 CACHE_PATH = get_config_dir() / "version-check.json"
