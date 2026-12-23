@@ -64,8 +64,8 @@ def git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
             timeout=_GIT_TIMEOUT,
             creationflags=NOWIN,
         )
-    except FileNotFoundError:
-        return subprocess.CompletedProcess(cmd, 127, "", "Git is not installed.")
+    except OSError as exc:  # no git, or no such folder
+        return subprocess.CompletedProcess(cmd, 127, "", f"Git can't run: {exc}")
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", "Git took too long.")
 
