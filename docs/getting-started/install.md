@@ -114,7 +114,35 @@ automatically so `ultron --version` reports a version derived from release tags.
 
 Use `ultron self-update --check` to preview the update plan, or `--yes` to skip
 the confirmation prompt. If Git reports a conflict or diverged branch, resolve
-it before retrying; self-update does not reset local changes.
+it before retrying; self-update does not reset local changes. It stops before
+changing anything when tracked files have uncommitted changes, and updates the
+HUD's npm packages when `frontend/package-lock.json` changed.
+
+### Windows desktop app
+
+The desktop app checks [OpenUltron's releases](https://github.com/codeWithNitish01/OpenUltron/releases)
+once a day. When a newer one is out, the tray menu shows **Update available
+(vX.Y.Z)...** and the Ultron window shows a banner. Nothing is installed until you
+confirm. **Check for updates** in the same menu looks right away.
+
+On **Yes**, Ultron closes, updates in a window that shows each step, and starts
+again. If a step fails it goes back to the version you had. The log is
+`~/.openjarvis/update.log`. The update does not start, and says why, when:
+
+- tracked files have uncommitted changes, or your copy has commits of its own;
+- the repository your copy follows (a fork, for example) doesn't have the release yet;
+- an `ultron` command is still running in a terminal or as the background service.
+
+**Install updates when Ultron starts** in the tray menu skips the question. It is off
+by default.
+
+To turn off the automatic checks in the CLI and the desktop app, set
+`OPENJARVIS_NO_UPDATE_CHECK=1` or add this to `~/.openjarvis/config.toml`:
+
+```toml
+[updates]
+auto_update = false
+```
 
 ## Troubleshooting
 

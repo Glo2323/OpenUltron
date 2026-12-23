@@ -94,7 +94,7 @@ def _cleanup_session_test_home():
 
 @pytest.fixture(autouse=True)
 def _no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never let the CLI's PyPI update-check nag run during tests.
+    """Never let the CLI's update-check nag run during tests.
 
     ``check_for_updates`` writes its banner to stderr, which ``CliRunner``
     merges into ``result.output`` — polluting JSON/CSV output of any test
