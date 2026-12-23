@@ -46,7 +46,7 @@ def _blocked(_root, _sha):
 
 def test_installs_only_after_a_yes(app):
     app.check_updates()
-    assert app.installed == ["1.2.0"]
+    assert app.installed == [RELEASE]
     assert RELEASE.url in app.asked[0]
 
 
@@ -87,7 +87,7 @@ def test_automatic_install_is_off_by_default(app):
 def test_automatic_install_when_turned_on(app):
     app.s["auto_install_updates"] = True
     app._auto_update()
-    assert app.installed == ["1.2.0"]
+    assert app.installed == [RELEASE]
     assert app.asked == []
 
 
@@ -114,8 +114,9 @@ def test_helper_gets_no_api_keys_and_runs_outside_the_venv(monkeypatch):
     monkeypatch.setattr(desktop, "_base_python", lambda: "/base/python")
     monkeypatch.setattr(desktop, "_KEY_NAMES", {"NVIDIA_API_KEY"})
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-secret")
-    desktop.start_updater("1.2.0")
+    desktop.start_updater(RELEASE)
     assert started["cmd"][:3] == ["/base/python", "-I", updater.__file__]
+    assert started["cmd"][started["cmd"].index("--sha") + 1] == RELEASE.sha
     assert "NVIDIA_API_KEY" not in started["env"]
     assert "PATH" in started["env"]
 
