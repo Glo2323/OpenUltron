@@ -196,6 +196,7 @@ def test_update_recovers_version_before_reinstall_and_preserves_user_files(
     active_venv = tmp_path / "managed environment"
     monkeypatch.setattr("ultron.cli.self_update_cmd.sys.prefix", str(active_venv))
     rebuild_versions: list[str] = []
+    monkeypatch.setattr("ultron.updater.find_uv", lambda: "uv")
 
     def run(command, **kwargs):
         if command[0] != "uv":
@@ -234,6 +235,7 @@ def test_update_does_not_merge_or_reinstall_diverged_checkout(
     _commit(clone, "local.txt", "local work\n")
     _commit(tagged_repo, "remote.txt", "upstream work\n")
     original_head = _git(clone, "rev-parse", "HEAD")
+    monkeypatch.setattr("ultron.updater.find_uv", lambda: "uv")
 
     def run(command, **kwargs):
         assert command[0] != "uv", "Failed Git update must not report a rebuilt package"
