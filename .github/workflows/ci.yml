@@ -162,6 +162,13 @@ jobs:
         run: |
           uv run --extra dev --extra server --extra browser --extra ultron-desktop pytest tests/deployment/test_packaging.py tests/server/test_browser_control_isolation.py tests/test_pc_browser_choice.py tests/test_pilot_mode.py tests/test_voice_id.py tests/test_desktop_enter_confirm.py tests/test_desktop_risky_keys.py -q -m "not live and not cloud"
 
+      # Windows locks loaded libraries, so updating the desktop app is mostly about
+      # processes: wait for the app, update outside its environment, start it again.
+      - name: Verify desktop updates
+        shell: bash
+        run: |
+          uv run --extra dev --extra server --extra desktop --extra ultron-desktop pytest tests/test_updater.py tests/test_update_check.py tests/test_desktop_updates.py tests/cli/test_self_update.py tests/cli/test_version_check.py -q
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

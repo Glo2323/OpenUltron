@@ -2509,6 +2509,27 @@ def ultron_presence(request: Request) -> dict[str, Any]:
     return sentinel_mode.presence()
 
 
+_UPDATE = {"version": ""}  # the newer release the desktop app found ("" = none)
+
+
+@ultron_router.post("/v1/ultron/update")
+def ultron_update_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """The desktop app reports a newer release, for the Ultron window's banner."""
+    _check(request, json_body=True)
+    version = str(body.get("version") or "")
+    if version and not re.fullmatch(r"\d{1,6}(\.\d{1,6}){2}", version):
+        raise HTTPException(status_code=422, detail="Not a version")
+    _UPDATE["version"] = version
+    return {"ok": True}
+
+
+def _update_info() -> dict[str, str] | None:
+    from ultron.update_check import release_url
+
+    version = _UPDATE["version"]
+    return {"version": version, "url": release_url(version)} if version else None
+
+
 @ultron_router.post("/v1/ultron/presence")
 def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     """The desktop app reports its voice state (idle, hearing, thinking, speaking...)."""
@@ -2542,6 +2563,7 @@ def ultron_events(
         "hud_listening": _time.time() - assistant_tools._HUD_LISTENING["at"] < 8,
         "look": sentinel_mode.look(),
         "restart_at": _RESTART["at"],
+        "update": _update_info(),
         "voice_setup_at": _VOICE_SETUP["at"],
         "vision_at": _VISION["at"],
         "vision_on": _VISION["on"],

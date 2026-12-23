@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import importlib.util
 import json
 import logging
 import os
@@ -37,13 +38,14 @@ from urllib.parse import urlparse
 import httpx
 import numpy as np
 
-from ultron import voice_id
+from ultron import update_check, updater, voice_id
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
 KEYS = HOME_DIR / "cloud-keys.env"
 SETTINGS = HOME_DIR / "desktop.json"
+UPDATE_STATUS = HOME_DIR / "update-status.json"  # written by ultron.updater
 API = "http://127.0.0.1:8000"
 HUD_PORT = 5173  # ensure_services moves API/HUD to free ports if other apps hold these
 HUD = "http://localhost:5173/ultron"  # vite binds IPv6 localhost; 127.0.0.1 gives a network error
@@ -62,6 +64,7 @@ _DEFAULTS = {
     "wake_threshold": 0.5,
     "follow_up_s": 8,
     "pause_s": 1.1,
+    "auto_install_updates": False,  # install a new release when Ultron starts
 }
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
@@ -98,6 +101,9 @@ def save_settings(s: dict) -> None:
     SETTINGS.write_text(json.dumps(s, indent=1), encoding="utf-8")
 
 
+_KEY_NAMES: set[str] = set()  # variables that came from the key file
+
+
 def load_env() -> None:
     """Same environment as 'Start Ultron.cmd' (keys stay in memory, never logged)."""
     for k, v in {
@@ -115,6 +121,7 @@ def load_env() -> None:
                 k, v = line.split("=", 1)
                 if v.strip():
                     os.environ[k.strip()] = v.strip()
+                    _KEY_NAMES.add(k.strip())
     except OSError:
         log.warning("No key file at %s", KEYS)
 
@@ -279,6 +286,117 @@ def stop_services() -> None:
             p.terminate()
         except psutil.Error:
             pass
+
+
+def stop_leftovers() -> None:
+    """Stop Ultron servers and HUDs this app found running instead of starting. They
+    would keep files open that an update has to replace."""
+    import psutil
+
+    for proc in psutil.process_iter():
+        try:
+            cmd = proc.cmdline()
+            if (
+                "ultron.cli" in cmd
+                and {"serve", "gui"} & set(cmd)
+                and Path(proc.cwd()) == ROOT
+            ):
+                for child in proc.children(recursive=True):
+                    child.terminate()
+                proc.terminate()
+        except (psutil.Error, OSError):
+            pass
+
+
+# -- updates ----------------------------------------------------------------------------
+
+
+def _base_python() -> str:
+    """The Python that .venv was made from. It runs the update, because the one in
+    .venv keeps libraries open that the update replaces."""
+    exe = Path(getattr(sys, "_base_executable", "") or sys.executable)
+    if exe.name.lower() == "pythonw.exe":  # python.exe: one window for all steps
+        exe = exe.with_name("python.exe")
+    if not exe.is_file() or Path(sys.prefix) in exe.parents:
+        raise updater.UpdateError(
+            "The Python that Ultron was installed with can't be found. "
+            "Update from a terminal instead: ultron self-update"
+        )
+    return str(exe)
+
+
+def check_no_terminals() -> None:
+    """Windows can't replace ultron.exe while a terminal (or the optional background
+    service) runs it, and the update would fail halfway. Say so before it starts."""
+    import psutil
+
+    exe = Path(sys.prefix) / "Scripts" / "ultron.exe"
+    for proc in psutil.process_iter():
+        try:
+            if Path(proc.exe()) == exe:
+                raise updater.UpdateError(
+                    "An `ultron` command is still running in a terminal or as the "
+                    "background service. Close it first, then update."
+                )
+        except (psutil.Error, OSError):
+            pass
+
+
+def _sync_args() -> list[str]:
+    """The extras this install has, so the update also brings what they newly need."""
+    args = []
+    for module, extra in (
+        ("pystray", "ultron-desktop"),
+        ("faster_whisper", "desktop"),
+        ("kokoro", "voice"),
+        ("playwright", "browser"),
+    ):
+        if importlib.util.find_spec(module):
+            args += ["--extra", extra]
+    if importlib.util.find_spec("openjarvis_rust"):
+        args += ["--group", "desktop-native"]
+    return args
+
+
+def _own_pids() -> list[int]:
+    """This process and the ones above it that keep it running (the watchdog, and the
+    launchers of a virtual environment)."""
+    import psutil
+
+    pids = [os.getpid()]
+    for parent in psutil.Process().parents():
+        try:
+            if "ultron.ultron_desktop" not in parent.cmdline():
+                break
+        except psutil.Error:
+            break
+        pids.append(parent.pid)
+    return pids
+
+
+def start_updater(version: str) -> None:
+    """Start the helper that updates Ultron once this app has closed."""
+    exe = Path(sys.executable)
+    extras = [f"--sync-arg={a}" for a in _sync_args()]
+    pids = [f"--wait-pid={pid}" for pid in _own_pids()]
+    # python.exe, not the windowless pythonw.exe this app may run in
+    python = exe.with_name("python.exe") if exe.suffix == ".exe" else exe
+    relaunch = [str(exe), "-m", "ultron.ultron_desktop"]
+    cmd = [_base_python(), "-I", str(Path(updater.__file__)), "--root", str(ROOT)]
+    cmd += ["--prefix", sys.prefix, "--python", str(python)]
+    cmd += ["--home", str(HOME_DIR), "--version", version, *pids, *extras]
+    cmd += [f"--relaunch={a}" for a in relaunch]
+    # Install scripts of packages have no business with your API keys.
+    env = {k: v for k, v in os.environ.items() if k not in _KEY_NAMES}
+    # A window of its own: the update takes minutes and Ultron is gone meanwhile.
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    subprocess.Popen(cmd, cwd=HOME_DIR, env=env, creationflags=flags)
+
+
+def ask(text: str, question: bool = False) -> bool:
+    """A Windows message box in front of everything. True when answered with Yes."""
+    flags = 0x10000 | 0x40000 | (0x4 | 0x20 if question else 0x30)
+    return ctypes.windll.user32.MessageBoxW(0, text, "Ultron update", flags) == 6
 
 
 def set_autostart(on: bool) -> None:
@@ -1204,6 +1322,8 @@ class UltronApp:
         self.pilot_info = {"step": 0, "since": 0.0, "took": 0.0}
         self.conversing = False
         self.state = ""
+        self.update: update_check.Release | None = None  # newer than this install
+        self.updating = threading.Lock()  # one check or update at a time
         self.icon = None
         self.done = False
 
@@ -1266,6 +1386,127 @@ class UltronApp:
         stop_services()
         stop_server()
         os._exit(3)  # nonzero: the watchdog restarts us
+
+    # -- updates --
+
+    def _found(self, release: update_check.Release | None) -> None:
+        """Show (or stop showing) that ``release`` can be installed."""
+        new = release is not None and release != self.update
+        self.update = release
+        if self.icon is not None:
+            self.icon.update_menu()
+            if new:
+                self.icon.notify(
+                    f"Ultron v{release.version} is out. "
+                    "Right-click this icon to update.",
+                    "Ultron",
+                )
+        try:  # the HUD's banner
+            httpx.post(
+                f"{API}/v1/ultron/update",
+                json={"version": release.version if release else ""},
+                timeout=2,
+            )
+        except httpx.HTTPError:
+            pass
+
+    def _watch_updates(self) -> None:
+        """Say how the last update went, then look for a new release now and then
+        (GitHub is asked once a day, the rest comes from the cache)."""
+        last = updater.read_status(UPDATE_STATUS)
+        if last and not last.get("seen"):
+            updater.write_status(UPDATE_STATUS, **{**last, "seen": True})
+            text = (
+                f"Ultron is updated to v{last.get('version')}."
+                if last.get("ok")
+                else f"The update didn't work. {last.get('message')}"
+            )
+            self.icon.notify(text[:250], "Ultron")
+        while True:
+            try:
+                if not update_check.check_disabled():
+                    self._found(update_check.available_update(ROOT))
+            except (OSError, ValueError) as exc:
+                log.info("Update check failed: %s", exc)
+            time.sleep(3600)
+
+    def check_updates(self) -> None:
+        """Tray: look for a new release now, and offer it. Works with automatic
+        checks turned off too, because you asked."""
+        if not self.updating.acquire(blocking=False):
+            return
+        try:
+            try:
+                release = update_check.available_update(ROOT, force=True)
+            except (OSError, ValueError) as exc:
+                log.info("Update check failed: %s", exc)
+                ask("Couldn't reach GitHub to look for updates. Try again later.")
+                return
+            self._found(release)
+            if release is None:
+                now = update_check.installed_version(ROOT)
+                ask(f"Ultron is up to date{f' (v{now})' if now else ''}.")
+                return
+            try:
+                updater.preflight(ROOT, release.sha)
+                if updater.has_commit(ROOT, release.sha):  # an old clone, now complete
+                    self._found(None)
+                    ask("Ultron is up to date.")
+                    return
+                _base_python()
+                check_no_terminals()
+            except updater.UpdateError as exc:
+                ask(
+                    f"Ultron v{release.version} is out, but can't be installed.\n\n{exc}"
+                )
+                return
+            if ask(
+                f"Update to Ultron v{release.version}?\n\nUltron closes, updates in a "
+                "window you can watch, and comes back by itself. This can take several "
+                f"minutes.\n\nWhat's new: {release.url}",
+                question=True,
+            ):
+                self._install(release.version)
+        except (updater.UpdateError, OSError) as exc:
+            log.warning("Couldn't start the update", exc_info=True)
+            ask(f"The update could not start.\n\n{exc}")
+        finally:
+            self.updating.release()
+
+    def _install(self, version: str) -> None:
+        """Hand over to the updater and close. Exit code 0: the watchdog stops too."""
+        start_updater(version)
+        log.info("Closing to update to v%s", version)
+        self.mouth.stop()
+        stop_services()
+        stop_server()
+        stop_leftovers()
+        os._exit(0)
+
+    def _start(self) -> None:
+        """Come up on the newest release if asked to, then keep an eye on releases."""
+        self._auto_update()
+        self._boot()
+        self._watch_updates()
+
+    def _auto_update(self) -> None:
+        """At startup, when turned on in the tray: install a new release unasked. A
+        release that failed once is left for you to install by hand."""
+        if not self.s["auto_install_updates"] or update_check.check_disabled():
+            return
+        try:
+            release = update_check.available_update(ROOT)
+            if release is None:
+                return
+            last = updater.read_status(UPDATE_STATUS)
+            if last.get("version") == release.version and not last.get("ok"):
+                return
+            updater.preflight(ROOT, release.sha)
+            check_no_terminals()
+            if not updater.has_commit(ROOT, release.sha):
+                self._install(release.version)
+        except (updater.UpdateError, OSError, ValueError) as exc:
+            log.info("No automatic update: %s", exc)
 
     def _set_pilot(self, on: bool) -> None:
         try:
@@ -1335,6 +1576,26 @@ class UltronApp:
             ),
             pystray.Menu.SEPARATOR,
             Item(
+                lambda _i: (
+                    f"Update available (v{self.update.version})..."
+                    if self.update
+                    else "Check for updates"
+                ),
+                lambda *_: threading.Thread(
+                    target=self.check_updates, daemon=True, name="ultron-update"
+                ).start(),
+            ),
+            Item(
+                "What's new",
+                lambda *_: self.update and webbrowser.open(self.update.url),
+                visible=lambda _i: self.update is not None,
+            ),
+            Item(
+                "Install updates when Ultron starts",
+                self._toggle("auto_install_updates"),
+                checked=lambda _i: self.s["auto_install_updates"],
+            ),
+            Item(
                 "Support Ultron",
                 lambda *_: webbrowser.open(
                     "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
@@ -1371,7 +1632,7 @@ class UltronApp:
             "Ultron: starting up",
             self.menu(),
         )
-        threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
+        threading.Thread(target=self._start, daemon=True, name="ultron-boot").start()
         self.icon.run_detached()  # tray runs in the background; the widget needs the main thread
         Widget(self).run()
 

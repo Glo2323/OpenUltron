@@ -1,5 +1,9 @@
 # Desktop auto-update
 
+> This page is about the packaged Tauri app. The Python tray/orb app
+> (`ultron.ultron_desktop`) updates its Git checkout instead: see
+> [Updating](getting-started/install.md#windows-desktop-app).
+
 The Ultron desktop app ships with [Tauri's updater
 plugin](https://v2.tauri.app/plugin/updater/), which checks for new
 versions on launch and every 30 minutes. When a newer signed build is

@@ -22,6 +22,12 @@ draggable window that stays on top, like a Teams call. Hand, face and body track
 hold up an open palm to make Ultron stop talking. "Exit vision mode" turns the
 camera off.
 
+**Updates for the Windows desktop app.** The tray menu and the Ultron window say when a
+new OpenUltron release is out. One confirmed click checks that it can be installed,
+closes Ultron, updates and starts it again; if a step fails, the old version comes back.
+Automatic installs are opt-in. The CLI's hint now follows OpenUltron's GitHub releases
+instead of the upstream project's PyPI page.
+
 **Android app** (`android/`). The Ultron HUD on your phone, on its own or linked to
 your PC by QR code. Orb and humanoid looks, voice, and a camera mode with the back
 camera, the front one or both at once. Without the PC it answers with free NVIDIA,
