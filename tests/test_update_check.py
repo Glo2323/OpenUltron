@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 
+import httpx
 import pytest
 
 from ultron import update_check, updater
@@ -28,8 +29,8 @@ def _github(monkeypatch, releases) -> list[str]:
     def get(url, _accept):
         urls.append(url)
         if "/commits/" in url:
-            return SHA.encode()
-        return json.dumps(releases).encode()
+            return SHA
+        return json.dumps(releases)
 
     monkeypatch.setattr(update_check, "_get", get)
     return urls
@@ -69,6 +70,15 @@ def test_rate_limit_answer_is_an_error(monkeypatch):
     with pytest.raises(ValueError):
         update_check.latest_release()
     assert not update_check.CACHE_PATH.exists()
+
+
+def test_unreachable_github_is_an_os_error(monkeypatch):
+    def offline(*_a, **_k):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    with pytest.raises(OSError, match="can't be reached"):
+        update_check.latest_release()
 
 
 def test_asks_github_once_a_day(monkeypatch):

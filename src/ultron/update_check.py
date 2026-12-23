@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import time
-import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -115,12 +114,16 @@ def config_disabled() -> bool:
 # -- the newest release ------------------------------------------------------------
 
 
-def _get(url: str, accept: str) -> bytes:
-    request = urllib.request.Request(
-        url, headers={"Accept": accept, "User-Agent": "OpenUltron-update-check"}
-    )
-    with urllib.request.urlopen(request, timeout=5) as resp:
-        return resp.read()
+def _get(url: str, accept: str) -> str:
+    import httpx  # here, so that every CLI start doesn't pay for it
+
+    headers = {"Accept": accept, "User-Agent": "OpenUltron-update-check"}
+    try:
+        response = httpx.get(url, headers=headers, timeout=5)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise OSError(f"GitHub can't be reached: {exc}") from exc
+    return response.text
 
 
 def fetch_latest() -> Release | None:
@@ -139,7 +142,7 @@ def fetch_latest() -> Release | None:
         return None
     version = max(versions, key=version_key)
     url = f"https://api.github.com/repos/{REPO}/commits/ultron-v{version}"
-    sha = _get(url, "application/vnd.github.sha").decode().strip()
+    sha = _get(url, "application/vnd.github.sha").strip()
     if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         raise ValueError("unexpected commit id from GitHub")
     return Release(version, sha)
