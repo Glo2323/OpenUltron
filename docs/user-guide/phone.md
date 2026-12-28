@@ -30,6 +30,34 @@ If you run Ultron from source, build the web app once: `npm run build` in `front
 Pilot on the phone, taught tasks, quick commands, the humanoid and answers without the PC
 need the Android app.
 
+You can lock the phone while Ultron works. The PC goes on, and the app shows how it ended
+when you come back. If the phone closed the app completely meanwhile, only the main chat still
+gets the answer: the other chats live on the phone alone.
+
+## Notifications (optional)
+
+Ultron can notify the phone when it has finished what you asked there, needs your approval,
+couldn't finish, or has a reminder or the morning brief.
+
+1. On the PC, install the extra packages. `uv sync` removes extras you leave out, so name
+   them all:
+
+    ```
+    uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --extra phone-push
+    ```
+
+2. Restart Ultron.
+3. On an iPhone (iOS 16.4 or newer), open the app from the Home Screen: Safari itself has no
+   notifications for web pages.
+4. In the app, open **Settings**, **Notifications**, switch them on, and allow them.
+
+- Nothing is sent while the app is on the phone's screen. If the app was open a moment ago
+  and doesn't answer, the notification comes about six seconds later.
+- A notification says only that there is something. Turn on **Show the text** to see the
+  start of the answer. It can then be read on the lock screen of every phone you paired.
+- Apple, Google or Mozilla delivers them, encrypted, without an account. The PC's signing key
+  is in `~/.openjarvis/push_vapid.pem`.
+
 ## What the phone can reach
 
 | | |
@@ -52,4 +80,5 @@ need the Android app.
 | "Not linked" | Paste the key again under **Settings**, **Your PC**. Unpairing makes a new key. |
 | "Your PC isn't answering" | Check that the PC is awake and Ultron is running. |
 | No microphone or camera | Allow it for the page in the browser's settings. |
+| No notification | Press **Send a test** under **Settings**, **Notifications**. If it says "Sent", check the phone's own notification settings and focus mode. |
 | An old version stays | Close the app and open it twice: the first start fetches the new one. |
