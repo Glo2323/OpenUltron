@@ -322,27 +322,6 @@ describe('the microphone on an iPhone', () => {
     phone.saveLink({ ...phone.loadLink(), google: '' });
     expect(recordsOnApple()).toBe(true);
   });
-  it('replaces an audio context that iOS never wakes', async () => {
-    vi.useFakeTimers();
-    const { awake } = await import('./ears');
-    class Ctx {
-      state = 'suspended';
-      close = vi.fn(async () => undefined);
-      async resume() {
-        this.state = 'running';
-      }
-    }
-    vi.stubGlobal('AudioContext', Ctx);
-    const good = new Ctx() as unknown as AudioContext;
-    expect(await awake(good)).toBe(good);
-    const stuck = Object.assign(new Ctx(), { resume: () => new Promise<void>(() => undefined) });
-    const got = awake(stuck as unknown as AudioContext);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect((await got).state).toBe('running');
-    expect(await got).not.toBe(stuck);
-    expect(stuck.close).toHaveBeenCalled();
-    vi.useRealTimers();
-  });
 });
 
 describe('hearing without the PC', () => {

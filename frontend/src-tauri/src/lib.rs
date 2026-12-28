@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -446,6 +445,9 @@ struct ChildHandle {
 }
 
 impl ChildHandle {
+    /// Ask it to stop, then force it. `uv run` starts the real server as its own
+    /// child, and killing uv outright left that server running for good: the next
+    /// launch attached to it and ran old code. So the whole process group is told.
     async fn kill(&mut self) {
         // `uv run` can keep the API server in a child Python process on
         // Windows. Killing only uv leaves that process serving after the
@@ -465,8 +467,32 @@ impl ChildHandle {
             }
         }
 
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            signal_group(pid, "-TERM").await;
+            if tokio::time::timeout(Duration::from_secs(4), self.child.wait())
+                .await
+                .is_ok()
+            {
+                // uv is gone; anything it left behind goes too.
+                signal_group(pid, "-KILL").await;
+                return;
+            }
+            signal_group(pid, "-KILL").await;
+        }
         let _ = self.child.kill().await;
     }
+}
+
+/// Signal every process in the group `pid` leads (see `spawn_owned_child`).
+#[cfg(unix)]
+async fn signal_group(pid: u32, signal: &str) {
+    let _ = tokio::process::Command::new("/bin/kill")
+        .args([signal, "--", &format!("-{}", pid)])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
 }
 
 /// Spawn a subprocess whose lifetime cannot escape the async operation that
@@ -478,6 +504,8 @@ impl ChildHandle {
 /// `kill_on_drop(true)` before `output()`).
 fn spawn_owned_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
     cmd.kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0); // so ChildHandle::kill reaches its children too
     cmd.spawn()
 }
 
@@ -3487,8 +3515,6 @@ pub fn run() {
 
     let boot_backend_ref = backend.clone();
     let boot_status_ref = status.clone();
-    let shutdown_started = Arc::new(AtomicBool::new(false));
-    let shutdown_complete = Arc::new(AtomicBool::new(false));
 
     tauri::Builder::default()
         .manage(backend.clone())
@@ -3613,28 +3639,14 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building OpenUltron Desktop")
-        .run(move |app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                // ExitRequested is the last safe point for async cleanup.
-                // Prevent immediate process exit, stop the owned backend (and
-                // its child processes), then request exit again. Without this,
-                // the runtime can shut down before the spawned cleanup task
-                // kills the server, leaving Ultron running after the window
-                // closes.
-                let complete = shutdown_complete.clone();
-                if complete.load(Ordering::Acquire) {
-                    return;
-                }
-                api.prevent_exit();
-                if !shutdown_started.swap(true, Ordering::AcqRel) {
-                    let b = backend.clone();
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        b.lock().await.stop_all().await;
-                        complete.store(true, Ordering::Release);
-                        app.exit(0);
-                    });
-                }
+        .run(move |_app, event| {
+            // Exit, not ExitRequested: macOS's own Quit (Cmd+Q) only sends Exit. And
+            // wait for it, or the app is gone before the server has been stopped.
+            if let tauri::RunEvent::Exit = event {
+                let b = backend.clone();
+                tauri::async_runtime::block_on(async move {
+                    b.lock().await.stop_all().await;
+                });
             }
         });
 }
@@ -4746,5 +4758,34 @@ mod tests {
                 std::env::remove_var("APPIMAGE");
             }
         }
+    }
+
+    /// `uv run` starts the real server as its own child; quitting must stop both.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_backend_stops_what_it_started() {
+        let alive = |pid: &str| {
+            std::process::Command::new("/bin/kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            use super::{spawn_owned_child, ChildHandle, Duration};
+            use tokio::io::AsyncBufReadExt;
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 60 & echo $!; wait"])
+                .stdout(std::process::Stdio::piped());
+            let mut child = spawn_owned_child(&mut cmd).unwrap();
+            let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            let grandchild = lines.next_line().await.unwrap().unwrap();
+            assert!(alive(&grandchild));
+            ChildHandle { child }.kill().await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!alive(&grandchild));
+        });
     }
 }

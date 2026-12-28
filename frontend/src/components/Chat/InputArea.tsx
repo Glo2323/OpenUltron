@@ -21,6 +21,9 @@ import type {
   ToolCallInfo,
 } from '../../types';
 
+/** The model picker's shortcut, spelled for this keyboard (Windows and Linux have no ⌘). */
+const KEY_HINT = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K';
+
 // While Deep Research is toggled on, poll connected sources for sync
 // progress so we can surface "Searching over N items — sync in progress"
 // next to the toggle. Polling is gated on `enabled` so toggling DR off
@@ -175,7 +178,7 @@ export function InputArea() {
     const content = input.trim();
     if (!content || streamState.isStreaming) return;
     if (!selectedModel) {
-      toast.error('Pick a model first (⌘K)');
+      toast.error(`Pick a model first (${KEY_HINT})`);
       return;
     }
 
@@ -608,7 +611,8 @@ export function InputArea() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={selectedModel ? 'Message Ultron...' : 'Pick a model first (⌘K)...'}
+          aria-label="Message Ultron"
+          placeholder={selectedModel ? 'Message Ultron...' : `Pick a model first (${KEY_HINT})...`}
           rows={1}
           className="flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
           style={{ color: 'var(--color-text)', maxHeight: '200px' }}
@@ -620,6 +624,7 @@ export function InputArea() {
             className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
             style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
             title="Stop generating"
+            aria-label="Stop generating"
           >
             <Square size={16} />
           </button>
@@ -634,7 +639,8 @@ export function InputArea() {
             <button
               onClick={sendMessage}
               disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
-              title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
+              title={selectedModel ? 'Send message' : `Pick a model first (${KEY_HINT})`}
+              aria-label="Send message"
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
               style={{
                 background: input.trim() ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',

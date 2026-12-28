@@ -283,25 +283,27 @@ def _html_to_text(html: str) -> str:
 def _decode_body(payload: Dict[str, Any]) -> str:
     """Decode the message body from a Gmail payload dict.
 
-    Multipart messages prefer text/plain. When only text/html is available
+    Alternatives prefer text/plain. When only text/html is available
     (common for marketing emails), the HTML is stripped to plain text so
     downstream chunkers and embeddings don't ingest raw markup.
+    Attachments are skipped, as a text file isn't what the sender wrote.
     """
     mime_type: str = payload.get("mimeType", "")
 
     if mime_type.startswith("multipart/"):
-        parts: List[Dict[str, Any]] = payload.get("parts", [])
-        # Prefer text/plain when both alternatives are present.
+        # Gmail sets ``filename`` only on attachments.
+        parts: List[Dict[str, Any]] = [
+            part for part in payload.get("parts", []) if not part.get("filename")
+        ]
+        if mime_type.startswith("multipart/alternative"):
+            parts.sort(
+                key=lambda part: not part.get("mimeType", "").startswith("text/plain")
+            )
+        # The body comes first in the other multipart types.
         for part in parts:
-            if part.get("mimeType", "").startswith("text/plain"):
-                return _decode_body(part)
-        # Fall back to text/html (which gets stripped at the leaf branch).
-        for part in parts:
-            if part.get("mimeType", "").startswith("text/html"):
-                return _decode_body(part)
-        # Last resort: recurse into the first part regardless of type.
-        if parts:
-            return _decode_body(parts[0])
+            text = _decode_body(part)
+            if text:
+                return text
         return ""
 
     body_data: str = payload.get("body", {}).get("data", "")

@@ -194,6 +194,14 @@ def test_sequential_chunk_indexes() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_message_splits_on_crlf_blank_lines() -> None:
+    """Keep a single CRLF inside a paragraph and split at a blank line."""
+    chunker = SemanticChunker(overlap_tokens=0)
+    text = "Title\r\nDetails\r\n\r\nConclusion"
+    results = chunker.chunk(text, doc_type="message")
+    assert [r.content for r in results] == ["Title\r\nDetails", "Conclusion"]
+
+
 def test_note_doc_type_treated_as_document() -> None:
     """doc_type='note' uses the same document splitting strategy."""
     chunker = SemanticChunker(max_tokens=512)

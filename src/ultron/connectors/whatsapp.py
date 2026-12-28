@@ -9,6 +9,9 @@ Export line format::
     1/15/24, 10:30 AM - Alice: Hey, how are you?
     1/15/24, 10:31 AM - Bob: Good thanks! Working on the project.
 
+The date order, the 12- or 24-hour clock and, on iPhone, brackets around the
+timestamp depend on the phone.
+
 Each .txt file in the configured directory is parsed and yielded as a
 single :class:`~openjarvis.connectors._stubs.Document` with ``doc_type``
 ``"message"`` and the message lines joined as content.
@@ -33,34 +36,61 @@ logger = logging.getLogger(__name__)
 # Export line regex
 # ---------------------------------------------------------------------------
 
-# Matches lines of the form:
-#   1/15/24, 10:30 AM - Sender: Message text
-#   12/31/2024, 9:05 PM - Alice: Some message
+# The date and clock follow the phone's language and region.  Matches lines like:
+#   1/15/24, 10:30 AM - Sender: Message text        (Android, 12-hour clock)
+#   15/01/2024, 22:30 - Sender: Message text        (Android, 24-hour clock)
+#   15.01.24, 22:30 - Sender: Message text          (Android, German)
+#   [15/01/2024, 22:30:05] Sender: Message text     (iPhone)
 _LINE_RE = re.compile(
-    r"^(\d{1,2}/\d{1,2}/\d{2,4},\s+\d{1,2}:\d{2}\s*[APap][Mm])\s*-\s*(.+?):\s*(.+)$"
+    r"^\[?(?P<timestamp>"
+    r"(?P<first>\d{1,2})[/.-](?P<second>\d{1,2})[/.-](?P<year>\d{4}|\d{2}),?\s+"
+    r"(?P<hour>\d{1,2}):(?P<minute>\d{2})(?::\d{2})?"
+    r"(?:\s*(?P<half>[AaPp])\.?\s?[Mm]\.?)?)"
+    r"(?:\]|\s*-)\s*(?P<sender>.+?):\s*(?P<text>.+)$"
 )
 
-# Date formats tried in order.  WhatsApp varies by locale/OS version.
-_DATE_FORMATS = [
-    "%m/%d/%y, %I:%M %p",  # 1/15/24, 10:30 AM
-    "%m/%d/%Y, %I:%M %p",  # 1/15/2024, 10:30 AM
-    "%d/%m/%y, %I:%M %p",  # 15/1/24, 10:30 AM  (some locales)
-    "%d/%m/%Y, %I:%M %p",  # 15/1/2024, 10:30 AM
-]
+# iPhone exports put invisible direction marks before some lines.
+_INVISIBLE = "\u200e\u200f\ufeff"
 
 
-def _parse_timestamp(ts_str: str) -> Optional[datetime]:
-    """Try to parse a WhatsApp timestamp string into a UTC-aware datetime."""
-    # Normalise whitespace in AM/PM (the regex allows optional space)
-    ts_str = ts_str.strip()
-    for fmt in _DATE_FORMATS:
-        try:
-            dt = datetime.strptime(ts_str, fmt)
-            return dt.replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    logger.debug("Could not parse WhatsApp timestamp: %r", ts_str)
-    return None
+def _is_day_first(matches: List[re.Match[str]]) -> bool:
+    """Tell whether the dates of one export are day/month or month/day.
+
+    Every line of a file has the same order, so one number above 12 settles it.
+    Without one, a 12-hour clock with slashes is read as month/day (US) and
+    anything else as day/month.
+    """
+    if any(int(m["first"]) > 12 for m in matches):
+        return True
+    if any(int(m["second"]) > 12 for m in matches):
+        return False
+    return not all(m["half"] and "/" in m["timestamp"] for m in matches)
+
+
+def _parse_timestamp(m: re.Match[str], *, day_first: bool) -> Optional[datetime]:
+    """Turn the timestamp of a matched line into an aware datetime.
+
+    Exports show the phone's local time without an offset, so read it in this
+    computer's time zone.
+    """
+    first, second, year = int(m["first"]), int(m["second"]), int(m["year"])
+    day, month = (first, second) if day_first else (second, first)
+    hour = int(m["hour"])
+    if m["half"]:
+        hour = hour % 12 + (12 if m["half"] in "Pp" else 0)
+    try:
+        ts = datetime(
+            year if year > 99 else 2000 + year,
+            month,
+            day,
+            hour,
+            int(m["minute"]),
+        ).astimezone()
+        ts.astimezone(timezone.utc)  # a date at the edge of the range fails here
+        return ts
+    except (ValueError, OverflowError, OSError):
+        logger.debug("Could not parse WhatsApp timestamp: %r", m["timestamp"])
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -138,12 +168,8 @@ class WhatsAppConnector(BaseConnector):
         self._items_total = len(txt_files)
         synced = 0
 
-        since_utc: Optional[datetime] = None
-        if since is not None:
-            if since.tzinfo is None:
-                since_utc = since.replace(tzinfo=timezone.utc)
-            else:
-                since_utc = since
+        # A since without a time zone is local time, like the export's times.
+        since_utc = since.astimezone(timezone.utc) if since is not None else None
 
         for txt_file in txt_files:
             doc = self._parse_export_file(txt_file, since=since_utc)
@@ -245,16 +271,19 @@ class WhatsAppConnector(BaseConnector):
         latest_ts: Optional[datetime] = None
         earliest_ts: Optional[datetime] = None
 
-        for raw_line in raw.splitlines():
-            m = _LINE_RE.match(raw_line.strip())
+        raw_lines = [line.strip().lstrip(_INVISIBLE) for line in raw.splitlines()]
+        parsed_lines = [(line, _LINE_RE.match(line)) for line in raw_lines]
+        day_first = _is_day_first([m for _, m in parsed_lines if m])
+
+        for raw_line, m in parsed_lines:
             if not m:
                 # System message or continuation line — append to previous
                 if lines:
-                    lines[-1] = lines[-1] + " " + raw_line.strip()
+                    lines[-1] = lines[-1] + " " + raw_line
                 continue
 
-            ts_str, sender, text = m.group(1), m.group(2), m.group(3)
-            dt = _parse_timestamp(ts_str)
+            sender, text = m["sender"], m["text"]
+            dt = _parse_timestamp(m, day_first=day_first)
 
             participants.add(sender)
 
@@ -265,7 +294,7 @@ class WhatsAppConnector(BaseConnector):
                     latest_ts = dt
 
             # Format: "[timestamp] Sender: message"
-            ts_label = dt.strftime("%Y-%m-%d %H:%M") if dt else ts_str
+            ts_label = dt.strftime("%Y-%m-%d %H:%M") if dt else m["timestamp"]
             lines.append(f"[{ts_label}] {sender}: {text}")
 
         if not lines:
@@ -287,7 +316,7 @@ class WhatsAppConnector(BaseConnector):
             content=content,
             title=chat_name,
             participants=sorted(participants),
-            timestamp=earliest_ts or datetime.now(tz=timezone.utc),
+            timestamp=(earliest_ts or datetime.now()).astimezone(timezone.utc),
             metadata={
                 "chat_name": chat_name,
                 "export_file": str(path),

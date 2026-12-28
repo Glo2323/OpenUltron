@@ -1,18 +1,18 @@
 /**
- * A phone's link to the desktop Ultron.
+ * A phone's link to the desktop Ultron: the Android app, or the web app the PC serves.
  *
  * Native Android shell: synced mode uses the saved Tailscale address and
  * pairing key, so the phone uses the PC's brain, tools, voice and history.
  * Standalone mode talks to a cloud model with the user's own key and queues
  * chat lines to upload on the next sync.
  *
- * Installable web app (Android and iPhone): the page is served by the PC over
- * Tailscale HTTPS, so API calls stay same-origin. The pairing key is required
- * on every API request; the key arrives in the setup link's URL fragment (never
- * sent in request logs), is saved locally, and is stripped from the address bar.
+ * The web app (an iPhone, or any phone's browser) is served by the PC at its Tailscale
+ * address, so its calls are same-origin. It needs the pairing key on every API request; the
+ * key arrives after the '#' of the setup link, which browsers never send. Without the PC it
+ * answers with your own AI keys, like the Android app.
  *
- * The browser HUD uses same-origin API calls. The desktop app uses Tauri's
- * local API base because its asset origin is separate from the backend.
+ * On the PC none of this applies: the browser HUD calls its own origin, and the desktop app
+ * calls Tauri's local API, because its pages come from somewhere else than the server.
  */
 import { invoke } from '@tauri-apps/api/core';
 import { authHeaders, getBase, isTauri } from './api';
@@ -56,38 +56,25 @@ const DEFAULTS: PhoneLink = {
   gemmaFirst: false,
 };
 
-/** Pure UA check so Android, iPhone and iPad (desktop-mode UA) all get the phone UI. */
-export function isPhoneDevice(
-  userAgent = '',
-  platform = '',
-  maxTouchPoints = 0,
-): boolean {
-  return (
-    /Android|iPhone|iPad|iPod/i.test(userAgent) ||
-    (platform === 'MacIntel' && maxTouchPoints > 1)
-  );
-}
+/** An iPad asks for desktop pages and says it is a Mac; no Mac has a touch screen. */
+export const isPhoneDevice = (userAgent: string, maxTouchPoints = 0): boolean =>
+  /Android|iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
 
-/** True inside the unfinished native Android shell, false in a phone browser. */
-export const onNativePhone = (): boolean =>
-  isTauri() &&
-  typeof navigator !== 'undefined' &&
-  isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
-
-/** True for both the native shell and the installable Android/iPhone web app. */
-export const onPhone = (): boolean =>
-  typeof navigator !== 'undefined' &&
-  isPhoneDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
-
-/** The installable web app in a phone's browser or on its Home Screen: Ultron on an iPhone. */
-export const onWebPhone = (): boolean => onPhone() && !onNativePhone();
-
+/** The Android app, with its own voice, commands, Pilot and brains. */
+export const onNativePhone = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
+/** The web app in a phone's browser or on its home screen: Ultron on an iPhone. */
+export const onWebPhone = (): boolean =>
+  !isTauri() && typeof navigator !== 'undefined' && isPhoneDevice(navigator.userAgent, navigator.maxTouchPoints);
+export const onPhone = (): boolean => onNativePhone() || onWebPhone();
 /** iPhone or iPad, whose words and limits differ from Android's. */
-export const onApple = (): boolean =>
-  onWebPhone() && (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
-
+export const onApple = (): boolean => onWebPhone() && !/Android/i.test(navigator.userAgent);
 /** Opened from the iPhone's Home Screen, where Safari has no working speech recognition. */
 export const onAppleHomeScreen = (): boolean => onApple() && (navigator as Navigator & { standalone?: boolean }).standalone === true;
+/**
+ * What the HUD tells the PC about its microphone. "1" makes the desktop app rest its own mic and
+ * leave reminders to the HUD, so a phone never says it: its microphone isn't the PC's.
+ */
+export const hudListening = (mic: boolean): 0 | 1 => (mic && !onWebPhone() ? 1 : 0);
 
 /** The PC this phone belongs to. The web app only ever talks to the PC that serves it. */
 export const pcAddress = (l: PhoneLink): string => (onWebPhone() ? window.location.origin : l.address);
@@ -95,52 +82,36 @@ export const pcAddress = (l: PhoneLink): string => (onWebPhone() ? window.locati
 export const knowsPc = (l: PhoneLink): boolean => !!(onWebPhone() ? l.key : l.address);
 export const isPaired = (l: PhoneLink): boolean => !!(l.key && pcAddress(l));
 
-/** Read a pairing key from the URL fragment: #pair=<key>. */
-export function pairingHashKey(hash: string): string {
-  const raw = hash.replace(/^#/, '');
-  if (!raw) return '';
-  return new URLSearchParams(raw).get('pair')?.trim() || '';
-}
-
-/** Build the setup link shown on the PC. The fragment is not sent to the server. */
+/** What the web app opens to pair, '' until there is an address. Browsers never send what follows the '#'. */
 export function setupLink(address: string, key: string): string {
   const base = address.trim().replace(/\/+$/, '');
   return base && key ? `${base}/ultron#pair=${encodeURIComponent(key)}` : '';
 }
 
+/** Web app: keep the key from a setup link, and take it out of the address bar. */
+function keyFromSetupLink(link: PhoneLink): PhoneLink {
+  const key = new URLSearchParams(window.location.hash.slice(1)).get('pair')?.trim();
+  if (!key) return link;
+  const address = link.address || (window.location.origin?.startsWith('https://') ? window.location.origin : '');
+  const paired = { ...link, key, address, standalone: false }; // opening the PC's link means: use the PC
+  try {
+    saveLink(paired);
+  } catch {
+    /* private mode: the key still works for this visit */
+  }
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return paired;
+}
+
 export function loadLink(): PhoneLink {
-  let saved: Partial<PhoneLink> = {};
+  let link = DEFAULTS;
   try {
     const raw = JSON.parse(localStorage.getItem(LINK) || '{}') as Partial<PhoneLink>;
-    saved = useVault() ? { ...raw, ...getLinkSecrets() } : raw;
+    link = useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
   } catch {
-    saved = {};
+    /* nothing saved, or not readable */
   }
-  const link = { ...DEFAULTS, ...saved };
-
-  // A web-app setup link carries the key after '#', which browsers never send
-  // to the server. Keep it only on the phone and remove it from the address bar.
-  if (onPhone() && !onNativePhone() && typeof window !== 'undefined') {
-    const key = pairingHashKey(window.location.hash);
-    if (key) {
-      link.key = key;
-      link.standalone = false; // opening the PC's link means: use the PC
-      if (!link.address && window.location.origin.startsWith('https://')) {
-        link.address = window.location.origin;
-      }
-      try {
-        saveLink(link);
-      } catch {
-        /* private mode: the key still works for this visit */
-      }
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${window.location.search}`,
-      );
-    }
-  }
-  return link;
+  return onWebPhone() ? keyFromSetupLink(link) : link;
 }
 
 export function saveLink(l: PhoneLink): void {
@@ -162,8 +133,7 @@ export function saveLink(l: PhoneLink): void {
 let synced = false;
 export const isSynced = (): boolean => !onPhone() || synced;
 
-/** Prefix for Ultron API calls: Tauri's local API, the paired PC on native
- * phone, and same-origin for browser HUDs. */
+/** Prefix for Ultron API calls: '' in a browser, Tauri's local API in the desktop app, the PC's address in the synced Android app. */
 export const hub = (): string => {
   if (onNativePhone()) return synced ? loadLink().address : '';
   return isTauri() ? getBase() : '';
@@ -173,31 +143,25 @@ export const hub = (): string => {
 export async function checkLink(): Promise<boolean> {
   if (!onPhone()) return true;
   const { address, key, standalone, paid } = loadLink();
+  const web = onWebPhone();
   const safeAddress = parseTailnetAddress(address);
-  // The installable web app is served by the PC, so it calls the same origin;
-  // only the native shell needs the saved Tailscale address.
-  const base = onNativePhone() ? safeAddress : '';
+  const base = web ? '' : (safeAddress ?? ''); // the web app is served by the PC: same origin
   let ok = false;
-  if (key && !standalone && (base || !onNativePhone())) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3000);
+  if (key && !standalone && (web || safeAddress)) {
     try {
       const r = await fetch(`${base}/v1/ultron/phone`, {
-        headers: { ...authHeaders(), 'X-Ultron-Phone': key },
+        headers: { 'X-Ultron-Phone': key },
         cache: 'no-store',
-        signal: ctrl.signal,
+        signal: AbortSignal.timeout(3000),
       });
       ok = r.ok;
     } catch {
       ok = false;
-    } finally {
-      clearTimeout(timer);
     }
   }
   const was = synced;
   synced = ok;
-  // The web app's base is '' (same origin), saved address or not.
-  if (ok && !was) await Promise.all([flushQueue(), copyPcKeys(base ?? '', key, !!paid)]);
+  if (ok && !was) await Promise.all([flushQueue(), copyPcKeys(base, key, !!paid)]);
   return ok;
 }
 
@@ -236,80 +200,49 @@ async function postHistory(
 
 async function flushQueue(): Promise<void> {
   const q = readQueue();
-  if (q.length && (await postHistory(q, authHeaders()))) {
-    localStorage.removeItem(QUEUE);
-  }
+  if (q.length && (await postHistory(q, authHeaders()))) localStorage.removeItem(QUEUE);
 }
 
 /** Store one exchange in the shared history (or queue it until the PC is back). */
 export async function logTurn(user: string, reply: string, turn = ''): Promise<void> {
   const ts = Date.now() / 1000;
   const from = onPhone() ? 'phone' : 'pc';
-  // A turn the PC finished on its own is stored there under the same ids, so it is kept once.
-  const id = (who: string) => `${from}-${turn ? `${turn}-${who}` : crypto.randomUUID()}`;
+  // What the PC finished on its own is stored there under the same ids, so it is kept once.
+  const id = (end: string) => `${from}-${turn ? `${turn}-${end}` : crypto.randomUUID()}`;
   const entries: HistoryEntry[] = [
     { id: id('u'), ts, role: 'user', text: user, from },
     { id: id('r'), ts: ts + 0.001, role: 'ultron', text: reply, from },
   ];
   if (isSynced() && (await postHistory(entries, authHeaders()))) return;
-  if (onPhone()) {
-    localStorage.setItem(
-      QUEUE,
-      JSON.stringify([...readQueue(), ...entries].slice(-400)),
-    );
-  }
+  if (onPhone()) localStorage.setItem(QUEUE, JSON.stringify([...readQueue(), ...entries].slice(-400)));
 }
 
 export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
   if (!isSynced()) return readQueue().slice(-limit);
   try {
-    const r = await fetch(`${hub()}/v1/ultron/history?limit=${limit}`, {
-      headers: authHeaders(),
-    });
-    return r.ok ? ((await r.json()).entries as HistoryEntry[]) : [];
+    const r = await fetch(`${hub()}/v1/ultron/history?limit=${limit}`, { headers: authHeaders() });
+    return r.ok ? (((await r.json()).entries as HistoryEntry[] | undefined) ?? []) : [];
   } catch {
     return [];
   }
 }
 
-// -------------------------------------------- native Android speech in and out
-// Kept as dynamic imports so the installable browser app does not download the
-// Tauri runtime just to render a text box. Android's WebView has no Web Speech
-// API, so the native shell's VoicePlugin uses the phone's own recognizer and TTS.
-
-async function nativeInvoke<T>(
-  command: string,
-  args: Record<string, unknown> = {},
-): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(command, args);
-}
+// ------------------------------------------------- Android speech in and out
+// Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
+// uses the phone's own recognizer and text-to-speech.
 
 /** Listen for one sentence. Resolves '' on silence or no match. */
 export async function listenOnce(lang: string): Promise<string> {
-  if (!onNativePhone()) return '';
-  const r = await nativeInvoke<{ text?: string }>('plugin:ultronvoice|listen', {
-    lang,
-  });
+  const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang });
   return r?.text ?? '';
 }
 
-export async function speakNative(text: string, lang: string): Promise<void> {
-  if (!onNativePhone()) return;
-  try {
-    await nativeInvoke('plugin:ultronvoice|speak', { text, lang });
-  } catch {
-    // Fall back to the browser voice if the native plugin is unavailable.
-    if (!('speechSynthesis' in window)) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang;
-    speechSynthesis.speak(u);
-  }
+export async function speakNative(text: string, lang: string, male: boolean, rate: number): Promise<void> {
+  await invoke('plugin:ultronvoice|speak', { text, lang, male, rate });
 }
 
 export function stopNative(): void {
-  if (!onNativePhone()) return;
-  void nativeInvoke('plugin:ultronvoice|stop').catch(() => undefined);
+  void invoke('plugin:ultronvoice|stop').catch(() => undefined);
 }
 
 /** The text of a QR code in the camera's picture, or ''. Only the middle square is read. */
@@ -347,6 +280,34 @@ export function cameraCommand(said: string, now: Cam): Cam | 'on' | 'off' | null
   if (m) return /front|selfie/.test(m[1]) ? 'front' : /both|dual/.test(m[1]) ? 'both' : 'back';
   return /^((open|start|turn on) (vision|camera)|vision)$/.test(s) ? 'on' : null;
 }
+
+/** "switch to humanoid", "can you change to your human form", "back to the orb": which look, or null. */
+export function lookCommand(said: string): 'orb' | 'humanoid' | null {
+  const s = said
+    .toLowerCase()
+    .replace(/ऑर्ब|ओर्ब|और्ब|(ऑब|ओब|और|ऑफ)(?= मोड)/g, 'orb')
+    .replace(/ह्यू?मै?नॉ?[^ ]*ड|होलोग्राम|इंसान(?= मोड)/g, 'humanoid')
+    .replace(/मोड/g, 'mode')
+    .replace(/[^a-z ]/g, ' ')
+    .replace(/\b(orb|ob|humanoid)mode\b/g, '$1 mode')
+    .replace(/\b(do|kar do|karo|kar|de do|ho jao|ban ?jao|jao|me|mein|main) *$/, '') // "orb mode kar do"
+    .replace(/\b(humanoids|hologram|sentinel|human (oid|void|id|form|version|mode|look|avatar)|(humanity|humane|human eyed|android) (mode|form|look))\b/g, 'humanoid')
+    // Speech recognition writes "orb" as one of these. Only before "mode", where they mean nothing else.
+    .replace(/\b(orbs|ob|o b|obi|obe|or|ore|oar|arb|orp|aub|aur|org|orbit|off|of|all|op|herb|web|ball) (mode|mod|mood|form|look)\b/g, 'orb')
+    .replace(/\bback to (the )?(orbs|ob|o b|obe|arb|orp|orbit)\b/g, 'orb')
+    .replace(/^\s*((ultron|please|hey|ok|okay) )*((can|could|will|would) you )?/, '');
+  // A short request that names the look. Questions and jobs about it go to the AI.
+  if (s.length > 70 || !/\b(humanoid|orb)\b/.test(s)) return null;
+  if (/\b(what|why|how|who|when|is|are|does|do|did|explain|tell|about|search|find|play|message|send|call|write|draw|picture|photo|video|buy|remind|remember|news|google|youtube|open the camera)\b/.test(s)) return null;
+  return /\borb\b(?!.*humanoid)|\b(off|close|stop|exit|quit|leave|disable|hide|remove)\b/.test(s) ? 'orb' : 'humanoid';
+}
+
+/** The AI answers with this when it understood a wish for another look that lookCommand missed. Now and then it copies our own words from the talk so far: they count too, or it would claim a switch that didn't happen. */
+export const askedLook = (reply: string): 'orb' | 'humanoid' | null => {
+  const m = reply.match(/\[look: ?(orb|humanoid)\]|^\W*(?:back to the (?:red |neural )?(orb)|switching to my (humanoid) form)\b/i);
+  return m ? ((m[1] ?? m[2] ?? m[3]).toLowerCase() as 'orb' | 'humanoid') : null;
+};
+export const LOOK_SAID = { orb: 'Back to the orb.', humanoid: 'Switching to my humanoid form.' };
 
 type Msg = { role: string; content: string };
 /** Standalone phone: put the camera picture into the last question (OpenAI image format). */

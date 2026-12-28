@@ -7,7 +7,7 @@ import { isSynced, loadLink, onApple, onAppleHomeScreen, type PhoneLink } from '
 
 const URL_ = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 const MODEL = 'gemini-3.8-flash';
-export const NO_EARS = 'Away from your PC I can’t hear you here without a free Google key: Settings, Set up Ultron’s brain. You can also tap the box and use the microphone on your keyboard.';
+export const NO_EARS = 'Away from your PC I can’t hear you here without a free Google key: Settings, AI and keys. You can also tap the box and use the microphone on your keyboard.';
 
 export const earsKey = (link: PhoneLink): string => (link.off.includes('google') ? '' : link.google || pcKeys().google || '');
 
@@ -17,23 +17,9 @@ export const earsKey = (link: PhoneLink): string => (link.off.includes('google')
  */
 export const recordsOnApple = (): boolean => onAppleHomeScreen() || (onApple() && (isSynced() || !!earsKey(loadLink())));
 
-/**
- * Wake *ctx*, or make a new one. iOS can leave a context asleep after a lock or a call, with a
- * resume() that never answers; waiting for it would leave the microphone button dead.
- */
-export async function awake(ctx: AudioContext): Promise<AudioContext> {
-  const wake = (c: AudioContext) => Promise.race([c.resume().catch(() => undefined), new Promise((r) => setTimeout(r, 1000))]);
-  await wake(ctx);
-  if (ctx.state === 'running') return ctx;
-  const fresh = new AudioContext();
-  await wake(fresh);
-  void ctx.close().catch(() => undefined);
-  return fresh;
-}
-
 export const SILENT = 'The microphone is on, but no sound arrives. Close other apps that use it, then tap the core again.';
 export const NOT_YOU = 'I heard someone, but it didn’t sound like your voice. Speak a little longer, or teach me your voice again on the PC.';
-export const PC_DEAF = 'Your PC can’t turn speech into text yet. In the OpenUltron folder on the PC, run “uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser” and restart Ultron. Or add a free Google key: Settings, Set up Ultron’s brain.';
+export const PC_DEAF = 'Your PC can’t turn speech into text yet. In the OpenUltron folder on the PC, run “uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser” and restart Ultron. Or add a free Google key: Settings, AI and keys.';
 
 /** 16-bit mono WAV, the one format every speech service takes. */
 export function wav(samples: Float32Array, rate: number): Uint8Array<ArrayBuffer> {

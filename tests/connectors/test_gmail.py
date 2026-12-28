@@ -408,6 +408,39 @@ def test_sync_channel_none_when_no_system_label(
 # ---------------------------------------------------------------------------
 
 
+def _part(mime_type: str, text: str = "", **extra) -> dict:
+    data = base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+    return {"mimeType": mime_type, "filename": "", "body": {"data": data}, **extra}
+
+
+_TEXT_FILE = _part(
+    "text/plain", filename="server.log", body={"attachmentId": "a1", "size": 9}
+)
+_SMALL_TEXT_FILE = _part("text/plain", "log line", filename="server.log")
+_PLAIN = _part("text/plain", "See the log.")
+_HTML = _part("text/html", "<p>See the <b>log</b>.</p>")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [_part("multipart/alternative", parts=[_PLAIN, _HTML]), _TEXT_FILE],
+        [_part("multipart/alternative", parts=[_HTML, _PLAIN]), _SMALL_TEXT_FILE],
+        [_HTML, _TEXT_FILE],
+        [_SMALL_TEXT_FILE, _PLAIN],
+        [
+            _part("multipart/alternative", parts=[_PLAIN, _HTML]),
+            _part("text/plain", "To unsubscribe from this list ..."),
+        ],
+    ],
+)
+def test_decode_body_reads_the_message_and_not_a_text_attachment(parts) -> None:
+    from ultron.connectors.gmail import _decode_body  # noqa: PLC0415
+
+    payload = _part("multipart/mixed", parts=parts)
+    assert _decode_body(payload) == "See the log."
+
+
 def test_html_to_text_strips_basic_tags() -> None:
     """_html_to_text() removes tags but preserves visible text content."""
     from ultron.connectors.gmail import _html_to_text  # noqa: PLC0415

@@ -266,3 +266,40 @@ def test_cleanup_waits_for_in_progress_registration(state_dir, monkeypatch):
     assert not cleanup.is_alive()
     assert daemon_cmd._read_state()["pid"] == 1234
     assert (state_dir / "server.pid").read_text() == "1234"
+
+
+def test_record_server_state_publishes_the_bound_port(state_dir):
+    """A dev HUD finds the API through ports.json, not through a hard-coded 8000."""
+    daemon_cmd.record_server_state(999, "127.0.0.1", 8899)
+    assert json.loads((state_dir / "ports.json").read_text()) == {"api": 8899}
+
+
+def test_published_ports_merge_so_the_hud_does_not_erase_the_api(state_dir):
+    daemon_cmd.record_server_state(999, "127.0.0.1", 8899)
+    daemon_cmd.record_ports(hud=5174)
+    assert json.loads((state_dir / "ports.json").read_text()) == {
+        "api": 8899,
+        "hud": 5174,
+    }
+
+
+def test_cleared_state_withdraws_the_published_api_port(state_dir):
+    """A HUD left open must fall back to the default, not dial a dead port."""
+    daemon_cmd.record_server_state(999, "127.0.0.1", 8899)
+    daemon_cmd.record_ports(hud=5174)
+    daemon_cmd.clear_server_state(999)
+    assert json.loads((state_dir / "ports.json").read_text()) == {"hud": 5174}
+
+
+def test_withdrawn_ports_leave_no_file_behind(state_dir):
+    daemon_cmd.record_server_state(999, "127.0.0.1", 8899)
+    daemon_cmd.clear_server_state(999)
+    assert not (state_dir / "ports.json").exists()
+    assert daemon_cmd._read_ports() == {}
+
+
+def test_published_ports_ignore_values_that_are_not_ports(state_dir):
+    (state_dir / "ports.json").write_text(
+        json.dumps({"api": 70000, "hud": "5173", "other": 1234})
+    )
+    assert daemon_cmd._read_ports() == {}

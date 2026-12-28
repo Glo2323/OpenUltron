@@ -52,6 +52,16 @@ def set_presence(state: str) -> None:
     _presence.update(state=state, at=time.time())
 
 
+def last_presence() -> dict[str, Any]:
+    """The desktop app's last report and how old it is. Stale is not news: a state from
+    ten minutes ago says nothing about the microphone now, so the age comes with it."""
+    return {
+        "state": _presence["state"],
+        "at": _presence["at"],
+        "age": time.time() - _presence["at"],
+    }
+
+
 def presence() -> dict[str, Any]:
     # A desktop app that stopped reporting is treated as idle.
     fresh = time.time() - _presence["at"] < 120

@@ -42,7 +42,6 @@ class Turn:
     state: str = "running"
     text: str = ""
     at: float = field(default_factory=time.time)
-    left: bool = False  # the phone's stream broke before the end
     stop: threading.Event = field(default_factory=threading.Event)
 
 
@@ -88,13 +87,13 @@ def run(
     *,
     is_text: Callable[[str], bool],
     failed: Callable[[], bool],
-    on_left: Callable[[str], None],
+    on_end: Callable[[str, str], None],
 ) -> Iterator[str]:
     """Stream *chunks* while a thread drives them to the end.
 
     *is_text* tells the answer from status frames. *failed* says whether the
-    producer caught an error. *on_left* gets the whole answer when it finished
-    after the phone's stream broke.
+    producer caught an error. *on_end* gets the final state and the answer, whether
+    or not the phone is still there, and before the stream closes.
     """
     turn = Turn(turn_id)
     if not _add(turn):
@@ -125,29 +124,16 @@ def run(
             with _LOCK:
                 turn.state = state
                 turn.at = time.time()
-                left = turn.left
+            try:
+                on_end(state, turn.text)
+            except Exception:
+                logger.warning("After a phone prompt", exc_info=True)
             out.put(_END)
-            if left and state == "done" and turn.text.strip():
-                on_left(turn.text)
 
     context = contextvars.copy_context()  # time zone and owner of this request
     threading.Thread(
         target=context.run, args=(drive,), daemon=True, name="ultron-phone-turn"
     ).start()
 
-    ended = False
-    try:
-        while True:
-            chunk = out.get()
-            if chunk is _END:
-                ended = True
-                return
-            yield chunk
-    finally:
-        if not ended:
-            with _LOCK:
-                turn.left = True
-                # It ended between the last chunk and the broken stream.
-                late = turn.state == "done" and turn.text.strip()
-            if late:
-                on_left(turn.text)
+    while (chunk := out.get()) is not _END:
+        yield chunk

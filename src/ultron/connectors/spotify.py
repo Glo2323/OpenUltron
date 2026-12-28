@@ -117,14 +117,26 @@ class SpotifyConnector(BaseConnector):
         for filename in provider.credential_files:
             save_tokens(str(_CONNECTORS_DIR / filename), payload)
 
+    def _api_get(self, endpoint: str, params: Dict[str, Any]) -> Any:
+        """Call the API; when the access token has expired, renew it and retry once."""
+        from ultron.connectors.oauth import OAUTH_PROVIDERS, refresh_provider_token
+
+        try:
+            return _spotify_api_get(self._get_access_token(), endpoint, params=params)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401:
+                raise
+        token = refresh_provider_token(
+            OAUTH_PROVIDERS["spotify"], str(self._token_path)
+        )
+        return _spotify_api_get(token, endpoint, params=params)
+
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:
-        token = self._get_access_token()
         after_ms = int((since or datetime.now() - timedelta(days=1)).timestamp() * 1000)
 
-        data = _spotify_api_get(
-            token,
+        data = self._api_get(
             "me/player/recently-played",
             params={"limit": "50", "after": str(after_ms)},
         )

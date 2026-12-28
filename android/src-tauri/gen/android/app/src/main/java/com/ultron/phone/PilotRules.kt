@@ -1,23 +1,63 @@
 package com.ultron.phone
 
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
 /** Pilot's rules: plain functions with no Android in them, so PilotRulesTest checks them on any PC. */
 object PilotRules {
-    /** The first answer. A free AI fails now and then for a second, so everyone is asked twice before giving up. */
-    fun <R> twice(routes: List<R>, pause: () -> Unit, ask: (R) -> String?): String? {
-        for (r in routes) ask(r)?.let { return it }
-        if (routes.isNotEmpty()) pause()
-        for (r in routes) ask(r)?.let { return it }
+    /**
+     * The first answer. One that says nothing for [patience] ms gets company from the next, and whoever answers is asked
+     * first from then on: a stuck AI costs time once, not at every step. A free AI fails now and then for a second, so
+     * everyone is asked twice before giving up.
+     */
+    fun <R> quickest(routes: MutableList<R>, patience: Long, pause: () -> Unit, ask: (R) -> String?): String? {
+        repeat(2) { round ->
+            if (round == 1 && routes.isNotEmpty()) pause()
+            val waiting = ArrayDeque(routes)
+            val said = LinkedBlockingQueue<Pair<R, String>>()
+            var busy = 0
+            while (waiting.isNotEmpty() || busy > 0) {
+                waiting.removeFirstOrNull()?.let { r -> busy++; thread(isDaemon = true) { said.put(r to (runCatching { ask(r) }.getOrNull() ?: "")) } }
+                val (r, text) = (if (waiting.isEmpty()) said.take() else said.poll(patience, TimeUnit.MILLISECONDS)) ?: continue
+                busy--
+                if (text.isEmpty()) continue
+                routes.remove(r)
+                routes.add(0, r)
+                return text
+            }
+        }
         return null
     }
 
+    private val OPEN = Regex("""^\W*(?:please |can you |could you )?(?:open|launch|start)(?: up)?(?: the| my)? (.+)$""", RegexOption.IGNORE_CASE)
+    private val OPEN_HI = Regex("""^\W*(.+?)(?: app)? (?:kholo|khol do|kholiye|open karo|open kar do|खोलो|खोल दो|खोलिए)(.*)$""", RegexOption.IGNORE_CASE)
+    private val NEXT = Regex("""^(?: app)?(?:\W*$|,? (?:and|then|aur|phir|और|फिर) |, )""", RegexOption.IGNORE_CASE)
+
+    /** "Open Instagram and ...": the app of [apps] to open before any AI is asked, or null when it isn't that plain. */
+    fun firstApp(request: String, apps: List<String>): String? {
+        val said = OPEN.find(request.trim())?.groupValues?.get(1) ?: OPEN_HI.find(request.trim())?.let { it.groupValues[1] + it.groupValues[2] } ?: return null
+        return apps.filter { said.startsWith(it, ignoreCase = true) && NEXT.containsMatchIn(said.substring(it.length)) }.maxByOrNull { it.length }
+    }
+
+    /** Why no AI answered, from the last code one of them sent. */
+    fun silent(code: Int): String = when (code) {
+        429, 402 -> "My AI's limit is used up for now. Try again later, or add another free key in Settings, AI and keys."
+        401, 403 -> "My AI key wasn't accepted. Please check it in Settings, AI and keys."
+        0 -> "None of my AIs answered. Try again in a moment." // no answer in time, or an empty one
+        else -> "None of my AIs answered (error $code). Try again in a moment."
+    }
+
     private val RESULT = Regex("""(?:=|\b(?:is|equals|shows?))\s*(-?\d[\d,.]*)""", RegexOption.IGNORE_CASE)
-    private val KEY = Regex("""^(#\d+ )?(button|switch) """)
+    // A key of a keypad: its whole name is a number. A result can be a button too ("= 9" on Xiaomi's calculator).
+    private val KEY = Regex("""^(#\d+ )?(button|switch) "\d+"""")
+    private val ID = Regex("""^#\d+ """) // its place in our list, not something on the screen
     private fun number(t: String) = t.replace(",", "").trimEnd('.')
 
     /** "5 + 4 = 9", but the display says 55: the 9 nobody can see, or null. The key 9 on a keypad doesn't count. */
     fun unproved(summary: String, screen: String): String? {
         val said = RESULT.findAll(summary).lastOrNull()?.groupValues?.get(1)?.let(::number) ?: return null
-        val shown = screen.lines().filterNot { KEY.containsMatchIn(it.trim()) }.flatMap { l -> Regex("""-?\d[\d,.]*""").findAll(l).map { number(it.value) } }
+        val shown = screen.lines().filterNot { KEY.containsMatchIn(it.trim()) }.flatMap { l -> Regex("""-?\d[\d,.]*""").findAll(l.trim().replace(ID, "")).map { number(it.value) } }
         return said.takeIf { it !in shown }
     }
 
@@ -31,7 +71,7 @@ click "Name"                 tap the control with exactly that name from the lis
 click #N                     only for a control that has a number and no name; same name twice: click #N "Name"
 type #N "text"               replace the text in field N
 press back | home | enter | notifications
-scroll down | scroll up      add #N to scroll inside control N
+scroll down | scroll up      add #N to scroll inside control N; "swipe up" (next video) is scroll down, "swipe down" (video before) is scroll up
 wait MS                      at most 3000
 done "summary"               the request is finished, or can't be done: one short sentence
 
@@ -41,6 +81,7 @@ the new screen with new numbers. Several taps on buttons that stay (a calculator
 If what you want isn't in the list, scroll to it first.
 "Done so far" says what really happened: a step counts only if it says "ok" or "tapped". Anything else did NOT happen:
 do it another way, and never report it as done.
+A request can have several parts: do them in the order given, and say done only after the last one.
 Never repeat a step that worked. Say done only when the screen shows
 the result; if the user asked a question, the summary is the answer, taken from text on the screen,
 never from memory. A screen with nothing on it proves nothing: wait 1000 and look again.
@@ -54,7 +95,7 @@ press enter"""
 
     data class Step(val cmd: String, val id: Int? = null, val text: String = "")
 
-    private val LINE = Regex("""^(open|click|type|press|scroll|wait|done)\b\s*(.*)$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val LINE = Regex("""^(open|click|type|press|scroll|swipe|wait|done)\b\s*(.*)$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val OPEN_TYPE = Regex("""^\s*type\b[^"]*"(?:[^"\\]|\\.)*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val QUOTED = Regex(""""((?:[^"\\]|\\.)*)"""")
     private val NUM = Regex("""#(\d{1,4})""")
@@ -118,6 +159,8 @@ press enter"""
             "type" -> if (id != null && q != null) Step(cmd, id, text) else null
             "press" -> rest.trim('"').lowercase().takeIf { it in KEYS }?.let { Step(cmd, null, it) }
             "scroll" -> Step(cmd, id, if (Regex("""\bup\b""").containsMatchIn(rest.lowercase())) "up" else "down")
+            // A finger swipe moves the content the other way: "swipe up" is the next video, scroll down.
+            "swipe" -> Step("scroll", id, if (Regex("""\bdown\b""").containsMatchIn(rest.lowercase())) "up" else "down")
             "wait" -> Step(cmd, null, (Regex("""\d{1,6}""").find(rest)?.value?.toInt() ?: 500).coerceAtMost(3000).toString())
             else -> (if (q != null) text else rest).takeIf { it.isNotBlank() }?.let { Step(cmd, null, it) }
         }
@@ -131,6 +174,9 @@ press enter"""
         RegexOption.IGNORE_CASE,
     )
 
+    // "Try 2 months for ₹0", "Start free trial": they sign you up, and it costs money later.
+    private val TRIAL = Regex("""\bfree trial\b|^\s*(try|get|start)\b.{0,25}(\bfree\b|\btrial\b|[₹$€£]\s?\d)""", RegexOption.IGNORE_CASE)
+
     // "Like Asha's post", "Comment on Asha's post": the post is the photo, not the act of posting.
     private val THEIR_POST = Regex("""\S+['’]s (post|update)\b""", RegexOption.IGNORE_CASE)
 
@@ -139,7 +185,7 @@ press enter"""
      * drafted: something is written on this screen, so "Comment" would publish it and not just open the box.
      */
     fun risky(label: String, codeName: String, drafted: Boolean = false): Boolean =
-        (label.isBlank() && codeName.isBlank()) || RISKY.containsMatchIn(label.replace(THEIR_POST, "")) || RISKY.containsMatchIn(words(codeName)) ||
+        (label.isBlank() && codeName.isBlank()) || RISKY.containsMatchIn(label.replace(THEIR_POST, "")) || RISKY.containsMatchIn(words(codeName)) || TRIAL.containsMatchIn(label) ||
             (drafted && Regex("""\bcomment\b""", RegexOption.IGNORE_CASE).containsMatchIn("$label ${words(codeName)}"))
 
     /** Enter sends in a chat, but only searches in a search box. */
@@ -169,4 +215,7 @@ press enter"""
     }
 
     fun typable(text: String): Boolean = !CARD.containsMatchIn(text)
+
+    /** A box for a code, PIN or password, by its words or its code name. */
+    fun secretField(label: String, codeName: String): Boolean = SECRET.containsMatchIn("$label ${words(codeName)}")
 }

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
-import re
+import platform
+import sys
 import tempfile
 from typing import List, Optional
 
@@ -23,9 +24,20 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# CTranslate2 finds an NVIDIA card without checking that the CUDA libraries are
-# installed. That shows only when it runs: "Library cublas64_12.dll is not found".
-_GPU_FAILURE = re.compile(r"cuda|cublas|cudnn", re.I)
+#: Words that identify a CUDA runtime problem in a CTranslate2 exception message.
+#: Only these move the session to the CPU: a clip that cannot be decoded fails
+#: the same way on either device, and retrying it on the CPU would leave a
+#: working GPU unused for the rest of the session.
+_CUDA_ERROR_MARKERS = ("cublas", "cudnn", "cuda")
+
+#: Device names that may resolve to a GPU, so a CUDA failure can still fall back.
+_GPU_DEVICES = ("auto", "cuda", "gpu")
+
+
+def _is_cuda_error(exc: BaseException) -> bool:
+    """Whether *exc* is about the CUDA runtime rather than the audio."""
+    message = str(exc).lower()
+    return any(marker in message for marker in _CUDA_ERROR_MARKERS)
 
 
 @SpeechRegistry.register("faster-whisper")
@@ -64,9 +76,11 @@ class FasterWhisperBackend(SpeechBackend):
         if self._compute_type in supported:
             return self._compute_type
 
+        apple = sys.platform == "darwin" and platform.machine() == "arm64"
         preferences = (
             ("int8", "float32", "int8_float32", "int16")
-            if self._compute_type == "float16"
+            # Apple's chips run float32 faster than int8 (measured: 0.21 vs 0.29 s)
+            if self._compute_type == "float16" and not apple
             else ("float32", "int8", "int8_float32", "int16")
         )
         fallback = next((value for value in preferences if value in supported), None)
@@ -82,24 +96,24 @@ class FasterWhisperBackend(SpeechBackend):
         )
         return fallback
 
-    def _load(self) -> WhisperModel:
+    def _on_gpu(self) -> bool:
+        """Whether the configured device may resolve to a GPU."""
+        return self._device in _GPU_DEVICES
+
+    def _load_model(self, device: str, compute_type: str) -> WhisperModel:
         return WhisperModel(
             self._model_size,
-            device=self._device,
-            compute_type=self._resolve_compute_type(),
+            device=device,
+            compute_type=compute_type,
         )
 
-    def _leave_gpu(self, exc: Exception) -> bool:
-        """Switch to the CPU for good when *exc* says the GPU can't be used."""
-        if self._device == "cpu" or not _GPU_FAILURE.search(str(exc)):
-            return False
-        logger.warning("Speech recognition can't use the GPU (%s); using the CPU", exc)
-        self._device = "cpu"
-        self._model = None
-        return True
-
     def _ensure_model(self) -> WhisperModel:
-        """Lazy-load the Whisper model on first use."""
+        """Lazy-load the Whisper model on first use.
+
+        On Windows with an NVIDIA GPU but no CUDA runtime (no ``cublas64_12.dll``),
+        CTranslate2 reports a CUDA device yet loading/transcribing fails. Fall back
+        to CPU (int8) instead of failing every transcription.
+        """
         if self._model is None:
             if WhisperModel is None:
                 self._last_error = (
@@ -107,12 +121,23 @@ class FasterWhisperBackend(SpeechBackend):
                     "Install with: uv sync --extra desktop"
                 )
                 raise ImportError(self._last_error)
+            compute_type = self._resolve_compute_type()
             try:
-                self._model = self._load()
+                self._model = self._load_model(self._device, compute_type)
             except Exception as exc:
-                if not self._leave_gpu(exc):
+                if self._on_gpu() and _is_cuda_error(exc):
+                    logger.warning(
+                        "Faster-Whisper could not load on device=%r (%s); "
+                        "falling back to CPU",
+                        self._device,
+                        exc,
+                    )
+                    self._device = "cpu"
+                    compute_type = self._resolve_compute_type()
+                    self._model = self._load_model("cpu", compute_type)
+                else:
+                    self._last_error = str(exc)
                     raise
-                self._model = self._load()
         self._last_error = None
         return self._model
 
@@ -145,12 +170,23 @@ class FasterWhisperBackend(SpeechBackend):
 
                 try:
                     segments_iter, info = model.transcribe(tmp.name, **kwargs)
-                    segments_list = list(segments_iter)  # the work happens here
+                    segments_list = list(segments_iter)
                 except Exception as exc:
-                    if not self._leave_gpu(exc):
+                    # CUDA libraries often fail at transcribe time, not load time
+                    # (e.g. "Library cublas64_12.dll is not found or cannot be
+                    # loaded"). An unreadable clip fails on any device, so it must
+                    # not cost the session its GPU.
+                    if not (self._on_gpu() and _is_cuda_error(exc)):
                         raise
-                    model = self._ensure_model()
-                    segments_iter, info = model.transcribe(tmp.name, **kwargs)
+                    logger.warning(
+                        "Faster-Whisper failed on device=%r (%s); retrying on CPU",
+                        self._device,
+                        exc,
+                    )
+                    self._device = "cpu"
+                    self._model = None
+                    cpu_model = self._ensure_model()
+                    segments_iter, info = cpu_model.transcribe(tmp.name, **kwargs)
                     segments_list = list(segments_iter)
             finally:
                 try:

@@ -15,7 +15,9 @@ _saved_modules = {
 _saved_wintypes = getattr(ctypes, "wintypes", _MISSING)
 
 if sys.platform != "win32":  # desktop_control binds user32 at import
-    ctypes.windll = types.SimpleNamespace(user32=MagicMock(), kernel32=MagicMock())
+    ctypes.windll = types.SimpleNamespace(
+        user32=MagicMock(), kernel32=MagicMock(), ole32=MagicMock()
+    )
     try:
         import ctypes.wintypes  # noqa: F401
     except (ImportError, ValueError):

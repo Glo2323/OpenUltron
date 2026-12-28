@@ -81,10 +81,19 @@ export class OrbParams {
 // The brain's reply stream can carry status frames between answer text:
 // ASCII record separator (\x1e), one JSON object, newline.
 
+export type BrainErrorDetail = {
+  cause?: string;
+  message?: string;
+  steps?: string[];
+  provider?: string;
+  model?: string;
+  error?: string;
+};
+
 export type OrbEvent =
   | { type: 'effort'; level: Effort; round?: number }
   | { type: 'tool'; name: string; phase: 'start' | 'end' }
-  | { type: 'error' };
+  | { type: 'error'; detail?: BrainErrorDetail };
 
 export const FRAME_MARK = '\x1e';
 

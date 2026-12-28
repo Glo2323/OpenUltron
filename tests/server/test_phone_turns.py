@@ -12,6 +12,7 @@ pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from ultron import phone_link  # noqa: E402
 from ultron.server import phone_turns, push_notify, ultron_brain  # noqa: E402
 
 TURN = "0123abcd-turn"
@@ -31,18 +32,18 @@ def _until(check, seconds: float = 5.0) -> None:
     raise AssertionError("did not happen in time")
 
 
-def _run(chunks, left, failed=lambda: False):
+def _run(chunks, ends, failed=lambda: False):
     return phone_turns.run(
         TURN,
         chunks,
         is_text=lambda c: not c.startswith("\x1e"),
         failed=failed,
-        on_left=left.append,
+        on_end=lambda state, text: ends.append((state, text)),
     )
 
 
 def test_finishes_after_the_stream_breaks():
-    go, left, ran = threading.Event(), [], []
+    go, ends, ran = threading.Event(), [], []
 
     def work():
         yield "One. "
@@ -51,26 +52,34 @@ def test_finishes_after_the_stream_breaks():
         yield "\x1e{}\n"
         yield "Two."
 
-    stream = _run(work(), left)
+    stream = _run(work(), ends)
     assert next(stream) == "One. "
     stream.close()  # the iPhone was locked
     assert phone_turns.status(TURN) == {"state": "running", "text": "One. "}
     go.set()
-    _until(lambda: left)
+    _until(lambda: ends)
     assert ran == ["second step"]
-    assert left == ["One. Two."]
+    assert ends == [("done", "One. Two.")]
     assert phone_turns.status(TURN) == {"state": "done", "text": "One. Two."}
 
 
-def test_a_stream_read_to_its_end_is_not_kept_twice():
-    left = []
-    assert list(_run(iter_gen("a", "b"), left)) == ["a", "b"]
+def test_trouble_afterwards_still_closes_the_stream():
+    def trouble(*_a):
+        raise OSError("disk full")
+
+    stream = phone_turns.run(
+        TURN,
+        iter_gen("a", "b"),
+        is_text=lambda c: True,
+        failed=lambda: False,
+        on_end=trouble,
+    )
+    assert list(stream) == ["a", "b"]
     assert phone_turns.status(TURN)["state"] == "done"
-    assert left == []
 
 
 def test_cancel_stops_before_the_next_step():
-    go, left, ran = threading.Event(), [], []
+    go, ends, ran = threading.Event(), [], []
 
     def work():
         yield "One. "
@@ -79,13 +88,13 @@ def test_cancel_stops_before_the_next_step():
         ran.append("third step")
         yield "Three."
 
-    stream = _run(work(), left)
+    stream = _run(work(), ends)
     next(stream)
     assert phone_turns.cancel(TURN) is True
     go.set()
     list(stream)
     assert phone_turns.status(TURN)["state"] == "stopped"
-    assert ran == [] and left == []
+    assert ran == [] and ends[0][0] == "stopped"
     assert phone_turns.cancel(TURN) is False
 
 
@@ -114,7 +123,7 @@ def test_old_turns_are_dropped():
                 iter_gen("x"),
                 is_text=lambda c: True,
                 failed=lambda: False,
-                on_left=lambda t: None,
+                on_end=lambda *_a: None,
             )
         )
         _until(lambda i=i: phone_turns.status(f"turn-number-{i}")["state"] == "done")
@@ -134,15 +143,18 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(
         ultron_brain, "_history_file", lambda: tmp_path / "history.jsonl"
     )
-    monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: True)
-    pushed: list[str] = []
+    monkeypatch.setattr(phone_link, "KEY", tmp_path / "phone.key")
+    ended: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(
-        push_notify, "notify_phone_done", lambda text, **_k: pushed.append(text)
+        push_notify,
+        "turn_ended",
+        lambda state, text, approval: ended.append((state, text, approval)),
     )
     app = FastAPI()
     app.include_router(ultron_brain.ultron_router)
     client = TestClient(app, base_url="http://localhost")
-    client.pushed = pushed
+    client.headers["x-ultron-phone"] = phone_link.pair()
+    client.ended = ended
     return client
 
 
@@ -153,41 +165,45 @@ def _ask(client, **more):
     )
 
 
-def test_route_reports_the_turn(api, monkeypatch):
+def _state(client):
+    return client.get("/v1/ultron/reply/status", params={"turn_id": TURN}).json()
+
+
+def test_the_phone_is_told_how_its_prompt_ended(api, monkeypatch):
     monkeypatch.setattr(
         ultron_brain, "reply_events", lambda *_a: iter_gen("Hello, ", "sir.")
     )
     assert _ask(api, turn_id=TURN).text == "Hello, sir."
-    got = api.get("/v1/ultron/reply/status", params={"turn_id": TURN}).json()
-    assert got == {"state": "done", "text": "Hello, sir."}
-    assert api.pushed == ["Hello, sir."]
+    assert _state(api) == {"state": "done", "text": "Hello, sir."}
+    _until(lambda: api.ended)
+    assert api.ended == [("done", "Hello, sir.", False)]
 
 
-def test_a_failed_reply_is_not_pushed_as_finished(api, monkeypatch):
+def test_a_failed_reply_is_not_told_as_finished(api, monkeypatch):
     def broken(*_a):
         yield "Let me see. "
         raise RuntimeError("no model")
 
     monkeypatch.setattr(ultron_brain, "reply_events", broken)
-    assert "went wrong" in _ask(api, turn_id=TURN).text
-    got = api.get("/v1/ultron/reply/status", params={"turn_id": TURN}).json()
-    assert got["state"] == "failed"
-    assert api.pushed == []
-
-
-def test_a_reply_that_outlived_the_stream_is_in_the_history_once(api, monkeypatch):
-    monkeypatch.setattr(ultron_brain, "reply_events", lambda *_a: iter_gen("Done."))
-    kept = {}
-    real = phone_turns.run
-
-    def spy(*a, on_left, **k):
-        kept["keep"] = on_left
-        return real(*a, on_left=on_left, **k)
-
-    monkeypatch.setattr(phone_turns, "run", spy)
     _ask(api, turn_id=TURN)
-    kept["keep"]("Done.")
-    # The phone comes back and uploads the same exchange.
+    _until(lambda: api.ended)
+    assert _state(api)["state"] == api.ended[0][0] == "failed"
+
+
+def test_only_a_paired_phones_named_prompt_is_a_turn(api, monkeypatch):
+    monkeypatch.setattr(ultron_brain, "reply_events", lambda *_a: iter_gen("Hi."))
+    assert _ask(api).text == "Hi."  # the Android app: no turn_id
+    assert _ask(api, turn_id="../../etc").status_code == 422
+    del api.headers["x-ultron-phone"]
+    assert _ask(api, turn_id=TURN).text == "Hi."  # the PC itself
+    assert _state(api)["state"] == "unknown"
+    assert api.ended == []
+
+
+def test_the_exchange_is_in_the_history_once(api, monkeypatch):
+    monkeypatch.setattr(ultron_brain, "reply_events", lambda *_a: iter_gen("Done."))
+    _ask(api, turn_id=TURN)
+    # The phone uploads what it showed.
     mine = {"id": f"phone-{TURN}-r", "role": "ultron", "text": "Done."}
     added = api.post("/v1/ultron/history", json={"entries": [mine]}).json()
     assert added == {"added": 0}

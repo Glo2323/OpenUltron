@@ -57,7 +57,39 @@ def is_sensitive_file(path: Union[str, Path]) -> bool:
     except ImportError:
         check = _is_sensitive_file_py
 
-    return any(check(str(candidate)) for candidate in _paths_for_policy(Path(path)))
+    return any(
+        check(str(candidate)) or _in_private_place(candidate)
+        for candidate in _paths_for_policy(Path(path))
+    )
+
+
+# Folders and files that hold Ultron's own history, keys and the browser's logins:
+# a tool reading any of them is a way to leak them (audit M9). Checked by name, so it
+# covers every user and drive.
+_PRIVATE_DIRS = frozenset({".openjarvis", ".ssh", ".aws", ".gnupg", ".azure", ".kube"})
+_PRIVATE_NAMES = frozenset(
+    {
+        "ultron_history.jsonl",
+        "ultron.db",
+        "frontend.json",
+        "cloud-keys.env",
+        "login data",
+        "login data for account",
+        "cookies",
+        "web data",
+        "local state",
+        "key4.db",
+        "logins.json",
+        "cookies.sqlite",
+    }
+)
+
+
+def _in_private_place(path: Path) -> bool:
+    parts = [p.lower() for p in path.parts]
+    return bool(_PRIVATE_DIRS.intersection(parts[:-1])) or (
+        bool(parts) and parts[-1] in _PRIVATE_NAMES
+    )
 
 
 def _paths_for_policy(path: Path) -> Iterator[Path]:

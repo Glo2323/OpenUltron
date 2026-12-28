@@ -8,8 +8,11 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from ultron.core.config import UltronConfig
+from ultron.core.registry import EngineRegistry
 from ultron.core.types import Message, Role
 from ultron.engine._base import EngineConnectionError
+from ultron.engine._discovery import discover_engines
 from ultron.engine.nim import NIMEngine
 
 _HOST = "https://nim.test"
@@ -243,5 +246,68 @@ class TestApiKeyResolution:
         try:
             assert engine._api_key == "nim-key"
             assert engine._client.headers["Authorization"] == "Bearer nim-key"
+        finally:
+            engine.close()
+
+
+class TestLocalOnlySetup:
+    """Without a key or a host of its own, NIM is never contacted.
+
+    Engine discovery probes every registered engine, so an Ollama-only setup
+    used to open a connection to NVIDIA's hosted API at each start.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_nim_settings(self, monkeypatch) -> None:
+        for name in ("NIM_HOST", "NIM_API_KEY", "NVIDIA_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+
+    def test_discovery_makes_no_request(self, respx_mock) -> None:
+        hosted = respx_mock.route(host="integrate.api.nvidia.com").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": "some/model"}]})
+        )
+        EngineRegistry.register_value("nim", NIMEngine)
+
+        found = discover_engines(UltronConfig())
+
+        assert not hosted.called
+        assert "nim" not in [key for key, _ in found]
+
+    def test_health_and_models_make_no_request(self, respx_mock) -> None:
+        hosted = respx_mock.route(host="integrate.api.nvidia.com").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": "some/model"}]})
+        )
+        engine = NIMEngine()
+        try:
+            assert engine.health() is False
+            assert engine.list_models() == []
+            assert not hosted.called
+        finally:
+            engine.close()
+
+    @pytest.mark.parametrize("name", ["NIM_API_KEY", "NVIDIA_API_KEY"])
+    def test_a_key_still_enables_the_hosted_api(
+        self, respx_mock, monkeypatch, name
+    ) -> None:
+        monkeypatch.setenv(name, "nvapi-test-key")
+        ready = respx_mock.get("https://integrate.api.nvidia.com/v1/health/ready").mock(
+            return_value=httpx.Response(200)
+        )
+        engine = NIMEngine()
+        try:
+            assert engine.health() is True
+            assert ready.called
+        finally:
+            engine.close()
+
+    def test_a_self_hosted_nim_needs_no_key(self, respx_mock, monkeypatch) -> None:
+        monkeypatch.setenv("NIM_HOST", "http://localhost:9000")
+        ready = respx_mock.get("http://localhost:9000/v1/health/ready").mock(
+            return_value=httpx.Response(200)
+        )
+        engine = NIMEngine()
+        try:
+            assert engine.health() is True
+            assert ready.called
         finally:
             engine.close()

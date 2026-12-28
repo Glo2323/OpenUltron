@@ -121,6 +121,17 @@
       "reason": "zbus 5 and zbus 4, still required by the latest Tauri notification and single-instance plugins and by the keyring 3 credential backend, use these standalone derive macros. This is a maintenance-only migration notice, not a vulnerability; changing the backend requires separate credential persistence validation.",
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0372.html",
       "expires": "2027-03-10"
+    },
+    {
+      "lockfile": "frontend/src-tauri/Cargo.lock",
+      "package": "zbus",
+      "version": "5.16.0",
+      "advisories": [
+        "RUSTSEC-2026-0724"
+      ],
+      "reason": "A local program on the same Linux session bus can cut the desktop app off from D-Bus (notifications and the single-instance check); no data is exposed, and Windows and macOS builds don't use this zbus. Fixed only in zbus 6.9, while the latest tauri-plugin-notification 2.8.1 and tauri-plugin-single-instance 2.5.5 require zbus 5. Remove this once those plugins move to zbus 6.9 or later.",
+      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0724.html",
+      "expires": "2027-01-27"
     }
   ]
 }

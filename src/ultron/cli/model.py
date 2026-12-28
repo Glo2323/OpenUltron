@@ -21,6 +21,7 @@ from rich.table import Table
 from ultron.core.config import DEFAULT_CONFIG_DIR, load_config
 from ultron.core.registry import ModelRegistry
 from ultron.engine import discover_engines, discover_models
+from ultron.first_run import ollama_host
 from ultron.intelligence import merge_discovered_models, register_builtin_models
 from ultron.intelligence.model_catalog import BUILTIN_MODELS
 
@@ -234,9 +235,9 @@ def pull(model_name: str, engine: str | None) -> None:
 
     if engine == "ollama":
         host = (
-            config.engine.ollama_host
-            or os.environ.get("OLLAMA_HOST")
-            or "http://localhost:11434"
+            ollama_host(config.engine.ollama_host)
+            if config.engine.ollama_host
+            else ollama_host()
         ).rstrip("/")
         if not ollama_pull(host, model_name, console):
             sys.exit(1)

@@ -81,15 +81,43 @@ def _run() -> None:
         logger.warning("Pilot cursor stopped", exc_info=True)
 
 
+def _windows() -> tuple[ctypes.WinDLL, ctypes.WinDLL]:
+    """user32 and gdi32 with handle types: without them ctypes cuts handles to 32 bits
+    and the cursor vanishes whenever Windows hands out a bigger one."""
+    u32, g32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")  # our own copies
+    u32.CreateWindowExW.restype = w.HWND
+    u32.GetDpiForWindow.argtypes = [w.HWND]
+    u32.GetDC.argtypes, u32.GetDC.restype = [w.HWND], w.HDC
+    u32.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
+    p = ctypes.c_void_p
+    u32.UpdateLayeredWindow.argtypes = [
+        w.HWND,
+        w.HDC,
+        p,
+        p,
+        w.HDC,
+        p,
+        w.DWORD,
+        p,
+        w.DWORD,
+    ]
+    g32.CreateCompatibleDC.argtypes = [w.HDC]
+    g32.CreateCompatibleDC.restype = w.HDC
+    g32.CreateDIBSection.argtypes = [w.HDC, p, w.UINT, p, w.HANDLE, w.DWORD]
+    g32.CreateDIBSection.restype = w.HBITMAP
+    g32.SelectObject.argtypes = [w.HDC, w.HGDIOBJ]
+    g32.SelectObject.restype = w.HGDIOBJ
+    return u32, g32
+
+
 def _loop() -> None:  # noqa: PLR0915
     from ultron.server import desktop_control as dc
 
-    u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
+    u32, g32 = _windows()
     u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # real pixels, like UIA
     ex = (
         0x80000 | 0x20 | 0x8 | 0x80 | 0x08000000
     )  # layered, click-through, topmost, tool, no-activate
-    u32.CreateWindowExW.restype = w.HWND
     hwnd = u32.CreateWindowExW(
         ex, "STATIC", None, 0x80000000, 0, 0, 1, 1, None, None, None, None
     )
@@ -101,7 +129,6 @@ def _loop() -> None:  # noqa: PLR0915
     mem = g32.CreateCompatibleDC(screen)
     bmi = _BMI(ctypes.sizeof(_BMI), bw, -bh, 1, 32, 0, 0, 0, 0, 0, 0)  # top-down
     bits = ctypes.c_void_p()
-    g32.CreateDIBSection.restype = w.HBITMAP
     dib = g32.CreateDIBSection(mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
     g32.SelectObject(mem, dib)
     blend = _Blend(0, 0, 255, 1)  # AC_SRC_ALPHA: per-pixel

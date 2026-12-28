@@ -45,14 +45,14 @@ describe('Phone security UI', () => {
     const base = { ...loadLink(), nvidia: 'nvapi-' + 'a'.repeat(40) };
     localStorage.setItem('ultron.phone.pckeys', JSON.stringify({ paid_available: ['claude'] }));
     const withoutCopied = renderToStaticMarkup(
-      <PhoneLinkSettings link={base} linked={false} onChange={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onSetup={vi.fn()} onForget={vi.fn()} />,
+      <PhoneLinkSettings link={base} linked={false} onChange={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onForget={vi.fn()} />,
     );
     expect(withoutCopied).toContain('Without the PC: NVIDIA.');
     expect(withoutCopied).not.toContain('keys copied from your PC');
 
     localStorage.setItem('ultron.phone.pckeys', JSON.stringify({ nvidia: 'pc-nv', paid_available: ['claude'] }));
     const withCopied = renderToStaticMarkup(
-      <PhoneLinkSettings link={base} linked={false} onChange={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onSetup={vi.fn()} onForget={vi.fn()} />,
+      <PhoneLinkSettings link={base} linked={false} onChange={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onForget={vi.fn()} />,
     );
     expect(withCopied).toContain('keys copied from your PC');
   });

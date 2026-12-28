@@ -55,6 +55,15 @@ def _parse_health_date(date_str: str) -> datetime:
         return datetime.fromisoformat(date_str.strip())
 
 
+def _before_day_of(dt: datetime, since: datetime) -> bool:
+    """Whether *dt* is on an earlier day than *since*, in the time zone of *dt*.
+
+    Totals are per day and replace the stored ones, so the day of the last sync
+    has to be read from its start. A *since* without a time zone is local time.
+    """
+    return dt.date() < since.astimezone(dt.tzinfo).date()
+
+
 def _day_key(dt: datetime) -> str:
     """Return ``YYYY-MM-DD`` for a datetime."""
     return dt.strftime("%Y-%m-%d")
@@ -148,15 +157,13 @@ class AppleHealthConnector(BaseConnector):
             # heart rate, active energy.  The schema uses Apple's CF
             # absolute time (seconds since 2001-01-01).
             cf_epoch = datetime(2001, 1, 1, tzinfo=timezone.utc)
-            since_cf = (
-                (since - cf_epoch).total_seconds()
-                if since and since.tzinfo
-                else (
-                    (since.replace(tzinfo=timezone.utc) - cf_epoch).total_seconds()
-                    if since
-                    else 0
+            since_cf = 0.0
+            if since:
+                # The days below are UTC days, and a total covers the whole day
+                since_day = since.astimezone(timezone.utc).replace(
+                    hour=0, minute=0, second=0, microsecond=0
                 )
-            )
+                since_cf = (since_day - cf_epoch).total_seconds()
 
             # Steps
             steps_by_day: Dict[str, float] = defaultdict(float)
@@ -165,7 +172,7 @@ class AppleHealthConnector(BaseConnector):
                 SELECT s.start_date, qs.quantity
                 FROM samples s
                 JOIN quantity_samples qs ON s.data_id = qs.data_id
-                WHERE s.data_type = 7 AND s.start_date > ?
+                WHERE s.data_type = 7 AND s.start_date >= ?
                 """,
                 (since_cf,),
             ).fetchall()
@@ -218,7 +225,7 @@ class AppleHealthConnector(BaseConnector):
                     elem.clear()
                     continue
 
-                if since and start_dt.replace(tzinfo=None) < since.replace(tzinfo=None):
+                if since and _before_day_of(start_dt, since):
                     elem.clear()
                     continue
 
@@ -269,7 +276,7 @@ class AppleHealthConnector(BaseConnector):
                     elem.clear()
                     continue
 
-                if since and start_dt.replace(tzinfo=None) < since.replace(tzinfo=None):
+                if since and _before_day_of(start_dt, since):
                     elem.clear()
                     continue
 

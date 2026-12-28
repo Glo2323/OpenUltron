@@ -8,6 +8,7 @@ from typing import Any
 from ultron.core.paths import get_config_dir
 from ultron.core.registry import ToolRegistry
 from ultron.core.types import ToolResult
+from ultron.tools._memory_file import read_memory_file, write_memory_file
 from ultron.tools._stubs import BaseTool, ToolSpec
 
 
@@ -70,9 +71,7 @@ class UserProfileManageTool(BaseTool):
         )
 
     def _read(self) -> ToolResult:
-        content = ""
-        if self._user_path.exists():
-            content = self._user_path.read_text()
+        content = read_memory_file(self._user_path)
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -87,8 +86,8 @@ class UserProfileManageTool(BaseTool):
                 content="Entry cannot be empty.",
             )
         self._user_path.parent.mkdir(parents=True, exist_ok=True)
-        existing = self._user_path.read_text() if self._user_path.exists() else ""
-        self._user_path.write_text(existing.rstrip() + f"\n- {entry}\n")
+        existing = read_memory_file(self._user_path)
+        write_memory_file(self._user_path, existing.rstrip() + f"\n- {entry}\n")
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -96,20 +95,26 @@ class UserProfileManageTool(BaseTool):
         )
 
     def _update(self, old: str, new: str) -> ToolResult:
+        if not old.strip():
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content="Entry cannot be empty.",
+            )
         if not self._user_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content="User profile file does not exist.",
             )
-        text = self._user_path.read_text()
+        text = read_memory_file(self._user_path)
         if old not in text:
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content=f"Entry not found: {old}",
             )
-        self._user_path.write_text(text.replace(old, new, 1))
+        write_memory_file(self._user_path, text.replace(old, new, 1))
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -117,13 +122,19 @@ class UserProfileManageTool(BaseTool):
         )
 
     def _remove(self, entry: str) -> ToolResult:
+        if not entry.strip():  # it would match every line
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content="Entry cannot be empty.",
+            )
         if not self._user_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content="User profile file does not exist.",
             )
-        text = self._user_path.read_text()
+        text = read_memory_file(self._user_path)
         lines = text.split("\n")
         new_lines = [ln for ln in lines if entry not in ln]
         if len(new_lines) == len(lines):
@@ -132,7 +143,7 @@ class UserProfileManageTool(BaseTool):
                 success=False,
                 content=f"Entry not found: {entry}",
             )
-        self._user_path.write_text("\n".join(new_lines))
+        write_memory_file(self._user_path, "\n".join(new_lines))
         return ToolResult(
             tool_name=self.spec.name,
             success=True,

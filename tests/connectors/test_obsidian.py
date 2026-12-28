@@ -184,3 +184,37 @@ def test_registry() -> None:
     assert ConnectorRegistry.contains("obsidian")
     cls = ConnectorRegistry.get("obsidian")
     assert cls.connector_id == "obsidian"
+
+
+# ---------------------------------------------------------------------------
+# Test: a note that can't be read does not stop the sync
+# ---------------------------------------------------------------------------
+
+
+def test_sync_skips_broken_symlink(vault: Path) -> None:
+    from ultron.connectors.obsidian import ObsidianConnector
+
+    try:
+        (vault / "broken.md").symlink_to(vault / "missing.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    docs = list(ObsidianConnector(vault_path=str(vault)).sync())
+
+    assert {doc.doc_id.rsplit(":", 1)[-1] for doc in docs} == {
+        "note1.md",
+        "note2.md",
+        str(Path("subdir") / "deep.md"),
+    }
+
+
+def test_sync_skips_note_deleted_during_sync(vault: Path) -> None:
+    from ultron.connectors.obsidian import ObsidianConnector
+
+    docs = ObsidianConnector(vault_path=str(vault)).sync()
+    first = next(docs)
+    for note in vault.rglob("*.md"):
+        if note.name != Path(first.doc_id.split(":", 1)[1]).name:
+            note.unlink()
+
+    assert list(docs) == []

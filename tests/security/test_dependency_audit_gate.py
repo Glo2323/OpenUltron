@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.clock_fakes import own_clock
+
 _PATH = Path(__file__).resolve().parents[2] / "scripts/security/audit_dependencies.py"
 _SPEC = importlib.util.spec_from_file_location("dependency_audit_gate", _PATH)
 gate = importlib.util.module_from_spec(_SPEC)
@@ -87,7 +89,7 @@ def test_network_failure_cannot_be_clean_result(monkeypatch):
         raise OSError("offline")
 
     monkeypatch.setattr(gate.http.client, "HTTPSConnection", offline)
-    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    own_clock(monkeypatch, gate, sleep=lambda _: None)
     with pytest.raises(gate.AuditError, match="incomplete audit"):
         gate.request_osv([])
 
@@ -153,7 +155,7 @@ def test_redirects_and_oversized_responses_fail_closed(monkeypatch, status, body
             pass
 
     monkeypatch.setattr(gate.http.client, "HTTPSConnection", Connection)
-    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    own_clock(monkeypatch, gate, sleep=lambda _: None)
     monkeypatch.setattr(gate, "MAX_RESPONSE_BYTES", 3)
     with pytest.raises(gate.AuditError):
         gate.request_osv([])
