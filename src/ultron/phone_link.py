@@ -41,6 +41,7 @@ _SHELL_PATHS = {
     "/ultron/",
     "/manifest.webmanifest",
     "/sw.js",
+    "/sw-push.js",
     "/registerSW.js",
     "/favicon.ico",
     "/apple-touch-icon.png",

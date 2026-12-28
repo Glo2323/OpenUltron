@@ -6,6 +6,7 @@ import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio 
 import { cameraCommand, checkLink, fetchHistory, hub, hudListening, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onNativePhone, onPhone, onWebPhone, saveLink, setupLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { awake, giveUp, playOut } from '../lib/awake';
+import { cancelTurn, TURN_NOTES, turnEnd, type TurnEnd } from '../lib/turns';
 import { isHindi, replyIn, replyLanguage } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
@@ -425,6 +426,11 @@ export function UltronPage() {
       check();
       void ctxRef.current?.resume().catch(() => undefined);
       if (streamRef.current?.getTracks().every((t) => t.readyState === 'ended')) stopMicRef.current();
+      const turn = turnRef.current;
+      if (!turn) return;
+      // The stream may have died without a word. Nothing new soon: ask the PC how it is going.
+      const seen = turn.chunks;
+      window.setTimeout(() => turnRef.current === turn && turn.chunks === seen && turn.cut.abort(), 3000);
     };
     document.addEventListener('visibilitychange', back);
     return () => {
@@ -620,6 +626,8 @@ export function UltronPage() {
   const vadRef = useRef({ floor: 0.01, aboveSince: 0, belowSince: 0, speech: false, speechStart: 0, speechFrom: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
+  // Web app: the prompt the PC is working on. cut: give up its stream, not the work.
+  const turnRef = useRef<{ id: string; chunks: number; cut: AbortController } | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
   const replyRef = useRef(''); // the reply so far, kept if a new question cuts it off
@@ -1018,6 +1026,8 @@ export function UltronPage() {
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
     markSpoke(); // keep filtering echo of the cut-off reply
+    if (turnRef.current) cancelTurn(turnRef.current.id);
+    turnRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
     // Drop the empty "thinking" reply line if it never got any text (e.g. stopped
@@ -1240,7 +1250,11 @@ export function UltronPage() {
       let emptyResponse = false;
       let brainReportedError = false;
       let lastError = '';
+      let ended: Exclude<TurnEnd['state'], 'done'> | null = null; // web app: how a prompt with a broken stream ended on the PC
+      const turn = onWebPhone() && s.model !== LOCAL_MODEL ? { id: crypto.randomUUID(), chunks: 0, cut: new AbortController() } : null;
+      turnRef.current = turn;
       if (s.model !== LOCAL_MODEL && isSynced()) {
+        let began = false;
         try {
           const r = await fetch(hub() + '/v1/ultron/reply/stream', {
             method: 'POST',
@@ -1252,10 +1266,12 @@ export function UltronPage() {
               messages,
               events: true,
               image: image || undefined,
+              turn_id: turn?.id,
             }),
-            signal: abort.signal,
+            signal: turn ? AbortSignal.any([abort.signal, turn.cut.signal]) : abort.signal,
           });
           if (!r.ok || !r.body) throw new Error(`brain ${r.status}`);
+          began = true;
           const reader = r.body.getReader();
           const dec = new TextDecoder();
           let partial = '';
@@ -1294,20 +1310,31 @@ export function UltronPage() {
           for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            if (turn) turn.chunks++;
             const { text: chunk, events, rest } = splitStatusFrames(partial + dec.decode(value, { stream: true }));
             partial = rest;
             events.forEach(onEvent);
             if (chunk) feed(chunk);
           }
           emptyResponse = !full && !brainReportedError;
-        } catch {
+        } catch (e) {
           if (runId !== runIdRef.current) return;
+          // Refused outright (an HTTP error) is not a broken stream: the backup below may answer.
+          if (turn && (began || !/^brain \d/.test((e as Error).message ?? ''))) {
+            const got = await turnEnd(turn.id, abort.signal).catch(() => null);
+            if (!got || runId !== runIdRef.current) return;
+            if (got.text.startsWith(full)) feed(got.text.slice(full.length));
+            emptyResponse = got.state === 'done' && !full && !brainReportedError;
+            // Never sent at all, and nothing said: the backup may answer.
+            if (got.state !== 'done' && (began || got.state !== 'unknown')) ended = got.state;
+          }
         } finally {
+          if (turnRef.current === turn) turnRef.current = null;
           orbRef.current.tools = 0;
           pollRef.current?.(); // "vision mode" and similar commands show at once
         }
       }
-      for (const [url, req, headers] of full || emptyResponse ? [] : routes) {
+      for (const [url, req, headers] of full || emptyResponse || ended ? [] : routes) {
         try {
           for await (const { delta } of streamTokens(url, req, abort.signal, headers)) feed(delta);
           break;
@@ -1344,7 +1371,9 @@ export function UltronPage() {
         setLog((l) => [...l.slice(0, -1), { role: 'system', text: [...new Set(reasons)].join(' ') }, l[l.length - 1]]);
       if (!full && runId === runIdRef.current) {
         historyRef.current.pop();
-        if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
+        const how = ended && TURN_NOTES[ended];
+        if (how) setLog((l) => [...l.slice(0, -1), { role: 'system', text: how }]);
+        else if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
         else if (emptyResponse) {
           // The server heard Ultron's own voice (from this or the desktop app) and
           // dropped it: take the misheard line back out, quietly.
@@ -1357,16 +1386,16 @@ export function UltronPage() {
             { role: 'system', text: `No answer: the brain and its backups all failed${reason}. See desktop-services.log.` },
           ]);
         }
-      }
+      } else if (ended) say({ role: 'system', text: TURN_NOTES[ended] });
       speak(pending);
       await playing;
 
       if (runId !== runIdRef.current) return;
-      if (full) orbBeat('doneAt');
+      if (full && !ended) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
       historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full) });
-      if (full) void logTurn(text, cleanForSpeech(full, s.creator)); // PC and phone share it
+      if (full) void logTurn(text, cleanForSpeech(full, s.creator), turn?.id); // PC and phone share it
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
@@ -1407,7 +1436,9 @@ export function UltronPage() {
     const tick = () => {
       // While the setup records your voice the desktop app must not answer it either.
       const listening = hudListening(!!streamRef.current || tourRef.current !== null);
-      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
+      // The web app: while it is on screen, the PC sends this phone no notifications.
+      const visible = onWebPhone() ? `&visible=${document.hidden ? 0 : 1}` : '';
+      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}${visible}`, { headers: authHeaders(), keepalive: document.hidden })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
@@ -1422,6 +1453,7 @@ export function UltronPage() {
           // (the PC never opens the phone's camera: the phone hears its own commands)
           if (!onPhone() && visionSeen.current >= 0 && va > visionSeen.current) setVision(!!d?.vision_on);
           visionSeen.current = va;
+          for (const note of d?.notes ?? []) say({ role: 'system', text: note });
           for (const ev of d?.events ?? []) {
             if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
             else say({ role: 'system', text: ev.text });
@@ -1432,7 +1464,11 @@ export function UltronPage() {
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
     const id = setInterval(tick, 4000);
-    return () => clearInterval(id);
+    if (onWebPhone()) document.addEventListener('visibilitychange', tick); // at once: the next timer may never come
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [announce, say]);
 
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
