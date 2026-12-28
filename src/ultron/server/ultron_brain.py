@@ -2623,15 +2623,23 @@ def _check(request: Request, json_body: bool = False) -> None:
     GETs carry no Origin, so this is what keeps it from reading the action
     log, reminders or app usage.
     """
-    origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
     from ultron import owner_lock, phone_link
 
+    origin = request.headers.get("origin")
+    local = phone_link.is_local(request.headers)
+    phone = not local and phone_link.verify(request.headers.get(phone_link.HEADER))
+    # The phone's web app comes from this PC's own ts.net address.
+    web_app = phone and phone_link.phone_origin_allowed(
+        origin,
+        request.headers.get("host"),
+        relayed=phone_link.host_of(request.headers.get("host"))
+        in phone_link.LOCAL_HOSTS,
+    )
+    if origin is not None and origin not in _ALLOWED_ORIGINS and not web_app:
+        raise HTTPException(status_code=403, detail="Origin not allowed")
+
     # Off this PC: only the paired phone (Tailscale), carrying its key.
-    if not phone_link.is_local(request.headers) and not phone_link.verify(
-        request.headers.get(phone_link.HEADER)
-    ):
+    if not local and not phone:
         raise HTTPException(status_code=403, detail="Host not allowed")
 
     owner_lock.owner_ok.set(owner_lock.verify(request.headers.get("x-ultron-owner")))

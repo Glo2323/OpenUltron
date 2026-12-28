@@ -3,6 +3,7 @@ import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowUp, Camera, Crosshair, GraduationCap, MessageSquareText, Mic, Orbit, PersonStanding, Play, Settings2, Square, Trash2, X } from 'lucide-react';
 import { openKeyPage } from '../lib/brain';
+import { onNativePhone } from '../lib/phone';
 import { allowPilot } from '../lib/pilot';
 import { lessons, unlearn, type Lesson } from '../lib/teach';
 
@@ -22,7 +23,7 @@ export function useBack(open: boolean, closeTop: () => void) {
   const close = useRef(closeTop);
   close.current = closeTop;
   useEffect(() => {
-    if (!open) return; // nothing to close: Android leaves the app as usual
+    if (!open || !onNativePhone()) return; // nothing to close: Android leaves the app as usual
     const listener = onBackButtonPress(() => close.current());
     return () => void listener.then((l) => l.unregister()).catch(() => undefined);
   }, [open]);
@@ -87,6 +88,7 @@ export function PhoneHud(p: {
   onAsk: (s: string) => void;
 }) {
   const { phase, log } = p;
+  const native = onNativePhone(); // Pilot, lessons and the humanoid need the Android app
   const chatRef = useRef<HTMLDivElement>(null);
   const [talked, setTalked] = useState(false); // since opening: old history isn't a headline
   useEffect(() => {
@@ -123,11 +125,13 @@ export function PhoneHud(p: {
       <header className="ph-top">
         <div className="ph-id">
           <b>ULTRON</b>
-          <span className={p.linked ? 'on' : ''}>{p.linked ? 'Linked to your PC' : 'Standalone'}</span>
+          <span className={p.linked ? 'on' : ''}>{p.linked ? 'Linked to your PC' : native ? 'Standalone' : 'Not linked'}</span>
         </div>
-        <button className="ph-ico" onClick={p.onLook} aria-label={p.look === 'orb' ? 'Show the humanoid' : 'Show the orb'}>
-          {p.look === 'orb' ? <PersonStanding size={22} /> : <Orbit size={22} />}
-        </button>
+        {native && (
+          <button className="ph-ico" onClick={p.onLook} aria-label={p.look === 'orb' ? 'Show the humanoid' : 'Show the orb'}>
+            {p.look === 'orb' ? <PersonStanding size={22} /> : <Orbit size={22} />}
+          </button>
+        )}
         <button className="ph-ico" onClick={() => p.onSheet('chat')} aria-label="Chat and activity">
           <MessageSquareText size={22} />
         </button>
@@ -155,8 +159,8 @@ export function PhoneHud(p: {
       {!talked && !p.vision && (
         <div className="ph-ideas">
           <button onClick={p.onVision}><Camera size={16} aria-hidden /> Ask about what you see</button>
-          <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> Pilot: I use your phone for you</button>
-          <button onClick={() => (p.onDraft(TEACH), document.getElementById('ph-input')?.focus())}><GraduationCap size={16} aria-hidden /> Teach me a task</button>
+          {native && <button onClick={p.onPilot}><Crosshair size={16} aria-hidden /> Pilot: I use your phone for you</button>}
+          {native && <button onClick={() => (p.onDraft(TEACH), document.getElementById('ph-input')?.focus())}><GraduationCap size={16} aria-hidden /> Teach me a task</button>}
           {IDEAS.map((i) => <button key={i} onClick={() => p.onAsk(i)}>{i}</button>)}
         </div>
       )}
@@ -165,9 +169,11 @@ export function PhoneHud(p: {
         <button type="button" className={`ph-ico ${p.vision ? 'on' : ''}`} onClick={p.onVision} aria-pressed={p.vision} aria-label={p.vision ? 'Close the camera' : 'Open the camera'}>
           <Camera size={22} />
         </button>
-        <button type="button" className={`ph-ico ${p.pilot ? 'on' : ''}`} onClick={p.onPilot} aria-pressed={p.pilot} aria-label={p.pilot ? 'Switch Pilot off' : 'Switch Pilot on'}>
-          <Crosshair size={22} />
-        </button>
+        {native && (
+          <button type="button" className={`ph-ico ${p.pilot ? 'on' : ''}`} onClick={p.onPilot} aria-pressed={p.pilot} aria-label={p.pilot ? 'Switch Pilot off' : 'Switch Pilot on'}>
+            <Crosshair size={22} />
+          </button>
+        )}
         <label className="sr-only" htmlFor="ph-input">Message Ultron</label>
         <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? 'What should I do?' : p.vision ? 'Ask about this' : 'Ask Ultron'} autoComplete="off" enterKeyHint="send" />
         {typed ? (

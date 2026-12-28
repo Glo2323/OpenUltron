@@ -1,11 +1,15 @@
 /**
- * The Android app's link to the desktop Ultron.
+ * A phone's link to the desktop Ultron: the Android app, or the web app the PC serves.
  *
  * Synced: the PC answered at the saved Tailscale address with the pairing key,
  * so the phone uses the PC's brain, tools, voice and shared history.
  * Standalone: no PC in reach, so the phone talks to a cloud model with the
  * user's own key, speaks with Android's voice, and queues chat lines to upload
  * to the PC's history on the next sync.
+ *
+ * The web app (an iPhone, or any phone's browser) is served by the PC at its Tailscale
+ * address, so its calls are same-origin. It needs the pairing key, and it is only a
+ * remote control: it has no standalone mode and never gets the AI keys.
  *
  * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
  * every call stays same-origin, exactly as before.
@@ -52,15 +56,39 @@ const DEFAULTS: PhoneLink = {
   gemmaFirst: false,
 };
 
-export const onPhone = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
+/** An iPad asks for desktop pages and says it is a Mac; no Mac has a touch screen. */
+export const isPhoneDevice = (userAgent: string, maxTouchPoints = 0): boolean =>
+  /Android|iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
+
+/** The Android app, with its own voice, commands, Pilot and brains. */
+export const onNativePhone = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
+/** The web app in a phone's browser or on its home screen. */
+export const onWebPhone = (): boolean =>
+  !isTauri() && typeof navigator !== 'undefined' && isPhoneDevice(navigator.userAgent, navigator.maxTouchPoints);
+export const onPhone = (): boolean => onNativePhone() || onWebPhone();
+
+/** What the web app opens to pair. Browsers never send what follows the '#'. */
+export const setupLink = (address: string, key: string): string => `${address}/ultron#pair=${encodeURIComponent(key)}`;
+
+/** Web app: keep the key from a setup link, and take it out of the address bar. */
+function keyFromSetupLink(link: PhoneLink): PhoneLink {
+  const key = new URLSearchParams(window.location.hash.slice(1)).get('pair')?.trim();
+  if (!key) return link;
+  const paired = { ...link, key };
+  saveLink(paired);
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return paired;
+}
 
 export function loadLink(): PhoneLink {
+  let link = DEFAULTS;
   try {
     const raw = JSON.parse(localStorage.getItem(LINK) || '{}') as Partial<PhoneLink>;
-    return useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
+    link = useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
   } catch {
-    return DEFAULTS;
+    /* nothing saved, or not readable */
   }
+  return onWebPhone() ? keyFromSetupLink(link) : link;
 }
 
 export function saveLink(l: PhoneLink): void {
@@ -82,18 +110,19 @@ export function saveLink(l: PhoneLink): void {
 let synced = false;
 export const isSynced = (): boolean => !onPhone() || synced;
 
-/** Prefix for Ultron API calls: '' on the PC, the PC's address on a synced phone. */
-export const hub = (): string => (onPhone() && synced ? loadLink().address : '');
+/** Prefix for Ultron API calls: '' on the PC and in the web app, the PC's address in the synced Android app. */
+export const hub = (): string => (onNativePhone() && synced ? loadLink().address : '');
 
 /** Is the PC reachable right now? Updates hub(). On sync, uploads queued chat. */
 export async function checkLink(): Promise<boolean> {
   if (!onPhone()) return true;
   const { address, key, standalone, paid } = loadLink();
+  const web = onWebPhone();
   const safeAddress = parseTailnetAddress(address);
   let ok = false;
-  if (safeAddress && key && !standalone) {
+  if ((web || (safeAddress && !standalone)) && key) {
     try {
-      const r = await fetch(`${safeAddress}/v1/ultron/phone`, {
+      const r = await fetch(`${web ? '' : safeAddress}/v1/ultron/phone`, {
         headers: { 'X-Ultron-Phone': key },
         signal: AbortSignal.timeout(3000),
       });
@@ -104,7 +133,7 @@ export async function checkLink(): Promise<boolean> {
   }
   const was = synced;
   synced = ok;
-  if (ok && !was && safeAddress) await Promise.all([flushQueue(), copyPcKeys(safeAddress, key, !!paid)]);
+  if (ok && !was) await Promise.all([flushQueue(), !web && safeAddress ? copyPcKeys(safeAddress, key, !!paid) : undefined]);
   return ok;
 }
 
@@ -195,6 +224,8 @@ export async function readQr(v: HTMLVideoElement): Promise<string> {
 }
 
 // ------------------------------------------------------------------- cameras
+export const ALLOW_CAMERA = (): string =>
+  onWebPhone() ? 'Allow it for this page in your browser’s settings, then open the camera again.' : 'Allow it in Android Settings, Apps, Ultron, Permissions.';
 export type Cam = 'back' | 'front' | 'both';
 
 /** "open the front camera", "use both cameras", "flip the camera", "exit vision": which one, or null. */

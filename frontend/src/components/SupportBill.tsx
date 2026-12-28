@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { errorText, saveQr } from '../lib/brain';
-import { onPhone } from '../lib/phone';
+import { onNativePhone, onPhone } from '../lib/phone';
 import type { Bill } from '../lib/supportStats';
 
 // Tips: UPI in India, USDT (ERC-20) everywhere else. No link that opens a UPI app: PhonePe declines payments to a person that start from one.
@@ -73,7 +73,7 @@ export function SupportBill({ bill, onClose, children }: { bill: Bill; onClose: 
                       ? `Save the QR code, pick it from the gallery in your UPI app, and ${type}.`
                       : `Scan with any UPI app and ${type}.`)}
               </p>
-              {by === 'upi' && onPhone() && (
+              {by === 'upi' && onNativePhone() && (
                 <button className="jv-reset jv-go" onClick={() => void saveQr().then(() => setSaid(`Saved to your gallery. In your UPI app, ${type}.`)).catch((e) => setSaid(errorText(e)))}>
                   Download QR
                 </button>

@@ -4,6 +4,7 @@
  * One that fails hands over to the next, which on the PC is OmniRoute's job.
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { isTauri } from './api';
 import { withImage, type PhoneLink } from './phone';
 import { clearVaultPcKeys, readVaultPcKeys, writeVaultPcKeys, type VaultPcKeys } from './vault';
 
@@ -282,7 +283,13 @@ export async function warmGemma(link: PhoneLink): Promise<void> {
 }
 export const gemmaGet = (): Promise<void> => invoke('plugin:ultronbrain|gemmaget');
 export const gemmaDelete = (): Promise<void> => invoke('plugin:ultronbrain|gemmadelete');
-export const openKeyPage = (page: Provider | 'star' | 'problem' | 'releases' | 'privacy' | 'credits' | 'instagram'): Promise<void> => invoke('plugin:ultronbrain|open', { page });
+const REPO = 'https://github.com/codeWithNitish01/OpenUltron';
+/** The pages the web app opens itself; the same addresses as PAGES in BrainPlugin.kt. */
+const WEB_PAGES = { star: REPO, problem: `${REPO}/issues/new`, privacy: `${REPO}#privacy`, instagram: 'https://www.instagram.com/mrashwathama' };
+export async function openKeyPage(page: Provider | 'star' | 'problem' | 'releases' | 'privacy' | 'credits' | 'instagram'): Promise<void> {
+  if (!isTauri() && page in WEB_PAGES) window.open(WEB_PAGES[page as keyof typeof WEB_PAGES], '_blank', 'noopener');
+  else await invoke('plugin:ultronbrain|open', { page });
+}
 /** The UPI QR code, into the phone's gallery. */
 export async function saveQr(): Promise<void> {
   const bytes = new Uint8Array(await (await fetch('/support/upi.png')).arrayBuffer());
