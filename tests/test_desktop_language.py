@@ -37,3 +37,21 @@ def test_system_prompt_with_reply_language(monkeypatch):
         "Always reply in Brazilian Portuguese, whatever language the request is in."
     )
     assert prompt.endswith(expected_suffix)
+
+
+@pytest.mark.parametrize(
+    ("text", "spoken"),
+    [
+        ("Hello, sir.", True),
+        ("Привет, сэр.", True),  # Russian
+        ("नमस्ते सर।", True),  # Hindi, Devanagari
+        ("42.", True),
+        ("...", False),  # punctuation only: nothing to say
+        ("___ ", False),
+    ],
+)
+def test_mouth_speaks_sentences_in_any_script(text, spoken):
+    mouth = ultron_desktop.Mouth.__new__(ultron_desktop.Mouth)  # no voice threads
+    mouth.q, mouth.gen = ultron_desktop.queue.Queue(), 0
+    mouth.say(text)
+    assert (not mouth.q.empty()) == spoken

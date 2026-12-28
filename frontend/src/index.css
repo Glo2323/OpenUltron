@@ -19,8 +19,9 @@
     --color-border-subtle: rgba(0, 0, 0, 0.04);
 
     --color-text: #09090b;
-    --color-text-secondary: #71717a;
-    --color-text-tertiary: #a1a1aa;
+    /* 4.5:1 or better on #f9f9f9, #f4f4f5 and #e4e4e7, small text included */
+    --color-text-secondary: #55555c;
+    --color-text-tertiary: #64646b;
     --color-text-inverse: #fafafa;
 
     --color-accent: #0891b2;
@@ -79,7 +80,7 @@
 
     --color-text: #ededef;
     --color-text-secondary: #8d8d93;
-    --color-text-tertiary: #5c5c63;
+    --color-text-tertiary: #8b8b93; /* 4.6:1 on #18181b, small text included */
     --color-text-inverse: #0a0a0b;
 
     --color-accent: #22d3ee;
@@ -127,7 +128,7 @@
 
       --color-text: #ededef;
       --color-text-secondary: #8d8d93;
-      --color-text-tertiary: #5c5c63;
+      --color-text-tertiary: #8b8b93; /* 4.6:1 on #18181b, small text included */
       --color-text-inverse: #0a0a0b;
 
       --color-accent: #22d3ee;
@@ -162,6 +163,12 @@
 
       color-scheme: dark;
     }
+  }
+
+  /* Visible keyboard focus on every field: several use outline-none with nothing in its place. */
+  :where(input, textarea, select):focus-visible:not(.jv *) {
+    outline: 2px solid var(--color-text) !important;
+    outline-offset: 2px;
   }
 
   * {

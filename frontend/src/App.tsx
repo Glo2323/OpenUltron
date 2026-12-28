@@ -1,13 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route } from 'react-router';
 import { Layout } from './components/Layout';
-import { ChatPage } from './pages/ChatPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { GetStartedPage } from './pages/GetStartedPage';
-import { AgentsPage } from './pages/AgentsPage';
-import { DataSourcesPage } from './pages/DataSourcesPage';
-import { LogsPage } from './pages/LogsPage';
+import { lazyPage } from './components/lazyPage';
 import { UltronPage } from './pages/UltronPage';
 import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
@@ -18,6 +12,15 @@ import { OptInModal } from './components/OptInModal';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { track, hashId } from './lib/analytics';
 import { offerAnalyticsChoice } from './lib/analytics-invitation';
+
+// Loaded when first opened. UltronPage isn't: it is the window people start in, and the phone app.
+const ChatPage = lazyPage(() => import('./pages/ChatPage').then((m) => m.ChatPage));
+const DashboardPage = lazyPage(() => import('./pages/DashboardPage').then((m) => m.DashboardPage));
+const SettingsPage = lazyPage(() => import('./pages/SettingsPage').then((m) => m.SettingsPage));
+const GetStartedPage = lazyPage(() => import('./pages/GetStartedPage').then((m) => m.GetStartedPage));
+const AgentsPage = lazyPage(() => import('./pages/AgentsPage').then((m) => m.AgentsPage));
+const DataSourcesPage = lazyPage(() => import('./pages/DataSourcesPage').then((m) => m.DataSourcesPage));
+const LogsPage = lazyPage(() => import('./pages/LogsPage').then((m) => m.LogsPage));
 
 export default function App() {
   const [setupDone, setSetupDone] = useState(!isTauri());

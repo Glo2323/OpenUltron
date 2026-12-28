@@ -112,3 +112,46 @@ def _split(body: str, mark: str) -> tuple[str, list[dict]]:
         frames.append(json.loads(line))
         text.append(tail)
     return "".join(text), frames
+
+
+@pytest.fixture
+def pilot_on(monkeypatch):
+    """Pilot mode on and allowed to drive, with its run only recorded (issue #250)."""
+    from ultron.server import pilot_mode
+
+    ran: list[str] = []
+
+    def fake_run(conv, said):
+        ran.append(said)
+        yield "Driving."
+
+    monkeypatch.setattr(pilot_mode, "active", lambda: True)
+    monkeypatch.setattr(pilot_mode, "run", fake_run)
+    monkeypatch.setattr(ultron_brain, "desktop_control_enabled", lambda: True)
+    return ran
+
+
+def test_pilot_on_still_answers_a_question(brain, pilot_on, monkeypatch):
+    monkeypatch.setattr(brain, "_chat_stream", _script(0))
+    said = "what am I holding?"
+    text = "".join(
+        s
+        for s in brain.reply_events("t", [{"role": "user", "content": said}])
+        if isinstance(s, str)
+    )
+    assert (
+        pilot_on == []
+    )  # not handed to Pilot: it would only say "I'm already driving"
+    assert text.strip() == "Here you go, sir."
+
+
+def test_pilot_on_drives_a_request(brain, pilot_on, monkeypatch):
+    monkeypatch.setattr(brain, "_chat_stream", _script(0))
+    said = "open the calculator"
+    text = "".join(
+        s
+        for s in brain.reply_events("t", [{"role": "user", "content": said}])
+        if isinstance(s, str)
+    )
+    assert pilot_on == [said]
+    assert text.strip() == "Driving."

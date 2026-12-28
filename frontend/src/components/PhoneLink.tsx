@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ScanLine, Sparkles, X } from 'lucide-react';
+import { ScanLine, X } from 'lucide-react';
 import { cloudNames, pcKeys } from '../lib/brain';
 import { readQr, type PhoneLink } from '../lib/phone';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
@@ -38,7 +38,6 @@ export function PhoneLinkSettings(p: {
   onChange: (l: PhoneLink) => void;
   onSave: (l: PhoneLink) => void;
   onScan: () => void;
-  onSetup: () => void;
   onForget: () => void;
 }) {
   const { link } = p;
@@ -47,10 +46,10 @@ export function PhoneLinkSettings(p: {
   const pc = pcKeys();
   const hasPcKeys = (['nvidia', 'openrouter', 'google', 'claude', 'openai'] as const).some((k) => !!pc[k]) || !!pc.other;
   const [linkError, setLinkError] = useState('');
-  const field = (k: 'address' | 'key' | 'cloudBase' | 'cloudKey' | 'cloudModel') => ({
+  const field = (k: 'address' | 'key') => ({
     value: link[k],
     onChange: (e: { target: { value: string } }) => {
-      if (k === 'address' || k === 'key') setLinkError('');
+      setLinkError('');
       p.onChange({ ...link, [k]: e.target.value });
     },
   });
@@ -61,8 +60,7 @@ export function PhoneLinkSettings(p: {
     p.onSave({ ...link, ...res });
   };
   return (
-    <fieldset>
-      <legend>How Ultron runs</legend>
+    <>
       <div className="ph-tabs pl-mode" role="group" aria-label="How Ultron runs">
         <button aria-pressed={link.standalone} onClick={() => p.onSave({ ...link, standalone: true })}>Standalone</button>
         <button aria-pressed={!link.standalone} onClick={() => p.onSave({ ...link, standalone: false })}>Linked to my PC</button>
@@ -102,25 +100,37 @@ export function PhoneLinkSettings(p: {
           ? `Without the PC: ${clouds.join(', ')}${hasPcKeys ? ' (keys copied from your PC)' : ''}.`
           : 'Without the PC, Ultron needs a free AI key or Gemma on this phone.'}
       </p>
-      <button className="jv-reset jv-go" onClick={p.onSetup}><Sparkles size={18} aria-hidden /> Set up Ultron’s brain</button>
-      <details>
-        <summary>Use another AI (advanced)</summary>
-        <label>
-          API key
-          <input type="password" {...field('cloudKey')} />
-        </label>
-        <label>
-          Model
-          <input {...field('cloudModel')} autoCapitalize="none" />
-        </label>
-        <label>
-          API address
-          <input {...field('cloudBase')} autoCapitalize="none" />
-        </label>
-        <button className="jv-reset" onClick={() => p.onSave(link)}>Save</button>
-        <p className="jv-hint">Your key stays on this phone and goes only to this address. It may cost you, so it stays off until you switch it on: Set up Ultron’s brain, AI key.</p>
-      </details>
-    </fieldset>
+    </>
+  );
+}
+
+/** Any other AI with an OpenAI-style address. It stays off until you switch it on, because it may cost you. */
+export function OtherAi({ link, onChange, onSave }: { link: PhoneLink; onChange: (l: PhoneLink) => void; onSave: (l: PhoneLink) => void }) {
+  const [saved, setSaved] = useState(false);
+  const field = (k: 'cloudBase' | 'cloudKey' | 'cloudModel') => ({
+    value: link[k],
+    onChange: (e: { target: { value: string } }) => (setSaved(false), onChange({ ...link, [k]: e.target.value })),
+  });
+  return (
+    <>
+      <p className="jv-hint">For any AI service with an OpenAI-style address. Your key stays on this phone and goes only to that address.</p>
+      <label>
+        API key
+        <input type="password" {...field('cloudKey')} autoComplete="off" />
+      </label>
+      <label>
+        Model
+        <input {...field('cloudModel')} autoCapitalize="none" />
+      </label>
+      <label>
+        API address
+        <input {...field('cloudBase')} autoCapitalize="none" />
+      </label>
+      <button className="jv-reset jv-go" onClick={() => (onSave(link), setSaved(true))}>Save</button>
+      <p className="jv-hint" role="status">
+        {saved ? 'Saved. ' : ''}It may cost you, so it stays off until you switch it on under AI and keys.
+      </p>
+    </>
   );
 }
 

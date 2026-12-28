@@ -1,5 +1,6 @@
-// Polyfills for browser APIs that only exist in a "secure context" (HTTPS or localhost).
+// Browser APIs that may be missing where Ultron runs.
 //
+// `crypto.randomUUID` only exists in a "secure context" (HTTPS or localhost).
 // The UI can be reached over plain HTTP on a LAN (e.g. http://192.168.x.x:8000 from a phone),
 // where `crypto.randomUUID` is undefined. `store.ts` calls it while the module is being
 // evaluated, so without this the whole page stays blank with
@@ -19,4 +20,27 @@ export function ensureRandomUUID(c: Crypto | undefined = globalThis.crypto): voi
   Object.defineProperty(c, 'randomUUID', { value: uuid, configurable: true, writable: true });
 }
 
+/**
+ * Phones whose Android System WebView is older than version 116 have no `AbortSignal.any`.
+ * Every question to a cloud AI uses it, so there each AI key "didn't answer".
+ */
+export function ensureAbortAny(c: { any?: typeof AbortSignal.any } | undefined = globalThis.AbortSignal): void {
+  if (!c || typeof c.any === 'function') return;
+  const any = (signals: Iterable<AbortSignal>): AbortSignal => {
+    const all = [...signals];
+    const both = new AbortController();
+    const stop = (e: Event) => end(e.target as AbortSignal);
+    const end = (by: AbortSignal) => {
+      all.forEach((s) => s.removeEventListener('abort', stop));
+      both.abort(by.reason);
+    };
+    const done = all.find((s) => s.aborted);
+    if (done) end(done);
+    else all.forEach((s) => s.addEventListener('abort', stop));
+    return both.signal;
+  };
+  Object.defineProperty(c, 'any', { value: any, configurable: true, writable: true });
+}
+
 ensureRandomUUID();
+ensureAbortAny();

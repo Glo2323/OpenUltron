@@ -17,19 +17,29 @@ import os
 import re
 import smtplib
 import sys
+import threading
 import time
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ultron import languages
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
+from ultron.first_run import (
+    SETUP_HINT,
+    has_model,
+    key_refused,
+    ollama_host,
+    ollama_models,
+)
 from ultron.server.cloud_router import _int_env
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
@@ -75,6 +85,74 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
 }
 
 
+# Asked with the same key when the default model is busy, over its limit or silent.
+# The Android app does the same (#312).
+SPARE_MODELS = {"gemini-3.8-flash": "gemini-3.5-flash-lite"}
+
+
+def _spare_model(url: str, model_id: str, exc: Exception) -> str:
+    """Google's lighter model when this one can't answer right now, else "".
+    An empty answer counts as busy: the lighter model may still answer, and many
+    people have no local model to fall back on."""
+    if urlparse(url).hostname != "generativelanguage.googleapis.com":
+        return ""
+    if isinstance(exc, EmptyAnswer):
+        busy = True
+    elif isinstance(exc, httpx.HTTPStatusError):
+        busy = exc.response.status_code in (429, 500, 502, 503, 504)
+    else:
+        busy = isinstance(
+            exc, (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
+        )
+    return SPARE_MODELS.get(model_id, "") if busy else ""
+
+
+# Direct providers that take reasoning_effort (tested 2026-12-21: without "none",
+# NVIDIA's Nemotron thought for 17 s, used the whole token limit and said nothing).
+_ACCEPT_REASONING_EFFORT = ("integrate.api.nvidia.com", "openrouter.ai")
+
+
+# OpenRouter models that answered 400 to reasoning_effort: asked again without it,
+# and not sent it again while Ultron runs, so later messages cost one request.
+_REASONING_EFFORT_REFUSED_MODELS: set[str] = set()
+
+
+def _accepts_reasoning_effort(
+    url: str, headers: dict[str, str], model: str = ""
+) -> bool:
+    """Whether the endpoint understands ``reasoning_effort: "none"``.
+
+    OmniRoute's combos accept it. Among direct providers, NVIDIA's hosted
+    Nemotron models need it: without it they spend the token budget on hidden
+    reasoning and return empty content. OpenRouter passes it on to its models,
+    except those that already refused it. Other providers differ, so keep
+    omitting it there.
+    """
+    if model in _REASONING_EFFORT_REFUSED_MODELS:
+        return False
+    return not headers or any(host in url for host in _ACCEPT_REASONING_EFFORT)
+
+
+def _refuses_reasoning_effort(url: str, response: httpx.Response) -> bool:
+    """Whether OpenRouter answered 400 because the model won't take reasoning_effort.
+    A streamed response must be read first."""
+    return (
+        "openrouter.ai" in url
+        and response.status_code == 400
+        and "reasoning" in response.text.lower()
+    )
+
+
+def _mark_reasoning_effort_refused(model: str) -> None:
+    """Send *model* no reasoning_effort from now on."""
+    _REASONING_EFFORT_REFUSED_MODELS.add(model)
+    logger.warning("%s refused reasoning_effort; asking again without it", model)
+
+
+class _ReasoningEffortRefused(Exception):
+    """A stream was refused for reasoning_effort: ask again without it."""
+
+
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
@@ -97,19 +175,18 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
 
 
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+LOCAL_URL = ollama_host()
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
+# The yes and no words come from the language packs (src/ultron/languages).
 _YES = re.compile(
-    r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
+    rf"^\s*({languages.phrases('yes')})\b[\s.!,]*"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
+    r"((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
 )
-_NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
-_YES_AND = re.compile(
-    r"^\s*(yes|yeah|yep|ok(ay)?|sure|go ahead|haan?)\b[\s,.!]*(.*)$", re.I
-)
+_NO = re.compile(rf"^\s*({languages.phrases('no')})\b", re.I)
+_YES_AND = re.compile(rf"^\s*({languages.phrases('yes_and')})\b[\s,.!]*(.*)$", re.I)
 _YES_FILLER = set("the it that this please now app ultron sir and".split())
 _UNSURE = set(
     "no not don dont cancel stop wait but instead keep nahi mat nao nein nicht non".split()
@@ -215,16 +292,23 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "get_weather",
-            "description": "Live current weather and today/tomorrow forecast for a city or place.",
+            "description": (
+                "Live current weather and today/tomorrow forecast for a city or place. "
+                "Omit location to use the saved home city."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "City or place name, e.g. Hyderabad",
+                        "description": (
+                            "City, region or country, e.g. Hyderabad or Kerala. Omit "
+                            "to use ULTRON_HOME_CITY; if that is unset the tool asks "
+                            "which city."
+                        ),
                     }
                 },
-                "required": ["location"],
+                "required": [],
             },
         },
     },
@@ -300,7 +384,10 @@ def _preview(msg: email.message.Message, limit: int = 300) -> str:
     for part in msg.walk() if msg.is_multipart() else [msg]:
         if part.get_content_type() == "text/plain" and not part.get_filename():
             raw = part.get_payload(decode=True) or b""
-            body = raw.decode(part.get_content_charset() or "utf-8", "replace")
+            try:
+                body = raw.decode(part.get_content_charset() or "utf-8", "replace")
+            except (LookupError, ValueError):  # a charset Python can't decode
+                body = raw.decode("utf-8", "replace")
             return re.sub(r"\s+", " ", body).strip()[:limit]
     return ""
 
@@ -369,46 +456,173 @@ _WMO = {
 }
 
 
-def get_weather(location: str) -> dict[str, Any]:
-    location = str(location or "").strip()[:100]
-    if not location:
-        return {"error": "No location given"}
-    geo = httpx.get(
-        "https://geocoding-api.open-meteo.com/v1/search",
-        params={"name": location, "count": 1, "language": "en"},
-        timeout=15,
-    ).json()
-    if not geo.get("results"):
-        return {"error": f"Place not found: {location}"}
-    place = geo["results"][0]
-    wx = httpx.get(
-        "https://api.open-meteo.com/v1/forecast",
+# Named so a lookup says who asked; Nominatim's policy asks for a real one.
+_WEATHER_UA = (
+    "Ultron/1.0 (weather lookup; +https://github.com/codeWithNitish01/OpenUltron)"
+)
+# Nominatim allows at most one request a second per app, so back-to-back
+# "weather in X" questions are spaced out rather than answered sooner.
+_NOMINATIM_MIN_INTERVAL_S = 1.0
+_nominatim_lock = threading.Lock()
+_nominatim_last = 0.0
+
+
+def _place_label(name: str, admin1: str, country: str) -> str:
+    """'Toronto, Ontario, Canada'; 'Bali, Indonesia' when the region repeats."""
+    parts: list[str] = []
+    for part in (name, admin1, country):
+        part = str(part or "").strip()
+        if part and (not parts or part.casefold() != parts[-1].casefold()):
+            parts.append(part)
+    return ", ".join(parts)
+
+
+def _pick_place(results: Any) -> dict[str, Any] | None:
+    """The one place a search means: Nominatim's first answer.
+
+    The service already orders by how likely the name means that place, so
+    "Washington" is the capital, "Goa" an Indian state, "Bali" its island and
+    "Toronto" the Ontario city. Ranking it ourselves got all of those wrong:
+    the biggest population picked Washington, Utah (24k), Goa, Philippines
+    (21k) and Bali, Cameroon (27k); an exact-name rule picked "Kerälä" in
+    Finland over the Indian state of Kerala.
+    """
+    for row in results if isinstance(results, list) else []:
+        if not isinstance(row, dict):
+            continue
+        raw_lat, raw_lon = row.get("lat"), row.get("lon")
+        if not (
+            isinstance(raw_lat, (str, int, float))
+            and isinstance(raw_lon, (str, int, float))
+        ):
+            continue
+        try:
+            latitude, longitude = float(raw_lat), float(raw_lon)
+        except ValueError:
+            continue
+        address = row.get("address")
+        address = address if isinstance(address, dict) else {}
+        name = str(row.get("name") or address.get("city") or "").strip()
+        admin1 = str(address.get("state") or address.get("province") or "").strip()
+        country = str(address.get("country") or "").strip()
+        return {
+            "name": name,
+            "latitude": latitude,
+            "longitude": longitude,
+            "admin1": admin1,
+            "country": country,
+            "label": _place_label(name, admin1, country),
+        }
+    return None
+
+
+def _geocode(place_query: str) -> dict[str, Any] | None:
+    """Look a place name up once, spaced to Nominatim's rate limit."""
+    global _nominatim_last
+    with _nominatim_lock:
+        wait = _NOMINATIM_MIN_INTERVAL_S - (time.monotonic() - _nominatim_last)
+        if wait > 0:
+            time.sleep(wait)
+        _nominatim_last = time.monotonic()
+    response = httpx.get(
+        "https://nominatim.openstreetmap.org/search",
         params={
-            "latitude": place["latitude"],
-            "longitude": place["longitude"],
-            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
-            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
-            "timezone": "auto",
-            "forecast_days": 2,
+            "q": place_query,
+            "format": "jsonv2",
+            "limit": 5,
+            "addressdetails": 1,
+            "accept-language": "en",
         },
+        headers={"User-Agent": _WEATHER_UA},
         timeout=15,
-    ).json()
-    cur, day = wx.get("current", {}), wx.get("daily", {})
+    )
+    if response.status_code >= 400:
+        return None
+    return _pick_place(response.json())
+
+
+def _local_weather_city() -> str:
+    """The city the user saved for weather, or "" - never a guess.
+
+    An unset city used to be guessed from up to four IP-geolocation services
+    (one over plain http) and then from the OS time zone, without saying so:
+    that put a Toronto user in New York because both are "Eastern Standard
+    Time", and everyone in India in New Delhi. Asking costs one question and
+    is right.
+    """
+    return os.environ.get("ULTRON_HOME_CITY", "").strip()
+
+
+def get_weather(location: str) -> dict[str, Any]:
+    """Current weather and today/tomorrow forecast.
+
+    Without a `location`, uses ULTRON_HOME_CITY; with neither, asks which city
+    rather than inferring one.
+    """
+    location = str(location or "").strip()[:100]
+    local_zone = False
+    if not location:
+        local_zone = True
+        location = _local_weather_city()
+        if not location:
+            return {
+                "error": "Which city? I don't have one saved. Say the city, or set "
+                "ULTRON_HOME_CITY in cloud-keys.env and I'll remember it."
+            }
+    try:
+        place = _geocode(location)
+    except Exception as exc:
+        return {"error": f"Weather lookup failed for {location}: {exc}"}
+    if place is None:
+        return {"error": f"Place not found: {location}"}
+    place_name = str(place["label"])
+    try:
+        wx = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": place["latitude"],
+                "longitude": place["longitude"],
+                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+                "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+                "timezone": "auto",
+                "forecast_days": 2,
+            },
+            timeout=15,
+        ).json()
+    except Exception as exc:
+        return {"error": f"Weather forecast lookup failed for {place_name}: {exc}"}
+    cur, day = wx.get("current") or {}, wx.get("daily") or {}
+    observed_at = cur.get("time") or (wx.get("current_weather") or {}).get("time")
+    temp_c = cur.get("temperature_2m")
+    feels_c = cur.get("apparent_temperature")
+    humidity = cur.get("relative_humidity_2m")
+    wind_kmh = cur.get("wind_speed_10m")
+    weather_code = cur.get("weather_code")
+    # Older/current_weather payloads use different field names.
+    old = wx.get("current_weather") or {}
+    if temp_c is None:
+        temp_c = old.get("temperature")
+    if wind_kmh is None:
+        wind_kmh = old.get("windspeed")
+    if weather_code is None:
+        weather_code = old.get("weathercode")
     return {
-        "place": f"{place.get('name')}, {place.get('admin1', '')}, {place.get('country', '')}".replace(
-            ", ,", ","
-        ),
+        "place": place_name,
+        "local_zone": local_zone,
+        "units": "celsius",
+        "observed_at": observed_at,
         "now": {
-            "temp_c": cur.get("temperature_2m"),
-            "feels_like_c": cur.get("apparent_temperature"),
-            "humidity_pct": cur.get("relative_humidity_2m"),
-            "wind_kmh": cur.get("wind_speed_10m"),
-            "sky": _WMO.get(cur.get("weather_code"), "unknown"),
+            "temp_c": temp_c,
+            "feels_like_c": feels_c,
+            "humidity_pct": humidity,
+            "wind_kmh": wind_kmh,
+            "sky": _WMO.get(weather_code, "unknown"),
         },
         "today": {
             "max_c": (day.get("temperature_2m_max") or [None])[0],
             "min_c": (day.get("temperature_2m_min") or [None])[0],
             "rain_chance_pct": (day.get("precipitation_probability_max") or [None])[0],
+            "sky": _WMO.get((day.get("weather_code") or [None])[0], "unknown"),
         },
         "tomorrow": {
             "max_c": (day.get("temperature_2m_max") or [None, None])[1],
@@ -567,13 +781,42 @@ def _modules() -> tuple[Any, ...]:
     return tuple(modules)
 
 
+def _all_tools() -> list[dict[str, Any]]:
+    return TOOLS + [t for m in _modules() for t in m.TOOLS]
+
+
+_TOOLS_LOCK = threading.Lock()  # two quick clicks in the HUD must not lose one
+
+
+def _tools_off_file() -> Any:
+    from ultron.core.paths import get_config_dir
+
+    return get_config_dir() / "tools_off.json"
+
+
+def _tools_off() -> set[str]:
+    """Tools the user switched off in the HUD."""
+    try:
+        names = json.loads(_tools_off_file().read_text(encoding="utf-8"))
+        return {str(n) for n in names}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def _switched_off(name: str) -> str:
+    return f"The user switched the tool {name} off."
+
+
 def _tools(own_browser: bool = True) -> list[dict[str, Any]]:
-    """All tools. Ultron's own browser (browser_*) only once the user asked for it:
-    a small model otherwise reaches for it instead of the user's own Edge."""
-    tools = TOOLS + [t for m in _modules() for t in m.TOOLS]
-    if own_browser:
-        return tools
-    return [t for t in tools if not t["function"]["name"].startswith("browser_")]
+    """The tools the user left on. Ultron's own browser (browser_*) only once the user
+    asked for it: a small model otherwise reaches for it instead of the user's own Edge."""
+    off = _tools_off()
+    return [
+        t
+        for t in _all_tools()
+        if t["function"]["name"] not in off
+        and (own_browser or not t["function"]["name"].startswith("browser_"))
+    ]
 
 
 def persona(text: str) -> str:
@@ -610,6 +853,11 @@ def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str,
     }
 
 
+# Nothing is listening. Windows takes about 2.3 s to refuse a closed local port, longer
+# than the 2 s connect timeout, so there it shows up as ConnectTimeout.
+_UNREACHABLE = (httpx.ConnectError, httpx.ConnectTimeout)
+
+
 def _skip_dead_omniroute(url: str, headers: dict[str, str]) -> bool:
     return (
         not headers
@@ -618,14 +866,92 @@ def _skip_dead_omniroute(url: str, headers: dict[str, str]) -> bool:
     )
 
 
+class _NoBrain(httpx.ConnectError):
+    """Neither the cloud nor the local model answered; the text is for the user."""
+
+
+class _NoLocalModel(_NoBrain):
+    """Ollama is running, but LOCAL_MODEL was never pulled."""
+
+
+class EmptyAnswer(Exception):
+    """The model ended without text or a tool call (e.g. it spent every token
+    thinking): a failure, so the next model or the local one takes over."""
+
+
+# Which ear answered last, and why it changed. A mode that quietly moves — a dead key,
+# a refused gateway, a local model that was pulled yesterday and is gone today — is the
+# single hardest thing to see from a bug report, so the switch is written once, when it
+# happens, rather than re-said on every reply.
+_ROUTE: dict[str, str] = {"mode": "", "why": ""}
+
+
+def _say_route(mode: str, why: str = "") -> None:
+    """Record which brain answered, and log it only when that answer changed.
+
+    "cloud" is the normal state, so it goes in at INFO; the others mean the user is
+    getting something other than what they set up, so they go in at WARNING, where the
+    console as well as desktop.log will show them.
+    """
+    if _ROUTE["mode"] == mode and _ROUTE["why"] == why:
+        return
+    _ROUTE.update(mode=mode, why=why)
+    text = f"Brain route: {mode}" + (f" — {why}" if why else "")
+    if mode == "cloud":
+        logger.info(text)
+    else:
+        logger.warning(text)
+
+
+def _local_too_slow() -> _NoBrain:
+    """The first answer loads the model from disk: a slow PC can run out of time."""
+    return _NoBrain(
+        f"My offline model ({LOCAL_MODEL}) took too long to answer. Try again in a "
+        "moment."
+    )
+
+
+def _local_off() -> _NoBrain:
+    return _NoBrain(
+        f"My offline model ({LOCAL_MODEL}) can't answer: Ollama isn't running."
+    )
+
+
+def _check_local(r: httpx.Response) -> None:
+    """raise_for_status, in words for the user: a missing model (Ollama's 404) says
+    how to get it, and one too big for this PC says so."""
+    try:
+        r.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            said = r.read().decode(errors="replace")
+            logger.warning("Ollama, %s: %s", LOCAL_MODEL, redact(said[:400]))
+            why = (
+                "it needs more memory than is free."
+                if "memory" in said
+                else f"Ollama gave error {exc.response.status_code}."
+            )
+            raise _NoBrain(
+                f"My offline model ({LOCAL_MODEL}) can't answer: {why}"
+            ) from exc
+        raise _NoLocalModel(
+            f"My offline model isn't installed. Run: ollama pull {LOCAL_MODEL}"
+        ) from exc
+
+
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
-    r = httpx.post(
-        f"{LOCAL_URL}/api/chat",
-        json=_local_payload(messages, stream=False),
-        timeout=httpx.Timeout(120, connect=2.0),
-    )
-    r.raise_for_status()
+    try:
+        r = httpx.post(
+            f"{LOCAL_URL}/api/chat",
+            json=_local_payload(messages, stream=False),
+            timeout=httpx.Timeout(120, connect=2.0),
+        )
+    except httpx.ReadTimeout as exc:
+        raise _local_too_slow() from exc
+    except _UNREACHABLE as exc:
+        raise _local_off() from exc
+    _check_local(r)
     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
     content = (r.json().get("message") or {}).get("content") or ""
     return {"role": "assistant", "content": content}
@@ -635,67 +961,189 @@ def _local_stream(messages: list[dict[str, Any]]):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
     content, t = "", time.time()
     marked = False
-    with httpx.stream(
-        "POST",
-        f"{LOCAL_URL}/api/chat",
-        json=_local_payload(messages, stream=True),
-        timeout=httpx.Timeout(120, connect=2.0, read=60),
-    ) as r:
-        r.raise_for_status()
-        for line in r.iter_lines():
-            if not line.strip():
-                continue
-            try:
-                chunk = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            delta = (chunk.get("message") or {}).get("content") or ""
-            if delta:
-                if not marked:
-                    _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-                    marked = True
-                content += delta
-                yield delta
-            if chunk.get("done"):
-                break
+    try:
+        with httpx.stream(
+            "POST",
+            f"{LOCAL_URL}/api/chat",
+            json=_local_payload(messages, stream=True),
+            timeout=httpx.Timeout(120, connect=2.0, read=60),
+        ) as r:
+            _check_local(r)
+            for line in r.iter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                delta = (chunk.get("message") or {}).get("content") or ""
+                if delta:
+                    if not marked:
+                        _BRAIN.update(
+                            model=LOCAL_MODEL, ms=int((time.time() - t) * 1000)
+                        )
+                        marked = True
+                    content += delta
+                    yield delta
+                if chunk.get("done"):
+                    break
+    except httpx.ReadTimeout as exc:
+        if marked:  # part of the answer is out already
+            raise
+        raise _local_too_slow() from exc
+    except _NoBrain:
+        raise
+    except _UNREACHABLE as exc:
+        raise _local_off() from exc
     if not marked:
         _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
     return {"role": "assistant", "content": content}
 
 
-def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
+def _chat(
+    messages: list[dict[str, Any]], tools: bool, ask: str = CLOUD_MODEL
+) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
-    url, headers, model = _endpoint(CLOUD_MODEL)
+    url, headers, model = _endpoint(ask)
     if _skip_dead_omniroute(url, headers):
+        _say_route("local", "cloud refused a moment ago; not asking it again yet")
         return _local(messages)
-    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 700}
-    if not headers:  # OmniRoute; providers differ on reasoning_effort, so only there
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": _signed(url, _unsigned(messages)),
+        "max_tokens": 700,
+    }
+    if _accepts_reasoning_effort(url, headers, model):
         body["reasoning_effort"] = "none"
     if tools:
         body["tools"] = _tools()
     try:
         t = time.time()
-        r = httpx.post(
-            url, json=body, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
-        )
+        timeout = httpx.Timeout(60, connect=2.0)
+        r = httpx.post(url, json=body, headers=headers, timeout=timeout)
+        if "reasoning_effort" in body and _refuses_reasoning_effort(url, r):
+            _mark_reasoning_effort_refused(model)
+            del body["reasoning_effort"]
+            r = httpx.post(url, json=body, headers=headers, timeout=timeout)
         r.raise_for_status()
         if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
             _OMNIROUTE_DOWN_UNTIL = 0.0
         data = r.json()
         _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
-        return data["choices"][0]["message"]
+        message = data["choices"][0]["message"]
+        if not (message.get("content") or "").strip() and not message.get("tool_calls"):
+            raise EmptyAnswer(model)
+        _say_route("cloud")
+        return message
     except Exception as exc:
         if (
             not headers
             and url == f"{OMNIROUTE}/v1/chat/completions"
-            and isinstance(exc, httpx.ConnectError)
+            and isinstance(exc, _UNREACHABLE)
         ):
             _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
+        if other := _spare_model(url, model, exc):
+            logger.warning("%s failed (%s); asking %s", model, exc, other)
+            return _chat(messages, tools, other)
+        _say_route("local", f"cloud failed ({exc}); {LOCAL_MODEL} without tools")
         return _local(messages)
+
+
+# Gemini 3 answers 400 when a tool call comes back without the signature it was sent
+# with (extra_content). This is Google's stand-in for a call that never had one: made
+# by another model, or read from text. Only the first call of a message carries it.
+_NO_SIGNATURE = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
+
+def _signed(url: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages, with every tool call signed when they go to Google."""
+    if urlparse(url).hostname != "generativelanguage.googleapis.com":
+        return messages
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls")
+        if calls and not calls[0].get("extra_content"):
+            first = {**calls[0], "extra_content": _NO_SIGNATURE}
+            m = {**m, "tool_calls": [first, *calls[1:]]}
+        out.append(m)
+    return out
+
+
+def _unsigned(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages without signatures: one model's mean nothing to another."""
+    return [
+        {
+            **m,
+            "tool_calls": [
+                {k: v for k, v in c.items() if k != "extra_content"}
+                for c in m["tool_calls"]
+            ],
+        }
+        if m.get("tool_calls")
+        else m
+        for m in messages
+    ]
+
+
+def _provider_label() -> str:
+    """Which provider the brain talks to, for plain error messages: the name set in
+    ULTRON_PROVIDER (e.g. 'custom'), or 'OmniRoute' when none is set.
+
+    The name only. `ULTRON_API_BASE` used to be added in brackets, and that sentence
+    is spoken and then copied into a public issue: a base with a login or a `?key=`
+    in it would be read out, and the name is what tells the user which key to check."""
+    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if not name or name not in PROVIDERS:
+        return "OmniRoute"
+    if name == "custom":
+        return "custom provider"
+    return name
+
+
+def _why_no_brain(
+    exc: Exception, headers: dict[str, str], local: Exception | None = None
+) -> str:
+    """What the user can do about a cloud failure, with nothing from the key in it.
+    local: how the offline model failed after it, told when OmniRoute isn't there."""
+    who = _provider_label()
+    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+    if headers.get("Authorization", "").strip() == "Bearer":
+        return (
+            f"My AI key is missing for {who}. Add your provider's key to "
+            "cloud-keys.env and restart me."
+        )
+    if status and key_refused(exc.response):
+        return (
+            f"My AI provider {who} didn't accept the key. Check it in "
+            "cloud-keys.env and restart me."
+        )
+    if isinstance(exc, EmptyAnswer):
+        return f"My AI provider {who} sent an empty answer. Try asking again."
+    if status == 429:
+        return f"I've reached my AI provider's usage limit on {who}. Try again later."
+    if status >= 500:
+        return f"My AI provider {who} is overloaded right now. Try again in a moment."
+    if who == "OmniRoute" and (status in (400, 404) or isinstance(exc, _UNREACHABLE)):
+        # A fresh OmniRoute answers 400: it doesn't know "ultron-free" yet.
+        problem = "may have no AI set up yet" if status else "isn't running"
+        return (
+            f"OmniRoute, which connects me to an AI, {problem}. "
+            + (f"{local} " if isinstance(local, _NoBrain) else "")
+            + "To pick an AI with a free key instead, close me and run this in my "
+            f"folder: {SETUP_HINT}"
+        )
+    why = ""
+    if status:
+        why = f" It answered with error {status}."
+    elif isinstance(exc, _UNREACHABLE):
+        why = " Check your internet connection."
+    elif isinstance(exc, httpx.TimeoutException):
+        why = " It took too long to answer."
+    return (
+        f"I can't reach my AI brain ({who}) right now.{why} Details are in "
+        "desktop-services.log."
+    )
 
 
 def _chat_stream(  # -> Generator[str, None, dict]
@@ -703,16 +1151,23 @@ def _chat_stream(  # -> Generator[str, None, dict]
     own_browser: bool = True,
     model: str = BRAIN_MODEL,
     effort: str | None = None,
+    waits: tuple[int, ...] = (1, 2),
+    local_down: bool = False,
+    spare: bool = False,
 ):
     """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). The combo, then the local model, if it fails first."""
+    message (content + tool_calls). The combo, then the local model, if it fails first.
+    A busy provider is asked again, after each of `waits` seconds, only when neither
+    answers: silence is worse than a backup model. `spare`: `model` is already the
+    provider's lighter one (SPARE_MODELS)."""
     global _OMNIROUTE_DOWN_UNTIL
     url, headers, model_id = _endpoint(model)
     if _skip_dead_omniroute(url, headers):
+        _say_route("local", "cloud refused a moment ago; not asking it again yet")
         return (yield from _local_stream(messages))
     body = {
         "model": model_id,
-        "messages": messages,
+        "messages": _signed(url, messages),
         "max_tokens": 2000 if effort else 700,  # thinking counts toward the limit
         "reasoning_effort": effort or os.environ.get("ULTRON_BRAIN_EFFORT", "none"),
         "temperature": float(
@@ -721,7 +1176,8 @@ def _chat_stream(  # -> Generator[str, None, dict]
         "stream": True,
         "tools": _tools(own_browser),
     }
-    if headers:  # a provider directly: some reject reasoning_effort
+    if not _accepts_reasoning_effort(url, headers, model_id):
+        # a provider directly: some reject reasoning_effort
         body.pop("reasoning_effort")
         # OpenAI's GPT-6 and Claude's new models refuse a temperature
         if "api.openai.com" in url or "api.anthropic.com" in url:
@@ -736,7 +1192,16 @@ def _chat_stream(  # -> Generator[str, None, dict]
             # a stalled or down model server hands over sooner
             timeout=httpx.Timeout(60, connect=2.0, read=20),
         ) as r:
-            r.raise_for_status()
+            try:
+                r.raise_for_status()
+            except httpx.HTTPStatusError as bad:
+                if bad.response.status_code == 400:  # what was wrong with the request
+                    error_text = r.read().decode()
+                    if "reasoning_effort" in body and _refuses_reasoning_effort(url, r):
+                        _mark_reasoning_effort_refused(model_id)
+                        raise _ReasoningEffortRefused(model_id) from bad
+                    logger.warning("%s: %s", model_id, redact(error_text[:400]))
+                raise
             if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
                 _OMNIROUTE_DOWN_UNTIL = 0.0
             for line in r.iter_lines():
@@ -749,6 +1214,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
                 if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
                     continue
                 if not _BRAIN.get("t") or _BRAIN["t"] != t:  # first chunk
+                    _say_route("cloud")
                     _BRAIN.update(
                         t=t,
                         model=chunk.get("model", ""),
@@ -770,28 +1236,90 @@ def _chat_stream(  # -> Generator[str, None, dict]
                     )
                     fn = tc.get("function") or {}
                     slot["id"] = tc.get("id") or slot["id"]
+                    if tc.get("extra_content"):  # Gemini's signature: goes back as is
+                        slot["extra_content"] = tc["extra_content"]
                     slot["function"]["name"] = (
                         slot["function"]["name"] or fn.get("name") or ""
                     )
                     slot["function"]["arguments"] += fn.get("arguments") or ""
+        if not content.strip() and not calls:
+            raise EmptyAnswer(model_id)  # nothing was sent: another model may answer
     except Exception as exc:
+        if isinstance(exc, _ReasoningEffortRefused):  # nothing sent yet: once more
+            return (
+                yield from _chat_stream(
+                    messages, own_browser, model, effort, waits, local_down, spare=spare
+                )
+            )
         if content or calls:
             raise
-        if model != CLOUD_MODEL:
-            logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
-            return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort))
+        if model != CLOUD_MODEL and not spare:
+            _say_route("cloud", f"{model} failed ({exc}); asking {CLOUD_MODEL}")
+            return (
+                yield from _chat_stream(
+                    _unsigned(messages), own_browser, CLOUD_MODEL, effort
+                )
+            )
         if (
             not headers
             and url == f"{OMNIROUTE}/v1/chat/completions"
-            and isinstance(exc, httpx.ConnectError)
+            and isinstance(exc, _UNREACHABLE)
         ):
             _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
-        logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
+        if other := _spare_model(url, model_id, exc):
+            logger.warning("%s failed (%s); asking %s", model_id, exc, other)
+            return (
+                yield from _chat_stream(
+                    _unsigned(messages),
+                    own_browser,
+                    other,
+                    effort,
+                    waits,
+                    local_down,
+                    spare=True,
+                )
+            )
+        local_exc = None
+        if not local_down:
+            _say_route("local", f"cloud failed ({exc}); {LOCAL_MODEL} without tools")
+            try:
+                return (yield from _local_stream(messages))
+            except _NoLocalModel:
+                _say_route(
+                    "none", f"cloud failed ({exc}) and {LOCAL_MODEL} isn't pulled"
+                )
+                # OmniRoute isn't running (an offline setup): the missing model is
+                # the problem to fix. Otherwise the cloud's own error says more.
+                if url == f"{OMNIROUTE}/v1/chat/completions" and isinstance(
+                    exc, _UNREACHABLE
+                ):
+                    raise
+            except _NoBrain as failed:
+                local_exc = failed
+                _say_route(
+                    "none",
+                    f"cloud failed ({exc}) and local {LOCAL_MODEL} didn't answer",
+                )
+        # Nothing answered. OmniRoute (with a key or not) retries by itself.
+        busy = isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)) or (
+            isinstance(exc, httpx.HTTPStatusError)
+            and exc.response.status_code in (500, 502, 503, 504)
         )
-        return (yield from _local_stream(messages))
+        if waits and busy and url != f"{OMNIROUTE}/v1/chat/completions":
+            logger.warning("%s is busy; trying again in %d s", model_id, waits[0])
+            time.sleep(waits[0])
+            return (
+                yield from _chat_stream(
+                    messages,
+                    own_browser,
+                    model,
+                    effort,
+                    waits[1:],
+                    local_down=True,
+                    spare=spare,
+                )
+            )
+        raise _NoBrain(_why_no_brain(exc, headers, local_exc)) from exc
     return {
         "role": "assistant",
         "content": content,
@@ -801,7 +1329,10 @@ def _chat_stream(  # -> Generator[str, None, dict]
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
     """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
-    result = _run_tool_raw(conv, name, args, said)
+    if name in _tools_off():
+        result = _switched_off(name)
+    else:
+        result = _run_tool_raw(conv, name, args, said)
     result = redact(result)
     try:
         log_action(conv, name, args, result)
@@ -851,6 +1382,7 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                 _DRAFTS[conv] = {
                     "ts": time.time(),
                     "kind": "pc",
+                    "tool": name,
                     "mod": mod.__name__,
                     "say": result["confirm"],
                     "action": result["action"],
@@ -953,7 +1485,7 @@ def _bare_call(content: str) -> list[dict[str, Any]]:
     or "media_control next". When the reply is only that and names a real tool,
     make it the call (same tools, same gates)."""
     j = re.fullmatch(r"\s*([a-z_]+)\s*(\{.*\})\s*", content, re.S)
-    if j and j.group(1) in {t["function"]["name"] for t in _tools()}:
+    if j and j.group(1) in {t["function"]["name"] for t in _all_tools()}:
         try:  # 'desktop_elements {"app":"Edge"}'
             json.loads(j.group(2))
         except ValueError:
@@ -962,7 +1494,8 @@ def _bare_call(content: str) -> list[dict[str, Any]]:
         return [{"id": "text-call-0", "type": "function", "function": call}]
     m = _BARE_CALL.fullmatch(content)
     tool = m and next(
-        (t["function"] for t in _tools() if t["function"]["name"] == m.group(1)), None
+        (t["function"] for t in _all_tools() if t["function"]["name"] == m.group(1)),
+        None,
     )
     if not tool:
         return []
@@ -1000,6 +1533,12 @@ def _announce(d: dict[str, Any]) -> str:
 
 def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     """Handle a pending draft/action. Returns the reply, or None to continue normally."""
+    tool = draft.get("tool", "draft_email" if draft.get("kind") != "pc" else "")
+    approves = _YES.match(last) or (
+        draft.get("kind") == "pc" and _restates(last, draft.get("say", ""))
+    )
+    if approves and tool in _tools_off():
+        return _switched_off(tool)
     if draft.get("kind") == "pc":
         if _YES.match(last) or _restates(last, draft.get("say", "")):
             mod_name = draft.get("mod", "ultron.server.pc_control")
@@ -1473,6 +2012,17 @@ _HEARD_FIXES = [
         re.compile(r"\b(?:sentinal|centinel|centennial|sentinel's)\b(?=\s+mode)", re.I),
         "sentinel",
     ),
+    # A spoken file name: the recognizer writes "config dot ts" or "config period ts",
+    # and no tool can act on either (#237).
+    (
+        re.compile(
+            r"\b([a-z_][\w-]*)\s+(?:dot|period|point)\s+"
+            r"(ts|tsx|js|jsx|py|json|md|txt|html|css|ya?ml|toml|cfg|ini|sh|rs|go|java|cs)"
+            r"\b",
+            re.I,
+        ),
+        r"\1.\2",
+    ),
 ]
 
 
@@ -1607,6 +2157,90 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
     return None
 
 
+# -- accessibility ----------------------------------------------------------------
+
+_ADHD_STYLE = (
+    " The user turned on ADHD mode. Put the answer or the very next action first, "
+    "with no preamble, in at most three short sentences unless they ask for more. "
+    "Break anything bigger into tiny steps, give only the first one, then ask if "
+    "they want the next. Ask one question at a time. Plain words, no lists inside "
+    "lists. When a task is done, say so in a few words. If they change the subject, "
+    "answer, then remind them in one line what they were doing. Be warm; never "
+    "scold or hint that they should have remembered."
+)
+
+
+def _accessibility_file() -> Any:
+    from ultron.core.paths import get_config_dir
+
+    return get_config_dir() / "accessibility.json"
+
+
+def _adhd_on() -> bool:
+    try:
+        data = json.loads(_accessibility_file().read_text(encoding="utf-8"))
+        return data.get("adhd") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _without_thinking(gen):  # Generator[str, None, dict] -> same
+    """_chat_stream's text without the <think>...</think> reasoning some models (Qwen3
+    behind a router) put in it, even when a tag is split across chunks: it is
+    neither shown nor spoken. Returns the stream's final message."""
+    buf, inside = "", False
+    while True:
+        try:
+            item = next(gen)
+        except StopIteration as stop:
+            result = stop.value
+            break
+        buf += item
+        while True:
+            tag = "</think>" if inside else "<think>"
+            at = buf.find(tag)
+            if at >= 0:
+                if not inside and buf[:at]:
+                    yield buf[:at]
+                buf, inside = buf[at + len(tag) :], not inside
+                continue
+            # Hold back a tail that could be the start of the tag.
+            keep = next(
+                (
+                    k
+                    for k in range(min(len(tag) - 1, len(buf)), 0, -1)
+                    if tag.startswith(buf[-k:])
+                ),
+                0,
+            )
+            if not inside and len(buf) > keep:
+                yield buf[: len(buf) - keep]
+            buf = buf[len(buf) - keep :]
+            break
+    if buf and not inside:
+        yield buf
+    return result
+
+
+def _thought_out(text: str) -> str:
+    """The reply without its reasoning, also when only the closing tag came."""
+    text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S)
+    return text.split("</think>")[-1].lstrip()
+
+
+# A HUD page with its mic on says so every 4 s (see ultron_events). Twice that is
+# "still listening": one missed poll must not make the desktop orb answer as well.
+HUD_LISTENING_S = 8.0
+
+
+def hud_listening() -> bool:
+    """Is a HUD page listening right now? The desktop app pauses its own mic then, so
+    one question gets one answer, spoken once (#227)."""
+    from ultron.server import assistant_tools
+
+    return time.time() - assistant_tools._HUD_LISTENING["at"] < HUD_LISTENING_S
+
+
 def reply_stream(conv: str, messages: list[dict[str, Any]]):
     """Answer the conversation, yielding text as it is generated."""
     for item in reply_events(conv, messages):
@@ -1637,6 +2271,9 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         return
+    if conv == "desktop" and hud_listening():  # two mics, one answer
+        logger.info("Ignored the desktop mic: the HUD page is listening: %s", last[:80])
+        return
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
         draft = None
@@ -1653,7 +2290,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
 
     from ultron.server import pilot_mode
 
-    if pilot_mode.active() and desktop_control_enabled():
+    # A question while Pilot is on ("what am I holding?") is the brain's: Pilot would
+    # refuse it with "I'm already driving" and never answer it (issue #250).
+    if (
+        pilot_mode.active()
+        and desktop_control_enabled()
+        and pilot_mode.is_a_request(last) is not False
+    ):
         yield from pilot_mode.run(conv, last)
         return
 
@@ -1671,7 +2314,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     )
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
+        + (_ADHD_STYLE if _adhd_on() else ""),
     }
     said_before = [
         m["content"]
@@ -1751,8 +2395,10 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     for _ in range(
         12
     ):  # bounded tool rounds (the model often does one click per round)
-        gen = _chat_stream(
-            convo, own_browser, effort="low" if page_task and rounds == 0 else None
+        gen = _without_thinking(  # before the "<" hold-back below, or it eats the reply
+            _chat_stream(
+                convo, own_browser, effort="low" if page_task and rounds == 0 else None
+            )
         )
         buf, live, muted = "", False, False
         while True:
@@ -1786,13 +2432,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 and not (
                     word
                     and "_" in word.group()
-                    and word.group() in {t["function"]["name"] for t in _tools()}
+                    and word.group() in {t["function"]["name"] for t in _all_tools()}
                 )
             ):
                 live = True
                 yield (" " if shown else "") + buf.lstrip()
                 shown = True
-        content = msg.get("content") or ""
+        content = _thought_out(msg.get("content") or "")
         calls = (
             msg.get("tool_calls") or _text_tool_calls(content) or _bare_call(content)
         )
@@ -2008,7 +2654,11 @@ def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     _check(request, json_body=True)
     if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
         return {"text": _UNVERIFIED.strip(), "draft_pending": True}
-    text, pending = reply(req.conversation_id, req.messages)
+    try:
+        text, pending = reply(req.conversation_id, req.messages)
+    except _NoBrain as exc:
+        logger.warning("Ultron reply failed: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     from ultron.server import assistant_tools
 
     assistant_tools.remember_said(text)
@@ -2065,9 +2715,10 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
                     yield event_frame(item)
         except Exception as exc:
             logger.warning("Ultron stream failed: %s", exc)
+            detail = _explain_brain_error(exc)
             if req.events:
-                yield event_frame({"type": "error"})
-            yield " Sorry, something went wrong there."
+                yield event_frame({"type": "error", "detail": detail})
+            yield f" {detail['message']}"
         finally:
             assistant_tools.remember_said(said)
 
@@ -2076,6 +2727,146 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _wiring() -> tuple[str, str]:
+    """The cloud URL and model the brain is set to, or "" and the default model.
+
+    Describing a failure must never fail itself, so a bad configuration gives a
+    blank URL here rather than a second exception."""
+    try:
+        url, _headers, model = _endpoint(BRAIN_MODEL)
+        return url, model
+    except Exception:
+        return "", BRAIN_MODEL
+
+
+def _error_status(exc: BaseException) -> int:
+    """The HTTP status behind a failure: the exception's own, or the one that raised it.
+
+    Deciding what to say from the status is what keeps a 429 from being reported as
+    a fallback that never ran: the words follow the exception, not a digit that
+    happens to appear in its text."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, httpx.HTTPStatusError):
+            return cur.response.status_code
+        cur = cur.__cause__ or cur.__context__
+    return 0
+
+
+def _explain_brain_error(exc: Exception) -> dict[str, Any]:
+    """A brain failure as a plain cause and concrete next steps.
+
+    ``message`` is shown and spoken, so it never carries exception text: the raw
+    failure goes in ``error``, for the report panel and the log only. The address is
+    not part of the detail at all: it can carry a login, and the report's diagnostics
+    section asks for the wiring explicitly."""
+    _, model = _wiring()
+    provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower() or "omniroute"
+    status = _error_status(exc)
+    cause = "error"
+    message = (
+        "Sorry, something went wrong there. The details are in the error report "
+        "and in desktop-services.log."
+    )
+    steps = ["uv run ultron doctor --try", "Desktop Services log: desktop-services.log"]
+    if isinstance(exc, _NoBrain):
+        cause = "no-brain"
+        message = str(exc)
+        steps = [SETUP_HINT, "uv run ultron doctor"]
+    elif status in (401, 403):
+        cause = "auth"
+        message = (
+            "My AI provider didn't accept the key. Check it in cloud-keys.env "
+            "and restart me."
+        )
+        steps = [SETUP_HINT, "uv run ultron doctor"]
+    elif status == 429:
+        cause = "rate-limit"
+        message = (
+            "I've reached my AI provider's usage limit. Wait a few minutes, then "
+            "try again."
+        )
+        steps = ["Wait a few minutes, then try again", "uv run ultron doctor --try"]
+    elif status == 404:
+        cause = "not-found"
+        message = (
+            f"My AI provider doesn't have the model I'm set to use ({model}). "
+            "Check ULTRON_BRAIN_MODEL and ULTRON_API_BASE in cloud-keys.env."
+        )
+        steps = [SETUP_HINT, "uv run ultron doctor"]
+    elif status >= 500:
+        cause = "overloaded"
+        message = (
+            f"My AI provider is overloaded right now (HTTP {status}). Try again in "
+            "a moment."
+        )
+        steps = ["Wait a moment, then try again", "uv run ultron doctor"]
+    elif isinstance(exc, httpx.InvalidURL):
+        cause = "bad-url"
+        message = (
+            "The model URL in my settings is not a valid address (it may be missing "
+            "http:// or https://)."
+        )
+        steps = [
+            "Set OLLAMA_HOST=http://localhost:11434 in ~/.openjarvis/cloud-keys.env",
+            "uv run ultron doctor",
+        ]
+    elif isinstance(exc, (*_UNREACHABLE, TimeoutError)):
+        cause = "connection"
+        # The provider's name, never its address: this sentence is spoken, and a base
+        # URL can carry a login. LOCAL_URL is the loopback Ollama, safe to name.
+        message = (
+            f"I can't reach my AI brain ({provider}). Check the network, or start "
+            f"Ollama at {LOCAL_URL} to use the offline model."
+        )
+        steps = [
+            "uv run ultron doctor --try",
+            f"Check Ollama is running at {LOCAL_URL}",
+        ]
+    return {
+        "cause": cause,
+        "message": message,
+        "steps": steps,
+        "provider": provider,
+        "model": model,
+        "error": f"{type(exc).__name__}: {exc}"[:400],
+    }
+
+
+@ultron_router.get("/v1/ultron/diagnostics")
+def ultron_diagnostics(request: Request) -> dict[str, Any]:
+    """Plain summary of the active brain + local model wiring, for error reports."""
+    _check(request)
+    url, model = _wiring()
+    try:
+        auth = _endpoint(BRAIN_MODEL)[1].get("Authorization", "").strip()
+    except Exception:
+        auth = ""
+    return {
+        "provider": os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+        or "omniroute",
+        "cloud_url": url,
+        "cloud_model": model,
+        "cloud_auth_set": bool(auth) and auth != "Bearer",
+        "local_url": LOCAL_URL,
+        "local_model": LOCAL_MODEL,
+        "vision_model": os.environ.get("ULTRON_VISION_MODEL", "").strip() or None,
+        "ollama_host_env": os.environ.get("OLLAMA_HOST"),
+        "version": _ultron_version(),
+    }
+
+
+def _ultron_version() -> str:
+    try:
+        from ultron import __version__
+
+        return str(__version__)
+    except Exception:
+        return "unknown"
 
 
 class _SpeakRequest(BaseModel):
@@ -2098,6 +2889,26 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
         media_type="audio/wav",
         headers={"Cache-Control": "no-store"},
     )
+
+
+class _Accessibility(BaseModel):
+    adhd: bool
+
+
+@ultron_router.get("/v1/ultron/accessibility")
+def ultron_accessibility(request: Request) -> dict[str, bool]:
+    _check(request)
+    return {"adhd": _adhd_on()}
+
+
+@ultron_router.post("/v1/ultron/accessibility")
+def ultron_set_accessibility(req: _Accessibility, request: Request) -> dict[str, bool]:
+    """One switch for every place Ultron talks: HUD, desktop voice and Telegram."""
+    _check(request, json_body=True)
+    path = _accessibility_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"adhd": req.adhd}), encoding="utf-8")
+    return {"adhd": req.adhd}
 
 
 @ultron_router.get("/v1/ultron/actions")
@@ -2123,6 +2934,51 @@ def ultron_vision(request: Request, on: bool, mini: bool = False) -> dict[str, A
     _check(request)
     _VISION.update(on=on, mini=on and mini)
     return {"on": _VISION["on"], "mini": _VISION["mini"]}
+
+
+class _ToolSwitch(BaseModel):
+    name: str
+    on: bool
+
+
+@ultron_router.get("/v1/ultron/tools")
+def ultron_tools(request: Request) -> list[dict[str, Any]]:
+    """Every tool, with its group and whether it is on, for the HUD's tool menu."""
+    _check(request)
+    off = _tools_off()
+    groups = {
+        t["function"]["name"]: m.__name__.rsplit(".", 1)[-1]
+        for m in _modules()
+        for t in m.TOOLS
+    }
+    return [
+        {
+            "name": (name := t["function"]["name"]),
+            "description": t["function"].get("description", ""),
+            "group": groups.get(name, "assistant"),
+            "on": name not in off,
+        }
+        for t in _all_tools()
+    ]
+
+
+@ultron_router.post("/v1/ultron/tools")
+def ultron_tool_switch(req: _ToolSwitch, request: Request) -> dict[str, bool]:
+    """Switch one tool on or off. With the owner lock on, only the owner may."""
+    _check(request, json_body=True)
+    from ultron import owner_lock
+
+    if owner_lock.locked() and not owner_lock.owner_ok.get():
+        raise HTTPException(status_code=403, detail="Owner lock is on")
+    if req.name not in {t["function"]["name"] for t in _all_tools()}:
+        raise HTTPException(status_code=404, detail="Unknown tool")
+    with _TOOLS_LOCK:
+        off = _tools_off()
+        off.discard(req.name) if req.on else off.add(req.name)
+        path = _tools_off_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(sorted(off)), encoding="utf-8")
+    return {"on": req.on}
 
 
 @ultron_router.post("/v1/ultron/pilot")
@@ -2180,6 +3036,170 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
         except (OSError, IndexError, ValueError, subprocess.SubprocessError):
             pass
     return out
+
+
+def _omniroute_models() -> list[str] | None:
+    """The models the local OmniRoute gateway serves, or None when it does not answer.
+
+    Short timeout and no key: this is a status probe on a loopback port, and the HUD
+    asks for it on every stats refresh, so it must never be the thing that hangs.
+    """
+    try:
+        r = httpx.get(f"{OMNIROUTE}/models", timeout=httpx.Timeout(2.0, connect=0.6))
+        r.raise_for_status()
+        models = [m.get("id", "") for m in r.json()["data"]]
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError):
+        return None
+    # Serving no model is the same problem as serving nothing: calling that "cloud"
+    # would promise an answer that always has to fall back locally.
+    return models or None
+
+
+def route_state() -> dict[str, Any]:
+    """Probe the two routes once: a cloud that can answer, and an Ollama with models.
+
+    The mode and the health line are decided by the same two answers, so they ask the
+    same questions once rather than probing twice and risking two different verdicts in
+    one response. The OmniRoute probe is skipped when a provider key already answers
+    without it: nothing about a gateway the brain doesn't use changes anything.
+    """
+    direct = _uses_direct_cloud_router_for_brain()
+    return {
+        "direct": direct,
+        "routed": None if direct else _omniroute_models(),
+        "local": ollama_models(LOCAL_URL),
+    }
+
+
+def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Which brain answers now, in the three shapes the user can actually be in.
+
+    "local" is Ollama only: nothing is reachable in the cloud, so answers come from
+    this PC. Not "nothing leaves the PC": a vision question still posts its frame to
+    the cloud when a key for it is configured, whatever this says.
+
+    "hybrid" is a cloud that answers with the local model installed behind it — the
+    documented default. "cloud" is a cloud with no local model to fall back on, whether
+    it answers through OmniRoute or through the provider ULTRON_PROVIDER names: a
+    provider with the local model installed is hybrid too, because the brain falls
+    back to it. "none" means neither answered: a setup problem, not a mode.
+
+    The local model is only named when it is installed: naming one that isn't there
+    promises an answer that cannot come.
+    """
+    state = route_state() if state is None else state
+    local = state["local"]
+    has_local = local is not None and has_model(local, LOCAL_MODEL)
+    if state["direct"]:
+        return {
+            "mode": "hybrid" if has_local else "cloud",
+            "provider": _provider_name(),
+            "local_model": LOCAL_MODEL if has_local else None,
+        }
+    routed = state["routed"]
+    if routed is not None:
+        if has_local:
+            return {
+                "mode": "hybrid",
+                "provider": "OmniRoute",
+                "local_model": LOCAL_MODEL,
+            }
+        return {"mode": "cloud", "provider": "OmniRoute", "local_model": None}
+    if has_local:
+        return {"mode": "local", "provider": "Ollama", "local_model": LOCAL_MODEL}
+    return {"mode": "none", "provider": None, "local_model": None}
+
+
+def _provider_name() -> str:
+    """The provider ULTRON_PROVIDER names, spelled the way the user sees it."""
+    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    return name.capitalize() if name in PROVIDERS else "custom provider"
+
+
+def _uses_direct_cloud_router_for_brain() -> bool:
+    """Whether the provider ULTRON_PROVIDER names can answer without OmniRoute.
+
+    Both halves are needed. A key is not a route: with no provider named the brain asks
+    OmniRoute, so a key only the vision models read — an NVIDIA one, say, added for
+    vision — makes no cloud brain exist, and reporting it as one would hide that the
+    answers come from the PC. The provider's own key is what the route needs, because
+    that is the key _endpoint sends.
+    """
+    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name not in PROVIDERS:
+        return False
+    key_name = PROVIDERS[name][1]
+    from ultron.server.cloud_router import _load_keys
+
+    return bool(os.environ.get(key_name) or _load_keys().get(key_name))
+
+
+@ultron_router.get("/v1/ultron/brain")
+def ultron_brain_mode(request: Request) -> dict[str, Any]:
+    """Local, cloud or hybrid, plus what answers and what falls back. Read-only."""
+    _check(request)
+    return brain_mode()
+
+
+# What a dependency's status reads as in the HUD's one-line status bar. Written here
+# rather than in the page, because "empty" and "down" are only different if the words
+# that go with them are different too: one is a pull, the other is a start.
+_OLLAMA_TEXT = {"ok": "ok", "empty": "no models", "down": "not running"}
+_OMNIROUTE_TEXT = {
+    "ok": "ok",
+    "idle": "no models",
+    "down": "not answering",
+    "unused": "not used",
+}
+
+
+def dependency_health(request: Request) -> dict[str, Any]:
+    """Per-dependency status for the HUD's status bar: brain, OmniRoute, Ollama, mic.
+
+    This is the endpoint that has to be honest about three different failures that all
+    look like "Ultron isn't working": no brain at all, a cloud key that died (the PC is
+    answering instead), and a microphone the desktop app never reported. Each has its
+    own fix, so each is its own field rather than one boolean.
+    """
+    state = route_state()
+    mode = brain_mode(state)
+    if state["direct"]:
+        omniroute = {"status": "unused", "models": 0}
+    elif state["routed"] is None:
+        omniroute = {"status": "down", "models": 0}
+    else:
+        omniroute = {"status": "ok", "models": len(state["routed"])}
+    if state["local"] is None:
+        ollama = {"status": "down", "models": 0}
+    elif not state["local"]:
+        ollama = {"status": "empty", "models": 0}
+    else:
+        ollama = {"status": "ok", "models": len(state["local"])}
+    from ultron.server import sentinel_mode
+
+    presence = sentinel_mode.last_presence()
+    if presence["age"] >= 120:
+        mic = {"status": "unknown"}
+    elif presence["state"] == "error":
+        mic = {"status": "problem", "detail": "see desktop.log"}
+    else:
+        mic = {"status": "ok"}
+    return {
+        "ok": mode["mode"] != "none",
+        "mode": mode["mode"],
+        "provider": mode["provider"],
+        "local_model": mode["local_model"],
+        "omniroute": {**omniroute, "text": _OMNIROUTE_TEXT[omniroute["status"]]},
+        "ollama": {**ollama, "text": _OLLAMA_TEXT[ollama["status"]]},
+        "mic": mic,
+    }
+
+
+@ultron_router.get("/v1/ultron/health")
+def ultron_health(request: Request) -> dict[str, Any]:
+    """Per-dependency status: the brain, OmniRoute, Ollama and the microphone."""
+    _check(request)
+    return dependency_health(request)
 
 
 @ultron_router.get("/v1/ultron/stats")
@@ -2357,15 +3377,11 @@ def _local_only(request: Request) -> None:
 
 def _tailnet_address() -> str | None:
     """https://<this PC>.<tailnet>.ts.net when Tailscale is running, else None."""
-    import shutil
-    import subprocess
+    from ultron import phone_link
 
-    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
     try:
-        out = subprocess.run(
-            [exe, "status", "--json"], capture_output=True, text=True, timeout=5
-        )
-        name = json.loads(out.stdout)["Self"]["DNSName"].rstrip(".")
+        status = json.loads(phone_link.tailscale("status", "--json"))
+        name = status["Self"]["DNSName"].rstrip(".")
         return f"https://{name}" if name else None
     except Exception:
         return None
@@ -2386,7 +3402,10 @@ def ultron_phone_pair(request: Request) -> dict[str, Any]:
     _local_only(request)
     from ultron import phone_link
 
-    return {"paired": True, "key": phone_link.pair(), "address": _tailnet_address()}
+    key, address = phone_link.pair(), _tailnet_address()
+    port = request.scope["server"][1]  # the one Ultron really runs on
+    link = phone_link.serve(port) if address else {"state": "manual"}
+    return {"paired": True, "key": key, "address": address, "port": port, "link": link}
 
 
 @ultron_router.get("/v1/ultron/phone/keys")
@@ -2560,7 +3579,7 @@ def ultron_events(
 
     return {
         "events": assistant_tools.pop_events() if take else [],
-        "hud_listening": _time.time() - assistant_tools._HUD_LISTENING["at"] < 8,
+        "hud_listening": hud_listening(),
         "look": sentinel_mode.look(),
         "restart_at": _RESTART["at"],
         "update": _update_info(),

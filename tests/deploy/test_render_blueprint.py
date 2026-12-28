@@ -3,6 +3,7 @@
 import json
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -43,12 +44,11 @@ def _run_fake_ultron(tmp_path: Path, argv: list[str]) -> list[str]:
     """Run an argv assembled with Docker's exec-form ENTRYPOINT semantics."""
     fake_ultron = tmp_path / "ultron"
     fake_ultron.write_text(
-        "#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
+        "import sys\nfor arg in sys.argv[1:]:\n    sys.stdout.write(arg + '\\0')\n",
         encoding="utf-8",
     )
-    fake_ultron.chmod(0o755)
     completed = subprocess.run(
-        [str(fake_ultron), *argv[1:]],
+        [sys.executable, str(fake_ultron), *argv[1:]],
         check=True,
         capture_output=True,
     )

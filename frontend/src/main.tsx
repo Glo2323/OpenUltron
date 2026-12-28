@@ -9,7 +9,10 @@ import { UltronPage } from './pages/UltronPage';
 import { initApiBase } from './lib/api';
 import { onPhone } from './lib/phone';
 import { initAnalytics } from './lib/analytics';
+import { installConsoleCapture } from './lib/errorReport';
 import './index.css';
+
+installConsoleCapture();
 
 function applyTheme() {
   try {

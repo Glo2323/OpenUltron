@@ -221,6 +221,40 @@ def test_kokoro_missing_chinese_deps_gives_actionable_error(monkeypatch):
     assert "lang_code='z'" in msg or 'lang_code="z"' in msg
 
 
+def test_kokoro_spacy_system_exit_becomes_runtime_error(monkeypatch):
+    """If misaki/spacy calls sys.exit(1) during KPipeline init (e.g. uv venv
+    without pip), _ensure_pipeline must raise RuntimeError instead of crashing
+    the ASGI server with SystemExit."""
+    import sys
+    import types
+
+    import pytest
+
+    from ultron.speech.kokoro_tts import KokoroTTSBackend
+
+    class FakeKPipeline:
+        def __init__(self, lang_code, model, repo_id=None):
+            raise SystemExit(1)
+
+    class FakeKModel:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def to(self, _device):
+            return self
+
+        def eval(self):
+            return self
+
+    fake_kokoro = types.SimpleNamespace(KModel=FakeKModel, KPipeline=FakeKPipeline)
+    monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
+
+    backend = KokoroTTSBackend()
+    with pytest.raises(RuntimeError) as exc_info:
+        backend._ensure_pipeline("a")
+    assert "spaCy" in str(exc_info.value)
+
+
 def test_kokoro_pipeline_cached_per_language(monkeypatch):
     """Each lang_code instantiates one pipeline; same lang reuses the cache."""
     import sys

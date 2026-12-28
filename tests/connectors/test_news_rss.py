@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import socket
 import stat
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -169,6 +169,103 @@ def test_sync_filters_by_since(connector):
     assert len(docs) == 2
     assert docs[0].title == "Article Two"
     assert docs[1].title == "Article Three"
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        datetime(2026, 4, 1, 11, 0, tzinfo=timezone.utc),
+        datetime(2026, 4, 1, 16, 30, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+    ],
+)
+def test_sync_accepts_since_with_a_time_zone(connector, since):
+    """SyncEngine passes the time of the last sync in UTC, with its offset."""
+    with patch(
+        "ultron.connectors.news_rss._fetch_feed",
+        return_value=_SAMPLE_RSS,
+    ):
+        docs = list(connector.sync(since=since))
+
+    assert [d.title for d in docs] == ["Article Two", "Article Three"]
+
+
+def test_sync_compares_the_moment_an_item_was_published(connector):
+    """10:00 in New York is 14:00 UTC, so it is newer than 11:00 UTC."""
+    feed = _SAMPLE_RSS.replace("10:00:00 GMT", "10:00:00 -0400")
+    with patch("ultron.connectors.news_rss._fetch_feed", return_value=feed):
+        docs = list(connector.sync(since=datetime(2026, 4, 1, 11, 0)))
+
+    assert docs[0].title == "Article One"
+
+
+def test_sync_skips_a_feed_that_is_not_xml(tmp_path, caplog):
+    """A feed that now serves a web page doesn't take the other feeds down."""
+    import json
+
+    from ultron.connectors.news_rss import NewsRSSConnector
+
+    config_path = tmp_path / "news_rss.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "feeds": [
+                    {"name": "Moved Feed", "url": "https://example.com/moved"},
+                    {"name": "Test Feed", "url": "https://example.com/rss.xml"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    c = NewsRSSConnector(config_path=str(config_path))
+
+    with patch(
+        "ultron.connectors.news_rss._fetch_feed",
+        side_effect=["<!DOCTYPE html><html><br></html>", _SAMPLE_RSS],
+    ):
+        docs = list(c.sync())
+
+    assert [d.title for d in docs] == ["Article One", "Article Two", "Article Three"]
+    assert "Moved Feed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "feed",
+    [
+        "<rss><channel>"
+        "<item><title>Weekly links</title><guid>post-1</guid></item>"
+        "<item><title>Weekly links</title><guid>post-2</guid></item>"
+        "</channel></rss>",
+        "<rss><channel>"
+        "<item><title>Weekly links</title><link>https://example.com/1</link></item>"
+        "<item><title>Weekly links</title><link>https://example.com/2</link></item>"
+        "</channel></rss>",
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        "<entry><title>Weekly links</title><id>urn:post:1</id></entry>"
+        "<entry><title>Weekly links</title><id>urn:post:2</id></entry>"
+        "</feed>",
+    ],
+    ids=["rss guid", "rss link", "atom id"],
+)
+def test_sync_gives_items_with_the_same_title_their_own_id(connector, feed):
+    """The store keeps one document per id, so a shared id loses an item."""
+    with patch("ultron.connectors.news_rss._fetch_feed", return_value=feed):
+        docs = list(connector.sync())
+
+    assert len({d.doc_id for d in docs}) == 2
+
+
+def test_sync_keeps_items_without_an_id_that_share_a_link(connector):
+    """A changelog feed can point every item at one page."""
+    feed = (
+        "<rss><channel>"
+        "<item><title>v1.1</title><link>https://example.com/changelog</link></item>"
+        "<item><title>v1.2</title><link>https://example.com/changelog</link></item>"
+        "</channel></rss>"
+    )
+    with patch("ultron.connectors.news_rss._fetch_feed", return_value=feed):
+        docs = list(connector.sync())
+
+    assert len({d.doc_id for d in docs}) == 2
 
 
 def test_disconnect(connector):

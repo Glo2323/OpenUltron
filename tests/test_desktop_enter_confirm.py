@@ -34,6 +34,7 @@ def screen(monkeypatch):
         d, "execute", lambda action, a: ran["keys"].append(a["keys"]) or "Pressed"
     )
     monkeypatch.setattr(d, "focus", lambda h: True)
+    monkeypatch.setattr(d, "_read", lambda win: ([], 0, 0))
     monkeypatch.setattr(
         d, "type_text", lambda text, newline="enter": ran["typed"].append(newline)
     )

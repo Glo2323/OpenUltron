@@ -330,6 +330,19 @@ class TestCheckpoints:
         assert latest["tick_id"] == "tick-002"
         assert latest["conversation_state"]["v"] == 2
 
+    def test_checkpoints_saved_in_the_same_instant_keep_their_order(
+        self, manager, monkeypatch
+    ):
+        """Windows' clock moves in steps of ~15 ms, so two saves can share a time."""
+        agent = manager.create_agent(name="test", agent_type="simple")
+        monkeypatch.setattr("ultron.agents.manager.time.time", lambda: 1000.0)
+        for i in range(8):
+            manager.save_checkpoint(agent["id"], f"tick-{i}", {"v": i}, {})
+
+        assert manager.get_latest_checkpoint(agent["id"])["tick_id"] == "tick-7"
+        kept = [c["tick_id"] for c in manager.list_checkpoints(agent["id"])]
+        assert kept == ["tick-7", "tick-6", "tick-5", "tick-4", "tick-3"]
+
     def test_checkpoint_retention_max_5(self, manager):
         agent = manager.create_agent(name="test", agent_type="simple")
         for i in range(8):

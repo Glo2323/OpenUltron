@@ -18,6 +18,15 @@ from ultron.cli.model import model
 model_module = importlib.import_module("ultron.cli.model")
 
 
+def _make_symlink(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink creation requires Developer Mode or admin")
+        raise
+
+
 class TestModelConvert:
     """Tests for the convert command."""
 
@@ -478,7 +487,7 @@ class TestModelConvert:
         sentinel = target / "keep.txt"
         sentinel.write_text("keep", encoding="utf-8")
         output_dir = tmp_path / "model-link"
-        output_dir.symlink_to(target, target_is_directory=True)
+        _make_symlink(output_dir, target)
 
         class FakeMLXLM:
             @staticmethod
@@ -524,7 +533,7 @@ class TestModelConvert:
         target = tmp_path / "empty-target"
         target.mkdir()
         output_dir = tmp_path / "model-link"
-        output_dir.symlink_to(target, target_is_directory=True)
+        _make_symlink(output_dir, target)
 
         class FakeConfig:
             class Engine:

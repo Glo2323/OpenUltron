@@ -51,6 +51,18 @@ export function memoryCommand(said: string): string | null {
 }
 
 /** For the AI's rules: what you asked it to remember. */
+/** The phone's chat has no hands: without this the AI said it took a picture that nobody took.
+ *  Not for a question about a camera picture: the AI then says it can't see it. */
+export const HANDS_NOTE =
+  ' You cannot open apps, tap, type, take pictures, play, send or change anything on the phone from this chat. ' +
+  'Never say you did. If the user asks for that, say in one sentence that you can\'t do it from here, and that Pilot can: tap the crosshair next to the text box. ' +
+  'One thing you can do: change your own look, a red orb or a humanoid. If the user asks you to switch to one of them, even misheard ("OB mode"), ' +
+  'answer only [look:orb] or [look:humanoid]. Never write that otherwise.';
+export const HANDS_SAID = 'I can’t do that from this chat, but Pilot can: tap the crosshair next to the text box.';
+/** A small AI sometimes reads HANDS_NOTE out instead of following it (issue #306). HANDS_SAID
+ *  counts too, so the rest of the note is dropped as it streams in after the swap. */
+export const recitesHands = (reply: string): boolean => /can(?:not|['’]t) open apps, tap, type/i.test(reply) || reply.includes(HANDS_SAID);
+
 export const memoryNote = (): string => {
   const items = load();
   return items.length ? ` The user asked you to remember, use it only when it matters: ${items.join('; ')}.` : '';
@@ -58,6 +70,14 @@ export const memoryNote = (): string => {
 
 // --------------------------------------------------------------------- facts
 export type Want = { kind: 'weather' | 'news' | 'web'; query: string };
+
+// Is a place open, and when: holidays change it, and the AI can't know (issue #367).
+const HOURS = [
+  /\b(?:opening|closing|holiday|business|store) (?:hours|times?)\b/iu,
+  /\bthe hours (?:of|for|at)\b|^what are [\p{L}'’&. -]{2,60} hours\b/iu,
+  /\b(?:is|are|will) .{2,60} (?:open|closed) (?:today|tonight|tomorrow|now|late|this|on|at|for|over|until|till)\b/iu,
+  /\b(?:when|what time|how late) (?:does|do|is|are|will) .{2,60} (?:open|close|closed)\b/iu,
+];
 
 /** What has to be looked up for this question, or null when the AI can answer from what it knows. */
 export function wants(said: string): Want | null {
@@ -76,6 +96,7 @@ export function wants(said: string): Want | null {
   // Things that change: what the AI learned long ago would be wrong.
   if (words(text).length >= 3 && /\b(?:latest|currently|current (?:price|president|prime minister|ceo|champion|version|score)|right now|today'?s|price of|who won|live score|score of|release date|stock price|exchange rate)\b/i.test(text) && !/\b(?:my|your|you)\b/i.test(text))
     return { kind: 'web', query: text };
+  if (HOURS.some((r) => r.test(text)) && !/\b(?:my|your|you)\b/i.test(text)) return { kind: 'web', query: text };
   return null;
 }
 
@@ -100,27 +121,35 @@ export const readNews = (xml: string): string[] =>
     return title ? [`${title}${day ? ` (${day})` : ''}`.slice(0, 250)] : [];
   });
 
-const SKY: Record<number, string> = { 0: 'clear', 1: 'mainly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain', 71: 'light snow', 73: 'snow', 75: 'heavy snow', 80: 'showers', 81: 'showers', 82: 'heavy showers', 95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with hail' };
+export const SKY: Record<number, string> = { 0: 'clear', 1: 'mainly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain', 71: 'light snow', 73: 'snow', 75: 'heavy snow', 80: 'showers', 81: 'showers', 82: 'heavy showers', 95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with hail' };
 const CITY = 'ultron.phone.city';
 
-async function weather(place: string, signal: AbortSignal): Promise<string> {
+/** The weather in a city, or in the last one asked about. Null when there is no such place; '' when no city is known yet. */
+export async function forecast(place: string, signal: AbortSignal) {
   const city = place || localStorage.getItem(CITY) || '';
-  if (!city) return ASK_CITY;
+  if (!city) return '';
   const get = async (url: string) => (await fetch(url, { signal })).json();
   const at = (await get(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name=${encodeURIComponent(city)}`)).results?.[0];
-  if (!at) return `No place called "${city}" was found. Ask which city is meant.`;
+  if (!at) return null;
   const w = await get(
     `https://api.open-meteo.com/v1/forecast?latitude=${at.latitude}&longitude=${at.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&timezone=auto&forecast_days=3`,
   );
   localStorage.setItem(CITY, city);
-  const c = w.current, d = w.daily;
+  return { at, c: w.current, d: w.daily };
+}
+
+async function weather(place: string, signal: AbortSignal): Promise<string> {
+  const found = await forecast(place, signal);
+  if (found === '') return ASK_CITY;
+  if (!found) return `No place called "${place || localStorage.getItem(CITY)}" was found. Ask which city is meant.`;
+  const { at, c, d } = found;
   const day = (i: number) => `${SKY[d.weather_code[i]] ?? 'mixed'}, ${d.temperature_2m_min[i]} to ${d.temperature_2m_max[i]} °C, ${d.precipitation_probability_max[i]}% chance of rain`;
   return `Weather in ${[at.name, at.admin1, at.country].filter(Boolean).join(', ')}. Now: ${SKY[c.weather_code] ?? 'mixed'}, ${c.temperature_2m} °C, feels like ${c.apparent_temperature}, humidity ${c.relative_humidity_2m}%, wind ${c.wind_speed_10m} km/h. Today: ${day(0)}. Tomorrow: ${day(1)}. The day after: ${day(2)}.`;
 }
 const ASK_CITY = 'You don’t know the user’s city. Ask which city they mean.';
 
 /** The phone's own code fetches these two: web pages may not. The addresses are fixed there. */
-const lookup = async (kind: 'web' | 'news', query: string): Promise<string> => (await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind, query })).page ?? '';
+export const lookup = async (kind: 'web' | 'news', query: string): Promise<string> => (await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind, query })).page ?? '';
 
 async function web(query: string, signal: AbortSignal): Promise<string[]> {
   const found = readResults(await lookup('web', query).catch(() => ''));

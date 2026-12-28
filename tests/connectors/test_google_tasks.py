@@ -88,3 +88,25 @@ def test_sync_updated_min_is_valid_rfc3339_utc(connector, since):
         list(connector.sync(since=since))
 
     assert get.call_args.kwargs["params"]["updatedMin"] == "2026-10-05T01:54:24.261272Z"
+
+
+def test_sync_follows_every_page_of_a_task_list(connector):
+    pages = {
+        None: {"items": [{"id": "a", "title": "First"}], "nextPageToken": "p2"},
+        "p2": {"items": [{"id": "b", "title": "Second"}], "nextPageToken": "p3"},
+        "p3": {"items": [{"id": "c", "title": "Third"}]},
+    }
+    requested = []
+
+    def fake_get(token, endpoint, params=None):
+        if endpoint == "users/@me/lists":
+            return _TASK_LISTS_RESPONSE
+        requested.append(dict(params))
+        return pages[params.get("pageToken")]
+
+    with patch("ultron.connectors.google_tasks._tasks_api_get", side_effect=fake_get):
+        docs = list(connector.sync(since=datetime(2026, 3, 31)))
+
+    assert [d.title for d in docs] == ["First", "Second", "Third"]
+    # The filters have to be repeated on every page.
+    assert {p["updatedMin"] for p in requested} == {"2026-03-31T00:00:00Z"}

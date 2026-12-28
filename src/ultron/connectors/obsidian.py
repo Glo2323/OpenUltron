@@ -160,14 +160,16 @@ class ObsidianConnector(BaseConnector):
         synced = 0
 
         for fpath in collected_paths:
-            # Apply since filter based on mtime
-            mtime = datetime.fromtimestamp(fpath.stat().st_mtime, tz=timezone.utc)
-            if since is not None and mtime < since:
-                continue
-
+            # Skip a note that can't be read: a broken symlink, or a file that
+            # was deleted or renamed since the vault was listed.
             try:
+                # Apply since filter based on mtime
+                mtime = datetime.fromtimestamp(fpath.stat().st_mtime, tz=timezone.utc)
+                if since is not None and mtime < since:
+                    continue
+
                 text = fpath.read_text(encoding="utf-8", errors="replace")
-            except (OSError, PermissionError):
+            except OSError:
                 continue
 
             metadata, _body = _parse_frontmatter(text)

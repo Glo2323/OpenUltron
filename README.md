@@ -6,7 +6,9 @@
 
 ### One free, open-source assistant for Windows and Android. Ask it anything out loud, or switch on **Pilot** and it uses the mouse or the touchscreen for you.
 
-> 🎉 **New: Ultron is on your phone.** Ultron for Android 1.0.4 is out as a test version. **[Download the APK and see what's new](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.4-test)**
+> 🎉 **New: Ultron is on your phone.** Ultron for Android 1.0.10 is out as a test version. **[Download the APK and see what's new](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.10-test)**
+
+### 📖 Setup guides: [💻 PC guide](docs/getting-started/voice-assistant.md) · [📱 Android guide](docs/getting-started/android.md)
 
 | 💻 **On your PC** | 📱 **On your phone** |
 | :---: | :---: |
@@ -18,7 +20,8 @@
 [![Stars](https://img.shields.io/github/stars/codeWithNitish01/OpenUltron?style=social)](https://github.com/codeWithNitish01/OpenUltron/stargazers)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6)](#on-your-pc-windows)
-[![Android](https://img.shields.io/badge/Android-test%20version%201.0.4-3DDC84)](#on-your-phone-android)
+[![Android](https://img.shields.io/badge/Android-test%20version%201.0.10-3DDC84)](#on-your-phone-android)
+[![Android downloads](https://img.shields.io/github/downloads/codeWithNitish01/OpenUltron/total?label=Android%20downloads&color=3DDC84)](https://github.com/codeWithNitish01/OpenUltron/releases)
 [![Price](https://img.shields.io/badge/price-%240-brightgreen)](#is-it-really-free)
 
 **[⚡ Get it](#get-it)** · [What you can say](#what-you-can-say) · [All features](#everything-it-does) · [PC + phone together](#pc-and-phone-together) · [vs. Skydive](#pilot-vs-openai-skydive) · [Privacy](#privacy)
@@ -31,10 +34,12 @@
 
 | 💻 **PC (Windows 10/11)** | 📱 **Phone (Android)** |
 |---|---|
-| 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Node.js 22+](https://nodejs.org) | 1. Download [`Ultron-1.0.4-test-arm64.apk`](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.4-test) on your phone |
+| 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Node.js 22.22+](https://nodejs.org) | 1. Download [`Ultron-1.0.10-test-arm64.apk`](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.10-test) on your phone |
 | 2. Clone the repo and [install it](#on-your-pc-windows) | 2. Open it and allow the install |
 | 3. Double-click **`Start Ultron.cmd`** | 3. Pick how it thinks: your PC, a free AI key, or Google Gemma on the phone itself |
 | 4. Say **"Ultron, what's the weather?"** | 4. Tap the orb and ask **"What's the weather in Pune?"** |
+
+📖 **Step by step, with help for common problems: [PC guide](docs/getting-started/voice-assistant.md) · [Android guide](docs/getting-started/android.md)**
 
 You can use either one alone. If you have both, [link them](#pc-and-phone-together) with a QR code.
 
@@ -89,7 +94,7 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 - **PC care.** System status, app usage, start-up apps, closing apps and clearing temporary files.
 - **Browser, files and clipboard.** It opens web pages, reads them, clicks and types in them, opens your files, and reads your clipboard when you ask.
 - **Telegram.** Send a text or a voice note from anywhere and get a voice reply.
-- **Languages.** English, Hindi and Brazilian Portuguese.
+- **Languages.** English, Hindi and Brazilian Portuguese, and Spanish on the phone.
 - **The looks.** A floating orb on your desktop and a full-screen HUD. Prefer a face? Say *"humanoid mode"*.
 
 <div align="center">
@@ -99,6 +104,8 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 ### 📱 On the phone
 
 - **Instant commands.** Alarms, timers, reminders, flashlight, volume, battery, music, calls, opening apps and settings pages. They need no AI key, and all but playing a new song work without internet.
+- **Routines.** *"When I say movie time, volume 40, turn off the flashlight and open Netflix."* Then just say *"Movie time."*
+- **Morning brief.** *"Morning brief"* tells you the day, the weather and the news, with no AI key. Put it in a routine and just say *"Good morning."*
 - **Pilot.** It reads the buttons on the screen, then taps, scrolls and types for you. A **STOP** button stays on top. It refuses banking, payment and password apps, and never types into password boxes.
 - **Camera.** Translate a menu, ask what something is, or count calories, with the back camera, the front one, or both at once.
 - **Weather, news and web search**, with no PC needed.
@@ -119,7 +126,7 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 
 Scan a QR code once, and the phone uses your PC's AI, its tools and its voice, with one shared chat history. Ask about your calendar from the kitchen, and the PC looks it up. When the PC is off, the phone carries on by itself and adds its chats to the history later.
 
-The link runs over [Tailscale](https://tailscale.com), so only your own devices can reach your PC. [How to link them](android/README.md#link-your-pc-once).
+The link runs over [Tailscale](https://tailscale.com), so only your own devices can reach your PC. [How to link them](docs/getting-started/android.md#5-link-your-pc).
 
 ---
 
@@ -145,13 +152,13 @@ The link runs over [Tailscale](https://tailscale.com), so only your own devices 
 
 ### On your PC (Windows)
 
-You need **Windows 10/11**, [uv](https://docs.astral.sh/uv/getting-started/installation/), [Node.js 22+](https://nodejs.org) and a microphone.
+You need **Windows 10/11**, [uv](https://docs.astral.sh/uv/getting-started/installation/), [Node.js 22.22+](https://nodejs.org) and a microphone.
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
 cd OpenUltron
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
-cd frontend && npm install && cd ..
+cd frontend && npx -y npm@11.19.0 install && cd ..
 ```
 
 Grab a free key at **[build.nvidia.com](https://build.nvidia.com)** (starts with `nvapi-`) and set up the free model router in [steps 3 and 4](#3-free-nvidia-nemotron-api-key). Then double-click **`Start Ultron.cmd`** and try:
@@ -162,12 +169,12 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 
 ### On your phone (Android)
 
-1. On the phone, download `Ultron-1.0.4-test-arm64.apk` from the [release page](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.4-test), open it and allow the install. It's a test version, so Android will warn you that it isn't from the Play Store.
+1. On the phone, download `Ultron-1.0.10-test-arm64.apk` from the [release page](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.10-test), open it and allow the install. It's a test version, so Android will warn you that it isn't from the Play Store.
 2. Choose how Ultron should think: **Link my PC**, **AI key** (free from OpenRouter, NVIDIA or Google), or **On this phone** (Gemma, best with 6 GB of memory or more). You can add the others later.
 3. Tap the orb and talk, or type. The camera button is on the left.
 4. For Pilot, tap the crosshair and allow **Ultron Pilot** in Android's Accessibility settings. It switches itself off after 5 quiet minutes and when the phone locks.
 
-The timers, alarms, flashlight and volume work before you add any key. More in [android/README.md](android/README.md).
+The timers, alarms, flashlight and volume work before you add any key. Everything else, from Pilot to linking your PC, is in the **[Android setup guide](docs/getting-started/android.md)**.
 
 ---
 
@@ -212,10 +219,10 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 
 | | |
 |---|---|
-| OS | Windows 10/11 for the desktop orb, Pilot and most PC control (opening apps by name also works on macOS). The server, CLI and HUD also run on macOS/Linux. |
+| OS | Windows 10/11 for Pilot and most PC control (opening apps by name also works on macOS and Linux). The desktop orb runs on Windows and Linux. The server, CLI and HUD also run on macOS. |
 | Python | 3.11 – 3.13 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Python package manager |
-| [Node.js](https://nodejs.org) 22+ | HUD frontend + OmniRoute |
+| [Node.js](https://nodejs.org) 22.22+ | HUD frontend + OmniRoute |
 | [Ollama](https://ollama.com/download) | Local models (optional but recommended) |
 | [Rust](https://rustup.rs) | Only for the native extension (`--group desktop-native`) |
 | A microphone | For voice |
@@ -228,10 +235,10 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 git clone https://github.com/codeWithNitish01/OpenUltron.git
 cd OpenUltron
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --group desktop-native
-cd frontend && npm install && cd ..
+cd frontend && npx -y npm@11.19.0 install && cd ..
 ```
 
-Drop `--group desktop-native` if you do not have Rust installed; everything still works, a little slower.
+Drop `--group desktop-native` if you do not have Rust installed. The voice assistant still works, but `ultron memory` (indexing and searching your documents) needs it. On Windows, Rust also needs the MSVC Build Tools.
 
 ## 2. Local LLM (Ollama)
 
@@ -309,7 +316,7 @@ GEMINI_API_KEY=your-key
 | `nvidia` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
 | `custom` | `ULTRON_API_KEY`, plus `ULTRON_API_BASE=https://…/v1` | set `ULTRON_BRAIN_MODEL` |
 
-`custom` covers any other OpenAI-compatible service (Groq, Mistral, Together, LM Studio and so on). `ULTRON_BRAIN_MODEL=<model>` picks another model from your provider. If the provider fails, Ultron falls back to your local Ollama model. One provider at a time: for automatic failover between several, use OmniRoute.
+`custom` covers any other OpenAI-compatible service (Groq, Mistral, Together, LM Studio and so on). `ULTRON_BRAIN_MODEL=<model>` picks another model from your provider. When `gemini-3.8-flash` is busy or over its limit, Ultron asks `gemini-3.5-flash-lite` with the same key. If the provider fails, Ultron falls back to your local Ollama model. One provider at a time: for automatic failover between several, use OmniRoute.
 
 ## 5. Your keys file
 
@@ -363,6 +370,15 @@ default_model = "ultron-free"
 
 or double-click **`Start Ultron.cmd`**. This starts OmniRoute and the Ultron server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit).
 
+**Linux (desktop app with the orb):**
+
+```bash
+uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --python 3.11
+.venv/bin/python -m ultron.ultron_desktop --open
+```
+
+Use Python 3.11 on Linux: the wake word's `tflite-runtime` has no Linux wheels for newer Pythons. The tray icon needs AppIndicator support (on Arch: `libayatana-appindicator`, on Ubuntu: `gir1.2-ayatanaappindicator3-0.1`) plus `uv pip install PyGObject`. Without it the app still runs, but the tray icon does not show on Wayland bars such as Waybar. Tk must be installed too (`tk` / `python3-tk`). Install `espeak-ng` for the private offline voice. The HUD opens in Edge, Chromium, Chrome or Brave if one is installed. Ultron's own browser uses the same ones, else Firefox. Pilot and floating the HUD are Windows-only for now, and the orb shows on a dark square because Tk on Linux has no see-through colour.
+
 **Any OS (server + HUD in the browser):**
 
 ```bash
@@ -400,6 +416,7 @@ Then open **http://localhost:5173/ultron**.
 | "Network error" opening the HUD | Vite listens on `localhost` (IPv6 on some PCs). Use `http://localhost:5173`, not `127.0.0.1`. |
 | Empty replies from Nemotron | Leave `OMNIROUTE_REASONING` unset (default `none`). Reasoning mode spends the whole reply on hidden thinking. |
 | Provider keys "expired" after restart | Set a fixed `STORAGE_ENCRYPTION_KEY` in `~/.omniroute/.env` and re-enter the keys once. |
+| `npm error Unsupported engine` | Your Node.js came with an older npm. Run `npx -y npm@11.19.0 install` in the `frontend` folder instead of `npm install`. |
 | Slow first local reply | Normal: the model loads into memory once (10–20 s), then stays warm. |
 | `ultron gui` won't start after an update | Close any open `ultron chat` window (it locks `ultron.exe`) and run `uv sync` again. |
 | Windows 11 Smart App Control blocks `ultron.exe` (`os error 4551`) | Ultron starts its server and HUD through `python.exe -m ultron.cli` to avoid spawning the unsigned `ultron.exe` launcher. If Windows still blocks a CLI command, run `.venv\Scripts\python.exe -m ultron.cli doctor` instead of `ultron doctor`. |
@@ -454,7 +471,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **testing the Android app o
 - [ ] Ultron for Android out of testing
 - [ ] One-click Windows installer
 - [ ] Pilot on macOS and Linux
-- [ ] macOS + Linux desktop orb
+- [x] Linux desktop orb
+- [ ] macOS desktop orb
 - [ ] Custom wake words from the settings drawer
 - [ ] More free providers in the default OmniRoute combo
 
@@ -470,6 +488,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **testing the Android app o
 
 ---
 
+## Also from this maker
+
+**[HookDNA](https://github.com/codeWithNitish01/HookDNA)**: finds out which hooks work on your Shorts, Reels or TikTok channel, then plans your next week of videos around them. Free, open source and runs on your own computer. [Try it in your browser](https://codewithnitish01.github.io/HookDNA/?demo).
+
+---
+
 ## Support Ultron
 
 Ultron is free and always will be. If it saves you time, a ⭐ on GitHub helps others find it, and a cup of coffee (or chai, tea, café…) keeps its one human building it.
@@ -479,7 +503,7 @@ Ultron is free and always will be. If it saves you time, a ⭐ on GitHub helps o
 | From India · UPI | Outside India · USDT (ERC-20) |
 | :---: | :---: |
 | <img src="assets/donate-upi.png" alt="UPI QR code" width="180"> | <img src="assets/donate-usdt-erc20.png" alt="QR code for the USDT (ERC-20) donation address" width="180"> |
-| Scan with any UPI app · a chai or coffee ☕ | `0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584` |
+| `openultron@ybl` · scan with any UPI app | `0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584` |
 
 </div>
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import struct
 import subprocess
@@ -12,6 +13,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+GIT_BASH = Path(r"C:\Program Files\Git\bin\bash.exe")
+BASH = str(GIT_BASH) if GIT_BASH.exists() else "bash"
 SCRIPTS = ROOT / "frontend/src-tauri/scripts"
 ARM_TARGET = "aarch64-pc-windows-msvc"
 
@@ -39,35 +42,81 @@ def sidecar_download(tmp_path):
         bundle.writestr("LICENSE", b"license notice")
         bundle.writestr("lib/ollama/llama-server.exe", pe_executable(0xAA64))
         bundle.writestr("lib/ollama/ggml-cpu.dll", b"CPU runtime")
-    stubs = tmp_path / "stubs"
-    stubs.mkdir()
-    curl = stubs / "curl"
-    curl.write_text(
-        '#!/bin/bash\nfor arg in "$@"; do\n'
-        '  case "$arg" in https:*) printf "%s" "$arg" > "$TEST_URL";; esac\n'
-        'done\nwhile [ "$1" != "-o" ]; do shift; done\n'
-        'cp "$TEST_ARCHIVE" "$2"\n'
-    )
-    curl.chmod(0o755)
-    uname = stubs / "uname"
-    uname.write_text(
-        '#!/bin/bash\ncase "$1" in -m) echo x86_64;; -s) echo MINGW64_NT;; esac\n'
-    )
-    uname.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-        "TEST_ARCHIVE": str(archive),
-        "TEST_URL": str(tmp_path / "url"),
-        "PROCESSOR_ARCHITECTURE": "AMD64",
-        "PROCESSOR_ARCHITEW6432": "ARM64",
-    }
+    if os.name == "nt":
+        stubs = tmp_path
+        curl = stubs / "curl"
+        curl.write_text(
+            '#!/bin/bash\nfor arg in "$@"; do\n'
+            '  case "$arg" in https:*) printf "%s" "$arg" > "$TEST_URL";; esac\n'
+            'done\nwhile [ "$1" != "-o" ] && [ "$1" != "--output" ]; do shift; done\n'
+            'target=$(cygpath -w "$2")\n'
+            'src=$(cygpath -w "$TEST_ARCHIVE")\n'
+            'mkdir -p "$(dirname "$target")"\n'
+            'cp "$src" "$target"\n'
+        )
+        curl.chmod(0o755)
+        uname = stubs / "uname"
+        uname.write_text(
+            '#!/bin/bash\ncase "$1" in -m) echo x86_64;; -s) echo MINGW64_NT;; esac\n'
+        )
+        uname.chmod(0o755)
+        bash_env = tmp_path / "bash_env"
+        bash_env.write_text(
+            "curl() { "
+            + shlex.quote(str(_bash_path(tmp_path / "curl")))
+            + ' "$@"; }\n'
+            + "uname() { "
+            + shlex.quote(str(_bash_path(tmp_path / "uname")))
+            + ' "$@"; }\n',
+            encoding="utf-8",
+        )
+        env = {
+            **os.environ,
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "TEST_ARCHIVE": str(archive),
+            "TEST_URL": str(tmp_path / "url"),
+            "PROCESSOR_ARCHITECTURE": "AMD64",
+            "PROCESSOR_ARCHITEW6432": "ARM64",
+            "BASH_ENV": str(bash_env),
+        }
+    else:
+        stubs = tmp_path / "stubs"
+        stubs.mkdir()
+        curl = stubs / "curl"
+        curl.write_text(
+            '#!/bin/bash\nfor arg in "$@"; do\n'
+            '  case "$arg" in https:*) printf "%s" "$arg" > "$TEST_URL";; esac\n'
+            'done\nwhile [ "$1" != "-o" ]; do shift; done\n'
+            'cp "$TEST_ARCHIVE" "$2"\n'
+        )
+        curl.chmod(0o755)
+        uname = stubs / "uname"
+        uname.write_text(
+            '#!/bin/bash\ncase "$1" in -m) echo x86_64;; -s) echo MINGW64_NT;; esac\n'
+        )
+        uname.chmod(0o755)
+        env = {
+            **os.environ,
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "TEST_ARCHIVE": str(archive),
+            "TEST_URL": str(tmp_path / "url"),
+            "PROCESSOR_ARCHITECTURE": "AMD64",
+            "PROCESSOR_ARCHITEW6432": "ARM64",
+        }
     return script, archive, env
+
+
+def _bash_path(path: Path) -> str:
+    text = path.as_posix()
+    if ":" in text:
+        drive, rest = text.split(":", 1)
+        return f"/{drive.lower()}{rest}"
+    return text
 
 
 def download(script, env, *args):
     return subprocess.run(
-        ["bash", str(script), *args], env=env, capture_output=True, text=True
+        [BASH, str(script), *args], env=env, capture_output=True, text=True
     )
 
 

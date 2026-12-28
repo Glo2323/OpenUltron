@@ -30,6 +30,7 @@ def stopped_by(monkeypatch, looks: list[int]) -> str:
     [
         [0, 0, TAPPED, 0, TAPPED, 0],  # both taps fell between two looks
         [0, HELD | TAPPED, HELD, 0, HELD | TAPPED, HELD, 0],
+        [0, TAPPED, HELD | TAPPED, 0],  # tapped, then down again at the next look
     ],
 )
 def test_two_presses_stop(monkeypatch, looks):
@@ -41,10 +42,27 @@ def test_two_presses_stop(monkeypatch, looks):
     [
         [TAPPED, 0, TAPPED, 0],  # the first press was before this run
         [0, HELD | TAPPED, HELD, HELD, HELD, 0],  # one long press
+        [0, HELD | TAPPED, HELD | TAPPED, HELD | TAPPED, 0],  # the same, repeating
     ],
 )
 def test_one_press_does_not(monkeypatch, looks):
     assert stopped_by(monkeypatch, looks) == ""
+
+
+def test_both_presses_while_ultron_was_too_busy_to_look(monkeypatch):
+    """Both fall into one 0.4 s gap, and Windows reports them as one."""
+    looks = iter([(0, 0), (0.4, TAPPED)])
+
+    def look(_key):
+        wait, state = next(looks, (0, 0))
+        time.sleep(wait)
+        return state
+
+    monkeypatch.setattr(pm, "ctypes", NS(windll=NS(user32=NS(GetAsyncKeyState=look))))
+    stop = pm._Stop()
+    time.sleep(0.7)
+    stop.close()
+    assert "Esc twice" in stop.why
 
 
 class _Keyboard:

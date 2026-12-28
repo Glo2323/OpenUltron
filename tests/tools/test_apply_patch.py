@@ -331,7 +331,9 @@ class TestApplyPatchTool:
 
         def create_directory_and_racing_file(directory, *args, **kwargs):
             original_mkdir(directory, *args, **kwargs)
-            target.write_text("another writer\n", encoding="utf-8")
+            # Path.mkdir is patched for every thread: ignore folders made elsewhere.
+            if directory == tmp_path:
+                target.write_text("another writer\n", encoding="utf-8")
 
         monkeypatch.setattr(Path, "mkdir", create_directory_and_racing_file)
         patch = "--- /dev/null\n+++ b/raced.txt\n@@ -0,0 +1 @@\n+new content\n"

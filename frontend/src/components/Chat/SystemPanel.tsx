@@ -245,10 +245,10 @@ export function SystemPanel() {
               {optInEnabled ? 'Sharing Savings' : 'Share Your Savings'}
             </span>
             <span
-              className="text-[9px] px-1.5 py-0.5 rounded-full"
+              className="text-[11px] px-1.5 py-0.5 rounded-full"
               style={{
                 background: optInEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary, var(--color-bg-secondary))',
-                color: optInEnabled ? 'white' : 'var(--color-text-tertiary)',
+                color: optInEnabled ? 'white' : 'var(--color-text-secondary)',
               }}
             >
               {optInEnabled ? 'ON' : 'OFF'}

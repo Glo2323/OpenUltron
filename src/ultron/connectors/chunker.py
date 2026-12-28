@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # Regexes
 # ---------------------------------------------------------------------------
 
+_PARAGRAPH_SPLIT_RE = re.compile(r"\r?\n\r?\n")
 _SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+(?=[A-Z"])')
 _SECTION_RE = re.compile(r"(?m)^##\s+(.+)$")
 _REPLY_BOUNDARY_RE = re.compile(r"(?m)^On .+wrote:\s*$")
@@ -290,7 +291,7 @@ class SemanticChunker:
         target; sentences that exceed the hard cap (rare — opaque content
         with no whitespace) are force-split.
         """
-        paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+        paragraphs = [p.strip() for p in _PARAGRAPH_SPLIT_RE.split(text) if p.strip()]
         if not paragraphs:
             stripped = text.strip()
             return [stripped] if stripped else []

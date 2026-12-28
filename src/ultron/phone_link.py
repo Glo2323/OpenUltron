@@ -6,11 +6,20 @@ host. Those are refused unless they carry the pairing key from
 ~/.openjarvis/phone.key in the X-Ultron-Phone header. The key is made on the PC
 (Settings > Phone), shown once to type into the phone, and never committed.
 Unpairing deletes it, which locks every phone out at once.
+
+Ultron's port can differ on every PC and change when another app takes it, so
+Ultron points Tailscale at its own port: when you press Pair, and at each start.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import secrets
+import shutil
+import socket
+import subprocess
+from typing import Any
 
 from ultron.core.paths import get_config_dir
 
@@ -33,6 +42,102 @@ def pair() -> str:
 
 def unpair() -> None:
     KEY.unlink(missing_ok=True)
+    port = _served_port()
+    KEY.with_name("phone.port").unlink(missing_ok=True)
+    try:
+        handlers = _tailscale_handlers()
+        if port and list(handlers) == ["/"] and _local_port(handlers) == port:
+            tailscale("serve", "--https=443", "off")
+    except (OSError, ValueError):
+        pass  # no Tailscale: without the key the phones are locked out anyway
+
+
+def tailscale(*args: str, timeout: float = 5) -> str:
+    """What Tailscale's command line prints. OSError when it isn't installed."""
+    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
+    try:
+        out = subprocess.run(
+            [exe, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if args[-1] != "--json" else subprocess.DEVNULL,
+            timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except subprocess.TimeoutExpired as e:  # it waits for a click on its website
+        out = e.stdout or b""
+    return out.decode("utf-8", "replace")
+
+
+def _tailscale_handlers() -> dict[str, Any]:
+    """What this PC's https://<name>.ts.net address leads to now, by path."""
+    status = json.loads(tailscale("serve", "status", "--json") or "{}") or {}
+    for host, web in (status.get("Web") or {}).items():
+        if host.endswith(":443"):
+            return web.get("Handlers") or {}
+    return {"tcp": {}} if "443" in (status.get("TCP") or {}) else {}
+
+
+def _local_port(handlers: dict[str, Any]) -> int | None:
+    proxy = (handlers.get("/") or {}).get("Proxy", "")
+    found = re.search(r"(?:127\.0\.0\.1|localhost):(\d+)/?$", proxy)
+    return int(found[1]) if found else None
+
+
+def _served_port() -> int | None:
+    """The port Ultron itself last gave to Tailscale."""
+    try:
+        return int(KEY.with_name("phone.port").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _in_use(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
+
+
+def serve(port: int) -> dict[str, Any]:
+    """Point Tailscale at this Ultron's port. Another app's address is left alone.
+
+    state: "ready"; "allow" (Tailscale wants a click on `url` first); "taken" (another
+    app has the address); or "manual" (it failed: the user runs the command)."""
+    try:
+        handlers = _tailscale_handlers()
+        now = _local_port(handlers)
+        if now != port:
+            stale = now is not None and (now == _served_port() or not _in_use(now))
+            if handlers and not stale:
+                return {"state": "taken"}
+            said = tailscale("serve", "--bg", str(port), timeout=10)
+            if _local_port(_tailscale_handlers()) != port:
+                url = re.search(r"https://login\.tailscale\.com/[\w./?=&%-]+", said)
+                return {"state": "allow", "url": url[0]} if url else {"state": "manual"}
+        KEY.with_name("phone.port").write_text(str(port), encoding="utf-8")
+        return {"state": "ready"}
+    except (OSError, ValueError, AttributeError):
+        return {"state": "manual"}
+
+
+def follow_port(port: int) -> None:
+    """At start: Ultron may have another port than when the phone was paired. A second
+    Ultron leaves the address to the one that is still running."""
+    before = _served_port()
+    if paired() and before not in (None, port) and not _is_ultron(before):
+        serve(port)
+
+
+def _is_ultron(port: int) -> bool:
+    import httpx
+
+    try:
+        url = f"http://127.0.0.1:{port}/v1/speech/health"
+        return "available" in httpx.get(url, timeout=2).json()
+    except (httpx.HTTPError, ValueError, TypeError):
+        return False
 
 
 def verify(token: str | None) -> bool:

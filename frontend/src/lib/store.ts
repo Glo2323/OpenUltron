@@ -292,7 +292,8 @@ export const useAppStore = create<AppState>((set, get) => {
     settings: loadSettings(),
 
     commandPaletteOpen: false,
-    sidebarOpen: true,
+    // Narrow windows start with the sidebar closed, or it covers the page.
+    sidebarOpen: typeof window === 'undefined' || window.innerWidth >= 768,
     systemPanelOpen: true,
 
     optInEnabled: localStorage.getItem(OPTIN_KEY) === 'true',

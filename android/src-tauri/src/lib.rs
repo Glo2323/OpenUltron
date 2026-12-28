@@ -48,6 +48,17 @@ fn command<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// Ultron's own updates: download a new version from this project's releases, open Android's installer.
+fn update<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronupdate")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "UpdatePlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -55,6 +66,7 @@ pub fn run() {
         .plugin(brain())
         .plugin(pilot())
         .plugin(command())
+        .plugin(update())
         .run(tauri::generate_context!())
         .expect("error while running Ultron");
 }

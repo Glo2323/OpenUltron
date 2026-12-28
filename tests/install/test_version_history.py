@@ -91,15 +91,18 @@ def _installer_clone(installer, source, clone, cwd, *, env_extra=None):
             + "\nexit $LASTEXITCODE\n"
         )
         command = [executable, "-NoProfile", "-NonInteractive", "-Command", body]
-    return _RUN(
-        command,
-        env=env,
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
+    try:
+        return _RUN(
+            command,
+            env=env,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise AssertionError(f"installer clone failed:\n{exc.stderr}") from exc
 
 
 @pytest.mark.parametrize("source_kind", ["path", "file-url", "remote-url"])
@@ -117,11 +120,12 @@ def test_installer_clone_retains_reachable_release_tag(
         # local server explicitly supports filtering, unlike shallow CI clones.
         _git(tagged_repo, "config", "uploadpack.allowFilter", "true")
         source = "https://example.invalid/openjarvis.git"
-        env_extra = {
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": f"url.{tagged_repo.as_uri()}.insteadOf",
-            "GIT_CONFIG_VALUE_0": source,
-        }
+        git_config = tmp_path / "gitconfig"
+        git_config.write_text(
+            f'[url "{tagged_repo.as_posix()}"]\n\tinsteadOf = {source}\n',
+            encoding="utf-8",
+        )
+        env_extra = {"GIT_CONFIG_GLOBAL": str(git_config)}
     _installer_clone(installer, source, clone, tmp_path, env_extra=env_extra)
 
     assert _git(clone, "rev-parse", "--is-shallow-repository") == "false"
@@ -138,7 +142,15 @@ def test_installer_clones_shallow_local_source_without_lazy_fetch_recursion(
     source_kind: str,
 ) -> None:
     source_repo = tmp_path / "shallow [local] source"
-    _git(tmp_path, "clone", "--depth", "1", tagged_repo.as_uri(), str(source_repo))
+    _git(
+        tmp_path,
+        "clone",
+        "--depth",
+        "1",
+        "--no-local",
+        str(tagged_repo),
+        str(source_repo),
+    )
     assert _git(source_repo, "rev-parse", "--is-shallow-repository") == "true"
     source = {
         "path": str(source_repo),
@@ -188,7 +200,7 @@ def test_update_recovers_version_before_reinstall_and_preserves_user_files(
 ) -> None:
     clone = tmp_path / "installed repo with spaces"
     flags = ["--depth", "1"] if shallow else ["--no-tags"]
-    _git(tmp_path, "clone", *flags, tagged_repo.as_uri(), str(clone))
+    _git(tmp_path, "clone", *flags, "--no-local", str(tagged_repo), str(clone))
     assert _git(clone, "tag") == ""
     user_file = clone / "my settings.txt"
     user_file.write_text("preserve this\n")
@@ -229,7 +241,7 @@ def test_update_does_not_merge_or_reinstall_diverged_checkout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clone = tmp_path / "diverged"
-    _git(tmp_path, "clone", tagged_repo.as_uri(), str(clone))
+    _git(tmp_path, "clone", str(tagged_repo), str(clone))
     _git(clone, "config", "user.name", "Version Test")
     _git(clone, "config", "user.email", "test@example.invalid")
     _commit(clone, "local.txt", "local work\n")

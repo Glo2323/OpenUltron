@@ -26,6 +26,7 @@ def app(monkeypatch, tmp_path):
         return question and app.answer
 
     monkeypatch.setattr(desktop, "ask", ask)
+    monkeypatch.setattr(desktop, "IS_WIN", True)
     monkeypatch.setattr(desktop, "UPDATE_STATUS", tmp_path / "status.json")
     monkeypatch.setattr(desktop, "_base_python", lambda: "python")
     monkeypatch.setattr(desktop, "check_no_terminals", lambda: None)
@@ -89,6 +90,18 @@ def test_automatic_install_when_turned_on(app):
     app._auto_update()
     assert app.installed == [RELEASE]
     assert app.asked == []
+
+
+def test_linux_says_what_to_run_and_installs_nothing(app, monkeypatch):
+    """There is no message box to ask with, and the helper is made for Windows."""
+    monkeypatch.setattr(desktop, "IS_WIN", False)
+    said = []
+    monkeypatch.setattr(app, "notify", said.append, raising=False)
+    app.s["auto_install_updates"] = True
+    app._auto_update()
+    app.check_updates()
+    assert app.installed == [] and app.asked == []
+    assert "v1.2.0 is out" in said[-1] and "ultron self-update" in said[-1]
 
 
 @pytest.mark.parametrize("why", ["opted out", "blocked", "failed before"])

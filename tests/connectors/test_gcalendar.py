@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import List
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from ultron.connectors._stubs import Document
@@ -191,3 +192,37 @@ def test_registry() -> None:
     assert ConnectorRegistry.contains("gcalendar")
     cls = ConnectorRegistry.get("gcalendar")
     assert cls.connector_id == "gcalendar"
+
+
+# ---------------------------------------------------------------------------
+# Test: calendar IDs with special characters
+# ---------------------------------------------------------------------------
+
+
+def test_calendar_id_is_escaped_in_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Holiday and birthday calendars have a ``#`` in their ID."""
+    from ultron.connectors import gcalendar
+
+    paths: List[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.raw_path.decode().split("?")[0])
+        return httpx.Response(200, json={"items": []})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(gcalendar.httpx, "get", client.get)
+    monkeypatch.setattr(gcalendar.httpx, "patch", client.patch)
+
+    calendar_id = "en.uk#holiday@group.v.calendar.google.com"
+    gcalendar._gcal_api_events_list("token", calendar_id)
+    gcalendar._gcal_api_event_get("token", calendar_id, "evt1")
+    gcalendar._gcal_api_event_patch("token", calendar_id, "evt1", {})
+    gcalendar._gcal_api_events_list("token", "primary")
+
+    escaped = "/calendar/v3/calendars/en.uk%23holiday%40group.v.calendar.google.com"
+    assert paths == [
+        f"{escaped}/events",
+        f"{escaped}/events/evt1",
+        f"{escaped}/events/evt1",
+        "/calendar/v3/calendars/primary/events",
+    ]

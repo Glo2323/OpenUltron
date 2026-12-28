@@ -1806,7 +1806,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           {isBusy ? (
             <>
               <span
-                className="inline-block w-2 h-2 rounded-full animate-pulse"
+                className="inline-block w-2 h-2 rounded-full motion-safe:animate-pulse"
                 style={{ background: 'var(--color-accent)' }}
               />
               Running{elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : ''}
@@ -1864,7 +1864,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
                   style={{ color: 'var(--color-text-secondary)' }}
                 >
                   <span
-                    className="inline-block w-2 h-2 rounded-full animate-pulse"
+                    className="inline-block w-2 h-2 rounded-full motion-safe:animate-pulse"
                     style={{ background: 'var(--color-accent)' }}
                   />
                   {it.label}

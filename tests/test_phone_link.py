@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -129,3 +131,78 @@ def test_ai_keys_go_only_to_the_paired_phone(client, tmp_path, monkeypatch):
 
     client.delete("/v1/ultron/phone", headers=LOCAL)
     assert client.get(url, headers=good).status_code == 403  # unpaired
+
+
+class FakeTailscale:
+    """Answers like the real command line; `serve --bg` works unless `says` is set."""
+
+    def __init__(self, monkeypatch, tmp_path, proxy=None, says=""):
+        self.proxy, self.says, self.ran = proxy, says, []
+        monkeypatch.setattr(phone_link, "KEY", tmp_path / "phone.key")
+        monkeypatch.setattr(phone_link, "tailscale", self)
+        monkeypatch.setattr(phone_link, "_in_use", lambda port: True)
+        monkeypatch.setattr(phone_link, "_is_ultron", lambda port: False)
+
+    def __call__(self, *args, timeout=5):
+        if args == ("serve", "status", "--json"):
+            web = {"pc.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": self.proxy}}}}
+            return json.dumps({"Web": web} if self.proxy else {})
+        self.ran.append(args)
+        if args[-1] == "off":
+            self.proxy = None
+        elif not self.says:
+            self.proxy = f"http://127.0.0.1:{args[-1]}"
+        return self.says
+
+
+def test_pairing_uses_the_port_ultron_runs_on(client, monkeypatch, tmp_path):
+    from ultron.server import ultron_brain
+
+    ts = FakeTailscale(monkeypatch, tmp_path)
+    monkeypatch.setattr(ultron_brain, "_tailnet_address", lambda: "https://pc.ts.net")
+    client.base_url = "http://localhost:8179"
+    said = client.post("/v1/ultron/phone", headers=LOCAL).json()
+    assert (said["port"], said["link"]) == (8179, {"state": "ready"})
+    assert ts.proxy == "http://127.0.0.1:8179"
+    client.delete("/v1/ultron/phone", headers=LOCAL)
+    assert ts.proxy is None  # unpairing closes the way in again
+
+
+def test_the_address_follows_a_new_port(monkeypatch, tmp_path):
+    ts = FakeTailscale(monkeypatch, tmp_path)
+    phone_link.follow_port(8000)
+    assert ts.ran == []  # never paired: Tailscale is left alone
+    phone_link.pair()
+    phone_link.serve(8000)
+    phone_link.follow_port(8000)
+    assert len(ts.ran) == 1
+    monkeypatch.setattr(phone_link, "_is_ultron", lambda port: True)
+    phone_link.follow_port(8001)  # a second Ultron while the first still runs
+    assert ts.proxy.endswith(":8000")
+    monkeypatch.setattr(phone_link, "_is_ultron", lambda port: False)
+    phone_link.follow_port(8001)
+    assert ts.proxy.endswith(":8001")
+
+
+def test_another_apps_address_is_left_alone(monkeypatch, tmp_path):
+    ts = FakeTailscale(monkeypatch, tmp_path, proxy="http://127.0.0.1:3000")
+    assert phone_link.serve(8000) == {"state": "taken"} and ts.ran == []
+    phone_link.pair()
+    phone_link.unpair()
+    assert ts.proxy.endswith(":3000")
+    monkeypatch.setattr(phone_link, "_in_use", lambda port: False)
+    assert phone_link.serve(8000) == {"state": "ready"}  # nothing runs there any more
+
+
+def test_tailscale_wants_a_click_or_is_missing(monkeypatch, tmp_path):
+    url = "https://login.tailscale.com/f/serve?node=abc123"
+    FakeTailscale(monkeypatch, tmp_path, says=f"To enable, visit:\n\n  {url}\n")
+    assert phone_link.serve(8000) == {"state": "allow", "url": url}
+
+    def missing(*args, timeout=5):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(phone_link, "tailscale", missing)
+    assert phone_link.serve(8000) == {"state": "manual"}
+    phone_link.pair()
+    phone_link.unpair()

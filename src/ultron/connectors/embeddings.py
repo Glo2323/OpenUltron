@@ -13,10 +13,11 @@ so ingestion never fails because a sidecar service is down.
 from __future__ import annotations
 
 import logging
-import os
 from typing import TYPE_CHECKING, List, Optional
 
 import requests
+
+from ultron.first_run import ollama_host
 
 # numpy is imported lazily inside the functions that use it (not at module
 # load). The CLI imports this module eagerly via the deep-research command
@@ -56,7 +57,9 @@ class OllamaEmbedder:
     ) -> None:
         self._model = model
         if host is None:
-            host = os.environ.get("OLLAMA_HOST") or DEFAULT_OLLAMA_HOST
+            host = ollama_host()
+        else:
+            host = ollama_host(host)
         self._host = host.rstrip("/")
         self._timeout = timeout
         self._dim: Optional[int] = None

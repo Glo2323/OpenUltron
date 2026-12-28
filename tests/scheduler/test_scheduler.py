@@ -173,6 +173,23 @@ class TestComputeNextRun:
         next_run = scheduler._compute_next_run(task)
         assert next_run == target
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2099-06-15T17:30:00+05:30",
+            "2099-06-15T04:00:00-08:00",
+            "2099-06-15T12:00:00Z",
+            "2099-06-15 12:00:00",
+        ],
+    )
+    def test_once_next_run_is_utc(self, scheduler, value):
+        task = scheduler.create_task("p", "once", value)
+        assert task.next_run == "2099-06-15T12:00:00+00:00"
+
+    def test_once_rejects_unparseable_value(self, scheduler):
+        with pytest.raises(ValueError):
+            scheduler.create_task("p", "once", "tomorrow")
+
     def test_once_already_run(self, scheduler):
         task = ScheduledTask(
             id="t",

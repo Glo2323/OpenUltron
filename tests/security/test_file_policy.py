@@ -296,3 +296,30 @@ def test_windows_aliases_of_secret_files_are_blocked(tmp_path, policy_backend, s
     alias = Path(str(secret) + suffix)
     assert alias.read_bytes() == secret.read_bytes()
     assert is_sensitive_file(alias)
+
+
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.mark.parametrize(
+    "path",
+    [
+        "C:/Users/me/.openjarvis/ultron_history.jsonl",
+        "C:/Users/me/.openjarvis/config.toml",
+        "/home/me/.ssh/config",
+        "/home/me/.aws/config",
+        "C:/Users/me/AppData/Local/Microsoft/Edge/User Data/Default/Login Data",
+        "C:/Users/me/AppData/Local/Google/Chrome/User Data/Default/Cookies",
+    ],
+)
+def test_ultron_history_keys_and_browser_logins_are_private(path):
+    from ultron.security.file_policy import is_sensitive_file
+
+    assert is_sensitive_file(path)
+
+
+def test_ordinary_files_stay_readable():
+    from ultron.security.file_policy import is_sensitive_file
+
+    assert not is_sensitive_file("C:/Users/me/Documents/notes.txt")
+    assert not is_sensitive_file("C:/Users/me/projects/cookies-recipe.md")

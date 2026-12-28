@@ -8,6 +8,7 @@ from typing import Any
 from ultron.core.paths import get_config_dir
 from ultron.core.registry import ToolRegistry
 from ultron.core.types import ToolResult
+from ultron.tools._memory_file import read_memory_file, write_memory_file
 from ultron.tools._stubs import BaseTool, ToolSpec
 
 
@@ -72,9 +73,7 @@ class MemoryManageTool(BaseTool):
         )
 
     def _read(self) -> ToolResult:
-        content = ""
-        if self._memory_path.exists():
-            content = self._memory_path.read_text()
+        content = read_memory_file(self._memory_path)
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -89,8 +88,8 @@ class MemoryManageTool(BaseTool):
                 content="Entry cannot be empty.",
             )
         self._memory_path.parent.mkdir(parents=True, exist_ok=True)
-        existing = self._memory_path.read_text() if self._memory_path.exists() else ""
-        self._memory_path.write_text(existing.rstrip() + f"\n- {entry}\n")
+        existing = read_memory_file(self._memory_path)
+        write_memory_file(self._memory_path, existing.rstrip() + f"\n- {entry}\n")
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -98,20 +97,26 @@ class MemoryManageTool(BaseTool):
         )
 
     def _update(self, old: str, new: str) -> ToolResult:
+        if not old.strip():
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content="Entry cannot be empty.",
+            )
         if not self._memory_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content="Memory file does not exist.",
             )
-        text = self._memory_path.read_text()
+        text = read_memory_file(self._memory_path)
         if old not in text:
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content=f"Entry not found: {old}",
             )
-        self._memory_path.write_text(text.replace(old, new, 1))
+        write_memory_file(self._memory_path, text.replace(old, new, 1))
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -119,13 +124,19 @@ class MemoryManageTool(BaseTool):
         )
 
     def _remove(self, entry: str) -> ToolResult:
+        if not entry.strip():  # it would match every line
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content="Entry cannot be empty.",
+            )
         if not self._memory_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content="Memory file does not exist.",
             )
-        text = self._memory_path.read_text()
+        text = read_memory_file(self._memory_path)
         lines = text.split("\n")
         new_lines = [ln for ln in lines if entry not in ln]
         if len(new_lines) == len(lines):
@@ -134,7 +145,7 @@ class MemoryManageTool(BaseTool):
                 success=False,
                 content=f"Entry not found: {entry}",
             )
-        self._memory_path.write_text("\n".join(new_lines))
+        write_memory_file(self._memory_path, "\n".join(new_lines))
         return ToolResult(
             tool_name=self.spec.name,
             success=True,

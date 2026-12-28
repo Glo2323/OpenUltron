@@ -3,11 +3,14 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+GIT_BASH = Path(r"C:\Program Files\Git\bin\bash.exe")
+BASH = str(GIT_BASH) if GIT_BASH.exists() else "bash"
 
 
 def test_stable_publication_waits_for_every_build_and_manifest():
@@ -33,8 +36,8 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
         for step in jobs["publish-stable-release"]["steps"]
         if step["name"] == "Add stable download aliases"
     )
-    gh = tmp_path / "gh"
-    gh.write_text(
+    gh_real = tmp_path / "gh_real"
+    gh_real.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "from pathlib import Path\n"
@@ -50,10 +53,17 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
         "else:\n"
         "    sys.exit(2)\n"
     )
+    gh_real.chmod(0o755)
+    gh = tmp_path / "gh"
+    python_exe = sys.executable.replace(chr(92), "/")
+    gh.write_text(
+        f"#!/bin/sh\nexec '{python_exe}' '{gh_real}' \"$@\"\n",
+        encoding="utf-8",
+    )
     gh.chmod(0o755)
     log = tmp_path / "uploads.jsonl"
     result = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", script],
+        [BASH, "-e", "-o", "pipefail", "-c", script],
         env={
             **os.environ,
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",

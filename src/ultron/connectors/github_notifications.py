@@ -7,7 +7,7 @@ All API calls are in module-level functions for easy mocking in tests.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -18,6 +18,9 @@ from ultron.core.config import DEFAULT_CONFIG_DIR
 from ultron.core.registry import ConnectorRegistry
 
 _DEFAULT_TOKEN_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "github.json")
+
+# The most GitHub returns in one response of this endpoint
+_PAGE_SIZE = 50
 
 
 def _github_api_get(
@@ -35,6 +38,20 @@ def _github_api_get(
     )
     resp.raise_for_status()
     return resp.json()
+
+
+def _iter_notifications(token: str, params: Dict[str, str]) -> Iterator[Dict[str, Any]]:
+    """Yield the notifications of every page."""
+    page = 1
+    while True:
+        notifications = _github_api_get(
+            token,
+            params={**params, "per_page": str(_PAGE_SIZE), "page": str(page)},
+        )
+        yield from notifications
+        if len(notifications) < _PAGE_SIZE:
+            return
+        page += 1
 
 
 @ConnectorRegistry.register("github_notifications")
@@ -83,11 +100,11 @@ class GitHubNotificationsConnector(BaseConnector):
         token = self._load_token()
         params: Dict[str, str] = {}
         if since is not None:
-            params["since"] = f"{since.isoformat()}Z"
+            # A since without a time zone is local time, as digest_collect passes it.
+            since_utc = since.astimezone(timezone.utc)
+            params["since"] = since_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        notifications = _github_api_get(token, params=params)
-
-        for notif in notifications:
+        for notif in _iter_notifications(token, params):
             subject = notif.get("subject", {})
             repo = notif.get("repository", {}).get("full_name", "")
             reason = notif.get("reason", "")

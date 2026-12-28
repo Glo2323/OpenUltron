@@ -1,3 +1,4 @@
+from tests.clock_fakes import own_clock
 from ultron.server import self_dev
 
 
@@ -83,7 +84,7 @@ def test_progress_is_real_and_ultron_knows_it(monkeypatch):
     self_dev._test.update(
         state="running", at=0, done=6, failed=[], section="Sanity", total=12
     )
-    monkeypatch.setattr(self_dev.time, "time", lambda: 30)
+    own_clock(monkeypatch, self_dev, time=lambda: 30)
     assert "6 checks done, about 50%, now on Sanity" in self_dev.test_line()
     assert _route("what's the progress?") == ("self_dev", {"action": "status"})
     assert _route("show me the report") == ("self_dev", {"action": "report"})

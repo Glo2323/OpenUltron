@@ -13,6 +13,7 @@ All network calls are isolated in module-level functions
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import urlencode
@@ -107,6 +108,42 @@ def _slack_api_conversations_history(
         params["cursor"] = cursor
 
     return _slack_api_with_retry("conversations.history", token, params)
+
+
+def _slack_api_conversations_replies(
+    token: str,
+    channel_id: str,
+    thread_ts: str,
+    *,
+    cursor: str = "",
+) -> Dict[str, Any]:
+    """Call the Slack ``conversations.replies`` endpoint.
+
+    ``conversations.history`` only returns the first message of a thread, so
+    the replies have to be fetched thread by thread.
+
+    Parameters
+    ----------
+    token:
+        OAuth access token.
+    channel_id:
+        The Slack channel ID the thread is in.
+    thread_ts:
+        Timestamp of the thread's first message.
+    cursor:
+        Pagination cursor from a previous response's ``next_cursor``.
+
+    Returns
+    -------
+    dict
+        Raw API response containing ``messages`` (the first message of the
+        thread, then its replies) and ``has_more`` flag.
+    """
+    params: Dict[str, str] = {"channel": channel_id, "ts": thread_ts}
+    if cursor:
+        params["cursor"] = cursor
+
+    return _slack_api_with_retry("conversations.replies", token, params)
 
 
 def _slack_api_users_list(token: str) -> Dict[str, Any]:
@@ -227,6 +264,88 @@ def _build_user_map(members: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
             "email": profile.get("email", ""),
         }
     return user_map
+
+
+def _plain_text(
+    text: str, user_map: Dict[str, Dict[str, str]], channel_names: Dict[str, str]
+) -> str:
+    """Turn Slack's message markup into the text people see.
+
+    The API sends ``<@U123>`` for a mention, ``<#C123|name>`` for a channel,
+    ``<url|label>`` for a link and ``&amp;``, ``&lt;`` and ``&gt;`` for ``&``,
+    ``<`` and ``>``. A search for a person's name can't find the first form.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        target, _, label = match[1].partition("|")
+        kind, value = target[0], target[1:]
+        if kind == "@":
+            return f"@{user_map.get(value, {}).get('name') or label or value}"
+        if kind == "#":
+            return f"#{label or channel_names.get(value) or value}"
+        if kind == "!":
+            # <!here>, or a group or date with its text as the label
+            return label or f"@{value}"
+        if not label or target.endswith(label):
+            return target.removeprefix("mailto:")
+        return f"{label} ({target})"
+
+    text = re.sub(r"<([^<>]+)>", replace, text)
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+def _iter_thread_replies(
+    token: str, channel_id: str, thread_ts: str
+) -> Iterator[Dict[str, Any]]:
+    """Yield the replies of one thread, without the message that started it.
+
+    A thread that can't be read is logged and skipped, like a channel is.
+    """
+    cursor = ""
+    while True:
+        try:
+            resp = _slack_api_conversations_replies(
+                token, channel_id, thread_ts, cursor=cursor
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "Slack replies fetch failed for %s in %s: %s",
+                thread_ts,
+                channel_id,
+                exc,
+            )
+            return
+        if not resp.get("ok", True):
+            logger.debug(
+                "Slack replies not-ok for %s in %s: %s",
+                thread_ts,
+                channel_id,
+                resp.get("error"),
+            )
+            return
+        for reply in resp.get("messages", []):
+            # The first message comes with every page. A reply that was also
+            # sent to the channel is in the channel history already.
+            if reply.get("ts") == thread_ts:
+                continue
+            if reply.get("subtype") == "thread_broadcast":
+                continue
+            yield reply
+        cursor = resp.get("response_metadata", {}).get("next_cursor", "") or ""
+        if not resp.get("has_more") or not cursor:
+            return
+
+
+def _with_thread_replies(
+    token: str, channel_id: str, messages: List[Dict[str, Any]]
+) -> Iterator[Dict[str, Any]]:
+    """Yield channel *messages*, each followed by the replies in its thread."""
+    for msg in messages:
+        yield msg
+        ts = msg.get("ts", "")
+        # ``reply_count`` is only on the message that started a thread
+        if ts and msg.get("reply_count"):
+            yield from _iter_thread_replies(token, channel_id, ts)
 
 
 def _ts_to_datetime(ts: str) -> datetime:
@@ -467,6 +586,10 @@ class SlackConnector(BaseConnector):
             counts["mpim"],
         )
 
+        channel_names = {
+            c["id"]: c["name"] for c in all_channels if c.get("id") and c.get("name")
+        }
+
         # Step 3: fetch history per channel and yield Documents.
         synced = 0
         for channel in all_channels:
@@ -525,7 +648,7 @@ class SlackConnector(BaseConnector):
                     break
                 messages: List[Dict[str, Any]] = history_resp.get("messages", [])
 
-                for msg in messages:
+                for msg in _with_thread_replies(token, chan_id, messages):
                     # Skip bot messages and non-content subtypes
                     if msg.get("bot_id") or msg.get("subtype") in (
                         "message_changed",
@@ -538,7 +661,7 @@ class SlackConnector(BaseConnector):
 
                     ts: str = msg.get("ts", "")
                     user_id: str = msg.get("user", "")
-                    text: str = msg.get("text", "")
+                    text = _plain_text(msg.get("text") or "", user_map, channel_names)
                     thread_ts: Optional[str] = msg.get("thread_ts")
 
                     user_info = user_map.get(user_id, {})

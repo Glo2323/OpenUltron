@@ -11,7 +11,6 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 from click.testing import CliRunner
 
 from ultron.cli import cli
@@ -141,7 +140,6 @@ class TestPidLiveness:
             proc.terminate()
             proc.wait()
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="Linux procfs start times")
     def test_pid_reused_after_registration_does_not_block_or_get_signaled(
         self, tmp_path
     ):

@@ -197,10 +197,10 @@ def _quick_privacy_check(console: Console) -> None:
 
 def _do_download(engine: str, model: str, spec, console: Console) -> None:
     """Dispatch model download based on engine type."""
-    import os
-
     if engine == "ollama":
-        host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+        from ultron.first_run import ollama_host
+
+        host = ollama_host()
         ollama_pull(host, model, console)
     elif engine == "llamacpp":
         repo = spec.metadata.get("hf_repo", "")

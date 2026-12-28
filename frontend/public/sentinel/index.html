@@ -55,6 +55,8 @@ const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t
 
 // ------------------------------------------------------------------------------------------------ renderer
 const canvas = document.getElementById('c');
+// A phone short of memory takes the graphics away: start over, the orb stands in until then.
+canvas.addEventListener('webglcontextlost', () => { parent.postMessage({ ready: false }, '*'); location.reload(); });
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setClearColor(0x000000, 1);
 renderer.setPixelRatio(1);   // full window: 1x is plenty under bloom

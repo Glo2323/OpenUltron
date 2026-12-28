@@ -18,11 +18,13 @@ from ultron.engine._base import (
     estimate_prompt_tokens,
     messages_to_dicts,
 )
+from ultron.engine._http import shared_ssl_context
 from ultron.engine._http_async import (
     STREAM_TRANSPORT_ERRORS,
     AsyncHTTPEngineMixin,
 )
 from ultron.engine._stubs import StreamChunk
+from ultron.first_run import ollama_host
 
 logger = logging.getLogger(__name__)
 
@@ -121,18 +123,16 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
     # shared ``_raise_stream_http_error`` keeps its default (no
     # ``EngineContextLengthError`` branch, unlike the OpenAI-compat engines).
 
-    _DEFAULT_HOST = "http://localhost:11434"
-
     def __init__(
         self,
         host: str | None = None,
         *,
         timeout: float = 1800.0,
     ) -> None:
-        # Priority: explicit host (from config.toml) > OLLAMA_HOST env var > default
-        if host is None:
-            env_host = os.environ.get("OLLAMA_HOST")
-            host = env_host or self._DEFAULT_HOST
+        # Priority: explicit host (from config.toml) > OLLAMA_HOST env var > default.
+        # OLLAMA_HOST is often Ollama's *listen* form (``0.0.0.0`` or bare
+        # ``host:port``), which is not a usable client URL: normalise it.
+        host = ollama_host(host) if host is not None else ollama_host()
         self._host = host.rstrip("/")
         # Used by the shared async streaming plumbing (AsyncHTTPEngineMixin) so a
         # wedged token read is bounded by ``timeout`` instead of hanging the
@@ -142,7 +142,9 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         # the async stream path with no real Ollama server. ``None`` in production so
         # httpx uses its default networking.
         self._async_transport: httpx.AsyncBaseTransport | None = None
-        self._client = httpx.Client(base_url=self._host, timeout=timeout)
+        self._client = httpx.Client(
+            base_url=self._host, timeout=timeout, verify=shared_ssl_context()
+        )
         # Last stream usage — captured from Ollama's final chunk
         self._last_stream_usage: Dict[str, int] = {}
 

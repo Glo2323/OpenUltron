@@ -41,7 +41,7 @@ const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; see
     base: 'https://generativelanguage.googleapis.com/v1beta/openai',
     text: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
     sees: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
-    drives: ['gemini-3.8-flash'],
+    drives: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'], // lite: when flash is overloaded (issue #312)
     more: { reasoning_effort: 'low', max_tokens: 2000 }, // it can't stop thinking, and that counts as length
   },
   claude: {
@@ -282,5 +282,10 @@ export async function warmGemma(link: PhoneLink): Promise<void> {
 }
 export const gemmaGet = (): Promise<void> => invoke('plugin:ultronbrain|gemmaget');
 export const gemmaDelete = (): Promise<void> => invoke('plugin:ultronbrain|gemmadelete');
-export const openKeyPage = (page: Provider | 'star'): Promise<void> => invoke('plugin:ultronbrain|open', { page });
+export const openKeyPage = (page: Provider | 'star' | 'problem' | 'releases' | 'privacy' | 'credits' | 'instagram'): Promise<void> => invoke('plugin:ultronbrain|open', { page });
+/** The UPI QR code, into the phone's gallery. */
+export async function saveQr(): Promise<void> {
+  const bytes = new Uint8Array(await (await fetch('/support/upi.png')).arrayBuffer());
+  await invoke('plugin:ultronbrain|saveqr', { png: btoa(String.fromCharCode(...bytes)) });
+}
 export const pasteKey = async (): Promise<string> => (await invoke<{ text?: string }>('plugin:ultronbrain|paste')).text ?? '';

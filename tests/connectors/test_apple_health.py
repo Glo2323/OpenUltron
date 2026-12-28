@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import sqlite3
+from datetime import datetime, timedelta, timezone
 
 from ultron.connectors._stubs import Document
 from ultron.core.registry import ConnectorRegistry
@@ -148,6 +149,59 @@ def test_sync_with_since_filter(tmp_path):
     # All sample data is from 2024-03-15; filtering after that should yield nothing
     docs = list(connector.sync(since=datetime(2025, 1, 1)))
     assert len(docs) == 0
+
+
+def test_daily_totals_cover_the_day_of_the_last_sync(tmp_path):
+    """A sync later the same day replaces the total of the whole day."""
+    from ultron.connectors.apple_health import AppleHealthConnector
+
+    export_file = tmp_path / "export.xml"
+    export_file.write_text(_SAMPLE_EXPORT_XML, encoding="utf-8")
+
+    connector = AppleHealthConnector(
+        export_path=str(export_file),
+        healthkit_db_path=str(tmp_path / "nope.sqlite"),
+    )
+    # 10:00 on 2024-03-15 in the export's time zone, saved in UTC by SyncEngine
+    last_sync = datetime(2024, 3, 15, 17, 0, tzinfo=timezone.utc)
+    docs = {doc.doc_type: doc for doc in connector.sync(since=last_sync)}
+
+    assert json.loads(docs["steps"].content)["steps"] == 1734
+    assert json.loads(docs["heart_rate"].content)["samples"] == 2
+    assert json.loads(docs["active_energy"].content)["kcal"] == 350.0
+
+    # Midnight at the end of that day: nothing of it is read again
+    next_day = datetime(2024, 3, 16, 7, 0, tzinfo=timezone.utc)
+    assert list(connector.sync(since=next_day)) == []
+
+
+def test_healthkit_daily_totals_cover_the_day_of_the_last_sync(tmp_path):
+    """The HealthKit database is read from the start of that day as well."""
+    from ultron.connectors.apple_health import AppleHealthConnector
+
+    db_path = tmp_path / "healthdb.sqlite"
+    midnight = datetime(2024, 3, 15, tzinfo=timezone.utc)
+    epoch = datetime(2001, 1, 1, tzinfo=timezone.utc)
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE samples (data_id, data_type, start_date REAL)")
+    conn.execute("CREATE TABLE quantity_samples (data_id, quantity REAL)")
+    for data_id, (hours, steps) in enumerate([(-1, 50), (0, 100), (8, 200), (12, 300)]):
+        start = midnight + timedelta(hours=hours) - epoch
+        conn.execute(
+            "INSERT INTO samples VALUES (?, 7, ?)", (data_id, start.total_seconds())
+        )
+        conn.execute("INSERT INTO quantity_samples VALUES (?, ?)", (data_id, steps))
+    conn.commit()
+    conn.close()
+
+    connector = AppleHealthConnector(
+        export_path=str(tmp_path / "nope.xml"), healthkit_db_path=str(db_path)
+    )
+    docs = list(connector.sync(since=midnight + timedelta(hours=10)))
+
+    assert [json.loads(doc.content) for doc in docs] == [
+        {"date": "2024-03-15", "steps": 600}
+    ]
 
 
 def test_disconnect_is_noop(tmp_path):

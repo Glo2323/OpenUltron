@@ -1,5 +1,7 @@
 # Open Ultron for Android
 
+**New here? Start with the [Android setup guide](../docs/getting-started/android.md).**
+
 The Ultron HUD on your phone. It runs in two modes and switches by itself:
 
 - **Linked to your PC**: when the PC answers over Tailscale, the phone uses the PC's
@@ -14,7 +16,7 @@ This is a test version: tested in an Android emulator, and run on real Xiaomi, H
 
 ## Set up without a PC
 
-The first start asks how Ultron should think (later: Settings > **Set up Ultron's brain**):
+The first start asks how Ultron should think (later: Settings > **AI and keys**):
 
 - **AI key**: the app opens OpenRouter, NVIDIA or Google (free), or Claude or OpenAI (paid);
   you create a key, copy it, and tap **Paste my key**. It is tried before it is saved. With more than one key, Ultron
@@ -30,10 +32,10 @@ OmniRoute runs on a PC: link the phone to use it.
 
 1. Install [Tailscale](https://tailscale.com/download) on the PC and the phone, and sign
    in to the same account on both.
-2. On the PC, in a terminal: `tailscale serve --bg 8001` (8001 is Ultron's API port;
-   use yours). Only devices on your tailnet can reach it.
-3. In the Ultron HUD on the PC: Settings > Phone > **Pair my phone**. It shows a QR code.
-4. On the phone, open Ultron: Settings > **Scan the QR code**, and say yes to linking.
+2. In the Ultron HUD on the PC: Settings > Phone > **Pair my phone**. It shows a QR code and points
+   Tailscale at Ultron's port, whichever it is. Ultron does that again at each start if the port
+   changed. Only devices on your tailnet can reach it.
+3. On the phone, open Ultron: Settings > Your PC > Linked to my PC > **Scan the QR code**, and say yes to linking.
    (Or type in the PC address and pairing key shown under the code.)
 
 Tap the core to talk. **Unpair all phones** on the PC locks every phone out at once.
@@ -54,8 +56,19 @@ Tap the core to talk. **Unpair all phones** on the PC locks every phone out at o
 
 These work at once, without an AI key or internet: "open WhatsApp", "set an alarm for 7:30 am", "set a
 timer for 10 minutes", "pause", "next song", "volume 40", "turn on the flashlight", "what's my battery",
-"remind me to call Mom at 5 pm", "open Wi-Fi settings", "call 98765 43210" (you press call). "Play …" needs your music app or YouTube.
+"remind me to call Mom at 5 pm", "open Wi-Fi settings", "call 98765 43210" (you press call), "morning brief" (see below). "Play …" needs your music app or YouTube.
 Linked to your PC, the PC gets these; add "on my phone" to do them here.
+
+## Routines
+
+One phrase for several instant commands: "when I say movie time, volume 40, turn off the flashlight and open
+Netflix". Later, "movie time" does all three. No AI key, internet or new permission.
+
+- "When I get home, …" waits for you to say "I'm home": the phone can't notice it by itself yet. The same goes for
+  leaving, getting to work, getting in the car, going to bed ("good night") and waking up ("good morning").
+- "What are my routines", "what does movie time do", "delete the movie time routine".
+- One step can open an app or a page, and it runs last: Android lets no app in the background open a second one.
+- Routines stay on the phone. Linked to your PC, they still run on the phone.
 
 ## Without your PC
 
@@ -67,6 +80,16 @@ The phone looks things up itself, with any AI, Gemma too: "weather in Pune", "wh
   Other questions go only to your AI.
 - What you asked it to remember stays on the phone and is given to your AI with each question. Passwords, codes
   and card numbers are never kept.
+
+### Morning brief
+
+"Morning brief" tells you the day, the weather, three headlines, and your battery when it is under 30 percent. It needs
+internet, but no AI key and no new permission.
+
+- Say "morning brief for Pune" once: the phone keeps that city, or the last one you asked the weather for.
+- It can be a step in a routine: "when I wake up, volume 40 and morning brief", then "good morning".
+- Linked to your PC, the PC gives its own brief, with your mail and calendar. "Morning brief on my phone" gives this one.
+- The city goes to Open-Meteo and the headlines come from Google News. Nothing goes to an AI.
 
 ## Pilot (Android 11 or newer)
 
@@ -80,6 +103,21 @@ names of the buttons on the screen, asks your AI for the next step, and taps, ty
   types into password boxes, and refuses banking, payment, wallet and password apps.
 - **STOP** on the bar stops it at once.
 - It is a helper, not a promise: it can tap the wrong thing. Watch it work.
+
+### Teach it a task
+
+Say or type "let me teach you to turn on dark theme", open the app and do it once, then press
+**Done**. From then on "turn on dark theme" repeats those steps, without asking an AI.
+
+- Open the app and wait for "Go ahead": Ultron starts it from its first page, where the repeat will too.
+- The bar shows every step it noticed. Some apps (YouTube, and those made with Jetpack Compose) don't tell
+  Android about a tap. If a page opened, Ultron goes back by itself and asks for that touch again. Otherwise,
+  and with gesture navigation, it tells you: undo it, press **Tap** on the bar and touch the button again.
+- Use **Back** and **Enter** on the bar too: Android doesn't report the gesture or the keyboard's own key.
+- A button that is missing or could be two things stops the task. Ultron never guesses.
+- A number that says which one it is has to match: the 9:00 alarm is never taken for the 3:33 one. Only a count may change ("3 unread").
+- It asks before the same taps as Pilot. It never learns passwords, codes or card numbers.
+- Tasks stay on the phone. "What have I taught you" lists them, "forget how to ..." removes one.
 
 It builds on [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) (MIT): see [CREDITS.md](CREDITS.md).
 

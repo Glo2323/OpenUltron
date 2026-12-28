@@ -15,9 +15,8 @@ const SIGN_IN: Record<Provider, string> = {
 };
 const MAKE: Record<Provider, string> = { openrouter: 'Create Key', nvidia: 'Generate API Key', google: 'Create API key', claude: 'Create Key', openai: 'Create new secret key' };
 
-/** First run on the phone, and "Set up Ultron's brain" in Settings: three ways, none needs the others. */
-export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: SetupStep) => void; onSave: (l: PhoneLink) => void; onScan: () => void; onClose: () => void }) {
-  const { link, step, onStep: setStep } = p;
+/** Gemma's download, looked at every second. */
+export function useGemma(): GemmaState | null {
   const [gemma, setGemma] = useState<GemmaState | null>(null);
   useEffect(() => {
     const look = () => void gemmaState().then(setGemma);
@@ -25,6 +24,13 @@ export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: Se
     const id = setInterval(look, 1000);
     return () => clearInterval(id);
   }, []);
+  return gemma;
+}
+
+/** First run on the phone: three ways, none needs the others. Later the same steps are pages in Settings. */
+export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: SetupStep) => void; onSave: (l: PhoneLink) => void; onScan: () => void; onClose: () => void }) {
+  const { link, step, onStep: setStep } = p;
+  const gemma = useGemma();
   const clouds = cloudNames(link);
   const ready = clouds.length > 0 || gemma?.state === 'ready';
   return (
@@ -52,15 +58,25 @@ export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: Se
           <button className={ready ? 'jv-reset jv-go' : 'jv-reset'} onClick={p.onClose}>{ready ? 'Done' : 'Later'}</button>
         </>
       )}
-      {step === 'key' && <KeyStep link={link} onSave={p.onSave} />}
-      {step === 'gemma' && <GemmaStep link={link} gemma={gemma} onSave={p.onSave} onDone={() => setStep('start')} />}
-      <style>{CSS}</style>
+      {step === 'key' && (
+        <>
+          <h2>Your AI keys</h2>
+          <KeyStep link={link} onSave={p.onSave} />
+        </>
+      )}
+      {step === 'gemma' && (
+        <>
+          <h2>Gemma on this phone</h2>
+          <GemmaStep link={link} gemma={gemma} onSave={p.onSave} onDone={() => setStep('start')} />
+        </>
+      )}
+      <style>{SETUP_CSS}</style>
     </div>
   );
 }
 
 /** Every AI service in its own section: its key, and a switch once it has one. A paid one asks before it goes on. */
-function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => void }) {
+export function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => void }) {
   const [open, setOpen] = useState<Provider | null>(null);
   const [asking, setAsking] = useState<Paid | null>(null);
   const [key, setKey] = useState('');
@@ -119,7 +135,6 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
 
   return (
     <>
-      <h2>Your AI keys</h2>
       <p>Free ones take turns when one is busy. A paid one is used only while you switch it on, and it then answers first.</p>
       {BRAINS.map((b) => {
         const free = FREE.includes(b as Provider);
@@ -127,7 +142,7 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
         const mine = b === 'other' ? link.cloudKey : link[b];
         const hasCopied = !!(mine || pc[b]);
         const has = hasCopied || pcHasAvail;
-        if (b === 'other' && !has) return null; // added under Settings, "Use another AI"
+        if (b === 'other' && !has) return null; // added in Settings, AI and keys, "Another AI"
         const name = b === 'other' ? 'Another AI' : NAMES[b];
         const on = hasCopied && (free ? !link.off.includes(b as Provider) : link.paid === b);
         const keySource = mine ? 'Key added' : pc[b] ? 'Key from your PC' : 'Key on your PC';
@@ -178,14 +193,13 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
   );
 }
 
-function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; gemma: GemmaState | null; onSave: (l: PhoneLink) => void; onDone: () => void }) {
+export function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; gemma: GemmaState | null; onSave: (l: PhoneLink) => void; onDone?: () => void }) {
   const [note, setNote] = useState('');
   const s = gemma?.state ?? 'none';
   const pct = Math.min(100, Math.round((gemma?.done ?? 0) * 100));
   const get = () => (setNote(''), void gemmaGet().catch((e) => setNote(errorText(e))));
   return (
     <>
-      <h2>Gemma on this phone</h2>
       <p>Google’s free AI runs inside your phone. It answers and sees pictures without internet, and nothing you say leaves the phone. Cloud keys are smarter and easier on the battery.</p>
       {gemma?.lowMemory && s !== 'ready' && <p className="pu-warn">This phone has less than 6 GB of memory, so Gemma may be very slow or close by itself. A free key works better here.</p>}
       {(s === 'none' || s === 'failed') && (
@@ -198,7 +212,7 @@ function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; gemma: Ge
         <>
           <progress max={100} value={s === 'checking' ? 100 : pct} aria-label="Gemma download" />
           <p role="status">
-            {s === 'checking' ? 'Checking the download…' : s === 'waiting' ? `Waiting for Wi‑Fi (${pct}%)` : `${pct}%. You can leave Ultron, it goes on.`}
+            {s === 'checking' ? 'Checking the download…' : s === 'waiting' ? `Waiting for Wi‑Fi (${pct}%). Already on Wi‑Fi? Your phone may count it as metered, like a hotspot. Set it to “Unmetered” in the phone’s Wi‑Fi settings.` : `${pct}%. You can leave Ultron, it goes on.`}
           </p>
         </>
       )}
@@ -208,7 +222,7 @@ function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; gemma: Ge
             <input type="checkbox" checked={link.gemmaFirst} onChange={(e) => onSave({ ...link, gemmaFirst: e.target.checked })} />
             <span><b>Always use Gemma first</b><small>Off: Gemma steps in when there is no internet or no key.</small></span>
           </label>
-          <button className="jv-reset jv-go" onClick={onDone}>Done</button>
+          {onDone && <button className="jv-reset jv-go" onClick={onDone}>Done</button>}
         </>
       )}
       {s !== 'none' && s !== 'checking' && (
@@ -219,7 +233,7 @@ function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; gemma: Ge
   );
 }
 
-const CSS = `
+export const SETUP_CSS = `
 .pu{position:absolute;inset:0;z-index:11;display:flex;flex-direction:column;gap:16px;overflow-y:auto;padding:max(env(safe-area-inset-top),36px) 20px max(env(safe-area-inset-bottom),28px);background:#0d0404;color:var(--text);font:400 16px/1.45 "Geist Variable",sans-serif}
 .pu>header{display:flex;justify-content:space-between;flex:none}
 .pu h2{margin:0 0 -4px;font-size:32px;font-weight:300;line-height:1.15;letter-spacing:-.02em}
@@ -232,10 +246,6 @@ const CSS = `
 .pu-ai{flex:none;display:flex;flex-direction:column;gap:16px;padding:6px 20px;border:1px solid var(--edge);border-radius:28px;background:#1d0b0b}
 .pu-ai>div:first-child{display:flex;align-items:center;gap:16px}.pu-ai>div:first-child>button{flex:1;min-height:60px;padding:0;border:0;background:none;color:var(--text);text-align:left;font:inherit}
 .pu-ai>:last-child:not(:first-child){margin-bottom:14px}.pu-cost{display:flex;flex-direction:column;gap:12px}.pu-cost p{color:#ffb4a0}
-.pu [role=switch]{appearance:none;flex:none;position:relative;width:56px;height:32px;margin:0;border-radius:16px;background:rgba(255,255,255,.16);transition:background .2s}
-.pu [role=switch]::before{content:"";position:absolute;inset:-8px}
-.pu [role=switch]::after{content:"";position:absolute;left:4px;top:4px;width:24px;height:24px;border-radius:50%;background:var(--text);transition:transform .2s}
-.pu [role=switch]:checked{background:var(--acc)}.pu [role=switch]:checked::after{transform:translateX(24px)}
 .pu ol{margin:0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:18px}
 .pu li{position:relative;padding-left:42px;counter-increment:s}
 .pu li::before{content:counter(s);position:absolute;left:0;top:-3px;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,.1);text-align:center;font-size:15px;line-height:28px}
