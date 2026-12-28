@@ -67,7 +67,9 @@ couldn't finish, or has a reminder or the morning brief.
 
 - The key is made on the PC and kept in `~/.openjarvis/phone.key`. The phone sends it with
   each request. In the setup link it follows the `#`, a part that browsers never send.
-- The web app keeps the key in the browser's storage and never gets your AI keys.
+- The web app keeps the key in the browser's storage. It also copies the AI keys your PC
+  uses, encrypted on the phone, so it can answer while the PC is off. **Forget this PC and
+  its AI keys** under **Settings**, **Your PC** removes them.
 - Anyone who has the key and is on your tailnet can ask Ultron to act on the PC. The usual
   approvals still apply. If a phone is lost, press **Unpair all phones** on the PC.
 

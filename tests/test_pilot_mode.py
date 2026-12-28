@@ -367,6 +367,8 @@ def test_remote_stop_is_safe_when_nothing_is_running(monkeypatch):
     result = p.request_stop()
     assert result["on"] is False and result["running"] is False
     assert p.STATE["on"] is False
+
+
 def test_a_failed_overlay_does_not_hold_the_run_lock(monkeypatch):
     """Issue #250: the cursor overlay failed to start before the try, the run lock
     stayed held with no run behind it, and every later request was answered
