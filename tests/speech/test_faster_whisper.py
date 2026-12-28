@@ -267,6 +267,8 @@ def test_other_errors_do_not_switch_to_the_cpu():
         with pytest.raises(RuntimeError, match="Invalid data"):
             FasterWhisperBackend(device="auto").transcribe(b"audio")
     assert len(loaded) == 1
+
+
 def test_faster_whisper_falls_back_to_cpu_when_gpu_load_fails():
     """A CUDA device that fails to load (no cublas64_12.dll) retries on CPU."""
     mock_model = MagicMock()

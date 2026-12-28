@@ -216,6 +216,8 @@ def request_stop(reason: str = "Stopped from your phone.") -> dict[str, Any]:
         "on": False,
         "running": was_running,
     }
+
+
 # With Pilot on, every request went to Pilot, so a question ("what am I holding?")
 # came back as "I'm already driving. Press Esc twice to stop me first." (issue #250).
 # A list of order verbs always misses some ("fill", "add", "find"), so it is the other
