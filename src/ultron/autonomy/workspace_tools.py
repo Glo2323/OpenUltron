@@ -233,9 +233,7 @@ class WorkspaceFilesystemTool(BaseTool):
             path, new_bytes, create_dirs=bool(params.get("create_dirs"))
         )
 
-    def _replace(
-        self, path: Path, content: bytes, *, create_dirs: bool
-    ) -> ToolResult:
+    def _replace(self, path: Path, content: bytes, *, create_dirs: bool) -> ToolResult:
         if create_dirs:
             path.parent.mkdir(parents=True, exist_ok=True)
         elif not path.parent.is_dir():
@@ -382,11 +380,7 @@ class WorkspaceFilesystemTool(BaseTool):
             return False
         relative = path.relative_to(self._root)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-        backup = (
-            self._backup_root
-            / relative.parent
-            / f"{relative.name}.{stamp}.bak"
-        )
+        backup = self._backup_root / relative.parent / f"{relative.name}.{stamp}.bak"
         directory = self._backup_root
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.name != "nt":

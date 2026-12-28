@@ -110,11 +110,15 @@ def test_watch_without_captions_uses_description(monkeypatch):
     monkeypatch.setattr(
         video_learn, "_resolve_video", lambda raw: ("vid2", "https://youtu.be/vid2")
     )
-    monkeypatch.setattr(video_learn, "_fetch_metadata", lambda v, u: {
-        "title": "Short clip",
-        "channel": "Test",
-        "description": "A short description about testing.",
-    })
+    monkeypatch.setattr(
+        video_learn,
+        "_fetch_metadata",
+        lambda v, u: {
+            "title": "Short clip",
+            "channel": "Test",
+            "description": "A short description about testing.",
+        },
+    )
 
     def no_caps(vid):
         raise RuntimeError("No captions available")

@@ -25,7 +25,7 @@ def test_schedule_meeting_builds_weekly_recurring_call(monkeypatch):
 
     def fake(**kwargs):
         seen.update(kwargs)
-        return "Scheduled recurring \"Call Mom\""
+        return 'Scheduled recurring "Call Mom"'
 
     monkeypatch.setattr(meeting_scheduler, "schedule_in_outlook", fake)
     out = meeting_scheduler.run(
@@ -75,20 +75,31 @@ def test_schedule_meeting_single_and_defaults(monkeypatch):
     assert seen["start_date"] == today
     assert seen["repeat_until"].year == today.year + 1
     # single event needs a date
-    assert "date" in meeting_scheduler.run(
-        "schedule_meeting", {"title": "One off", "start": "10:00"}, ""
-    ).lower()
+    assert (
+        "date"
+        in meeting_scheduler.run(
+            "schedule_meeting", {"title": "One off", "start": "10:00"}, ""
+        ).lower()
+    )
 
 
 def test_schedule_meeting_validation():
-    assert "title" in meeting_scheduler.run(
-        "schedule_meeting", {"title": "", "date": "2026-12-21", "start": "5:30 PM"}, ""
-    ).lower()
-    assert "time" in meeting_scheduler.run(
-        "schedule_meeting",
-        {"title": "X", "date": "2026-12-21", "start": "bad"},
-        "",
-    ).lower()
+    assert (
+        "title"
+        in meeting_scheduler.run(
+            "schedule_meeting",
+            {"title": "", "date": "2026-12-21", "start": "5:30 PM"},
+            "",
+        ).lower()
+    )
+    assert (
+        "time"
+        in meeting_scheduler.run(
+            "schedule_meeting",
+            {"title": "X", "date": "2026-12-21", "start": "bad"},
+            "",
+        ).lower()
+    )
 
 
 def test_schedule_meeting_is_wired_into_the_brain():

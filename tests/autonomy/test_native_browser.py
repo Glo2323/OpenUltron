@@ -134,9 +134,7 @@ def test_native_browser_read_guards_resources_and_records_metadata(
     monkeypatch.setattr(ssrf_module, "check_ssrf", lambda _url: None)
     tool = NativeBrowserReadTool(["docs.example.com"])
 
-    result = tool.execute(
-        url="https://docs.example.com/guide?private=do-not-log"
-    )
+    result = tool.execute(url="https://docs.example.com/guide?private=do-not-log")
 
     assert result.success
     assert "Installation" in result.content

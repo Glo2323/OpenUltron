@@ -342,9 +342,7 @@ def _open_outlook_calendar() -> int:
         win = _window_by_hwnd(hwnd)
         # Dismiss the "Outlook closed while you had items open" prompt if present.
         try:
-            no = _find_ctrl(
-                win, exact="No", control_type="ButtonControl", timeout=0.6
-            )
+            no = _find_ctrl(win, exact="No", control_type="ButtonControl", timeout=0.6)
             if no is not None:
                 _click_ctrl(no, hwnd)
         except Exception:
@@ -429,9 +427,7 @@ def _pick_date(win: Any, hwnd: int, target: date) -> None:
                 timeout=3.0,
             )
             if day is None:
-                day = _find_ctrl(
-                    win, exact=_date_label(target), timeout=1.0
-                )
+                day = _find_ctrl(win, exact=_date_label(target), timeout=1.0)
             if day is None:
                 raise RuntimeError(f"I couldn't click {_date_label(target)}.")
             _click_ctrl(day, hwnd, pause=0.5)
@@ -522,9 +518,7 @@ def _set_weekdays(win: Any, hwnd: int, wanted: list[int]) -> None:
 
 
 def _type_into(win: Any, hwnd: int, control_name: str, text: str) -> bool:
-    ctrl = _find_ctrl(
-        win, exact=control_name, control_type="EditControl", timeout=2.0
-    )
+    ctrl = _find_ctrl(win, exact=control_name, control_type="EditControl", timeout=2.0)
     if ctrl is None:
         return False
     _click_ctrl(ctrl, hwnd, pause=0.2)
@@ -537,9 +531,7 @@ def _type_into(win: Any, hwnd: int, control_name: str, text: str) -> bool:
 def _close_picker(win: Any, hwnd: int) -> None:
     """Leave the date/time panel only when Save is reachable again."""
     for _ in range(4):
-        save = _find_ctrl(
-            win, exact="Save", control_type="ButtonControl", timeout=0.8
-        )
+        save = _find_ctrl(win, exact="Save", control_type="ButtonControl", timeout=0.8)
         if save is not None:
             return
         _desktop_control().focus(hwnd)
@@ -623,9 +615,7 @@ def schedule_in_outlook(
         _close_picker(win, ev_hwnd)
         if notes:
             _type_into(win, ev_hwnd, "Event body", notes)
-        save = _find_ctrl(
-            win, exact="Save", control_type="ButtonControl", timeout=3.0
-        )
+        save = _find_ctrl(win, exact="Save", control_type="ButtonControl", timeout=3.0)
         if save is None:
             raise RuntimeError("I couldn't find the Save button on the event.")
         _click_ctrl(save, ev_hwnd, pause=0.8)
@@ -638,11 +628,13 @@ def schedule_in_outlook(
     when = f"{start_date:%a %d %b %Y}, {start_time}–{end_time}"
     if weekly:
         days = ", ".join(_DAY_NAMES[d] for d in weekdays)
-        until = "no end date" if no_end_date else (
-            f"until {repeat_until:%d %b %Y}" if repeat_until else ""
+        until = (
+            "no end date"
+            if no_end_date
+            else (f"until {repeat_until:%d %b %Y}" if repeat_until else "")
         )
-        return f"Scheduled recurring \"{title}\" every {days} {when} {until}".strip()
-    return f"Scheduled \"{title}\" on {when}."
+        return f'Scheduled recurring "{title}" every {days} {when} {until}'.strip()
+    return f'Scheduled "{title}" on {when}.'
 
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:

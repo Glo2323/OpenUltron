@@ -159,9 +159,7 @@ def test_interrupt_session_posts_to_local_service(tmp_path, monkeypatch):
 
     monkeypatch.setattr(opencode_bridge.urllib.request, "urlopen", fake_urlopen)
     assert opencode_bridge._interrupt_session("ses_test123")
-    assert captured["url"] == (
-        "http://127.0.0.1:9/api/session/ses_test123/interrupt"
-    )
+    assert captured["url"] == ("http://127.0.0.1:9/api/session/ses_test123/interrupt")
     assert captured["method"] == "POST"
     assert str(captured["auth"]).startswith("Basic ")
     assert json.loads(captured["body"]) == {}
@@ -255,9 +253,7 @@ def test_mode_sticks_to_the_workflow_and_can_switch(monkeypatch):
     def fake_cli(args, *, timeout):
         calls.append(args)
         return _proc(
-            stdout=_event(
-                "text", part={"id": f"p{len(calls)}", "text": "next"}
-            )
+            stdout=_event("text", part={"id": f"p{len(calls)}", "text": "next"})
         )
 
     monkeypatch.setattr(opencode_bridge, "_find_cli", lambda: "opencode-cli")
@@ -373,9 +369,7 @@ def test_ask_records_pending_question_until_answered(monkeypatch):
     monkeypatch.setattr(opencode_bridge, "_find_cli", lambda: "opencode-cli")
     monkeypatch.setattr(opencode_bridge, "_run_cli", fake_cli)
 
-    assert "branch A or B?" in opencode_bridge.ask(
-        "fix the parser", mode="build"
-    )
+    assert "branch A or B?" in opencode_bridge.ask("fix the parser", mode="build")
     context = opencode_bridge.workflow_context()
     assert "ses_test123" in context
     assert "branch A or B?" in context

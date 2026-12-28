@@ -39,9 +39,7 @@ def test_native_plan_requires_an_explicit_supported_local_model(tmp_path):
     try:
         manager = TaskManager(memory)
         with pytest.raises(PlanValidationError, match="Native autonomy requires"):
-            manager.create_project(
-                _plan(tmp_path, model="anthropic/claude-sonnet")
-            )
+            manager.create_project(_plan(tmp_path, model="anthropic/claude-sonnet"))
         project = manager.create_project(_plan(tmp_path))
         assert project.agent == "native_react"
         assert project.status == "draft"
@@ -271,9 +269,7 @@ def test_native_worker_runs_confined_tool_and_never_uses_external_engine(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     config = SimpleNamespace(
-        engine=SimpleNamespace(
-            ollama=SimpleNamespace(host="")
-        ),
+        engine=SimpleNamespace(ollama=SimpleNamespace(host="")),
         intelligence=SimpleNamespace(temperature=0.1, max_tokens=2048),
         memory_files=MemoryFilesConfig(),
         system_prompt=SystemPromptConfig(include_current_time=False),
@@ -391,18 +387,14 @@ def test_native_worker_does_not_accept_a_claim_without_a_successful_tool_call(
     assert not (workspace / "proof.txt").exists()
 
 
-def test_native_worker_adds_only_the_scoped_read_browser_tool(
-    tmp_path, monkeypatch
-):
+def test_native_worker_adds_only_the_scoped_read_browser_tool(tmp_path, monkeypatch):
     from ultron.core import config as config_module
     from ultron.core.types import ToolResult
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     config = SimpleNamespace(
-        engine=SimpleNamespace(
-            ollama=SimpleNamespace(host="http://127.0.0.1:11434")
-        ),
+        engine=SimpleNamespace(ollama=SimpleNamespace(host="http://127.0.0.1:11434")),
         intelligence=SimpleNamespace(temperature=0.1, max_tokens=2048),
         memory_files=MemoryFilesConfig(),
         system_prompt=SystemPromptConfig(include_current_time=False),
@@ -515,9 +507,7 @@ def test_native_worker_refuses_remote_ollama_environment_override(
     assert "not loopback-local" in result["error"]
 
 
-def test_native_worker_mode_is_selected_from_persisted_project(
-    tmp_path, monkeypatch
-):
+def test_native_worker_mode_is_selected_from_persisted_project(tmp_path, monkeypatch):
     from ultron.autonomy.autonomy_engine import AutonomyEngine
     from ultron.autonomy.progress_reporter import ProgressReporter
     from ultron.autonomy.recovery_manager import RecoveryManager

@@ -62,7 +62,7 @@ def default_browser() -> str:
             r"\http\UserChoice",
         ) as key:
             prog = str(winreg.QueryValueEx(key, "ProgId")[0]).lower()
-    except OSError:
+    except (ImportError, OSError):  # no registry off Windows
         prog = ""
     for needle, name in (
         ("chrome", "Chrome"),
@@ -596,7 +596,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if hit:
             open_path(str(hit))  # noqa: S606 -- a Start Menu shortcut / installed app
             return f"Opened {hit.stem}."
-        if window in _ALIASES:
+        if window in _ALIASES and not _MAC and not _LINUX:
             os.startfile(_ALIASES[window])  # noqa: S606 -- fixed allow-list target
             return f"Opened {target}."
         return f"I couldn't find an app called {target} on this PC."

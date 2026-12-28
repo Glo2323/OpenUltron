@@ -649,9 +649,7 @@ def _find_hwnd(want: str, alias: str, min_rank: int = 1) -> int | None:
             pid = w.DWORD()
             _user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
             try:
-                fg_exe = (
-                    psutil.Process(pid.value).name().lower().removesuffix(".exe")
-                )
+                fg_exe = psutil.Process(pid.value).name().lower().removesuffix(".exe")
             except psutil.Error:
                 fg_exe = ""
         if not (alias and fg_exe and (fg_exe == alias or alias in fg_exe)):

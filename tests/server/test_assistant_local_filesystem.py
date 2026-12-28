@@ -48,12 +48,9 @@ def test_local_filesystem_creates_and_reads_desktop_text_without_overwrite(
         "Write a new file.",
     )
     assert "was not overwritten" in no_overwrite
-    assert (
-        (desktop / "Ultron_Independence_Test" / "proof.txt").read_text(
-            encoding="utf-8"
-        )
-        == "Filesystem tool verified."
-    )
+    assert (desktop / "Ultron_Independence_Test" / "proof.txt").read_text(
+        encoding="utf-8"
+    ) == "Filesystem tool verified."
 
 
 def test_local_filesystem_refuses_traversal_and_sensitive_names(tmp_path, monkeypatch):
@@ -98,9 +95,9 @@ def test_local_filesystem_tool_is_offered_to_regular_brain():
     assert "local_filesystem" in {
         item["function"]["name"] for item in ultron_brain._tools()
     }
-    assert {
-        item["function"]["name"] for item in ultron_brain._local_tools()
-    } == {"local_filesystem"}
+    assert {item["function"]["name"] for item in ultron_brain._local_tools()} == {
+        "local_filesystem"
+    }
 
 
 def test_harmless_local_filesystem_task_runs_through_brain_tool_dispatch(
@@ -141,11 +138,9 @@ def test_harmless_local_filesystem_task_runs_through_brain_tool_dispatch(
     assert "Created Desktop folder" in created
     assert "Created Desktop text file" in written
     assert "Created through Ultron's normal local tool dispatcher." in read
-    assert (
-        desktop / "Ultron_Harmless_E2E" / "proof.txt"
-    ).read_text(encoding="utf-8") == (
-        "Created through Ultron's normal local tool dispatcher."
-    )
+    assert (desktop / "Ultron_Harmless_E2E" / "proof.txt").read_text(
+        encoding="utf-8"
+    ) == ("Created through Ultron's normal local tool dispatcher.")
 
 
 def test_local_filesystem_audit_omits_file_contents(monkeypatch):
@@ -171,9 +166,7 @@ def test_local_filesystem_audit_omits_file_contents(monkeypatch):
     )
 
     assert "private test content" in output
-    assert logged["result"] == (
-        "Read Desktop text file; contents omitted from audit."
-    )
+    assert logged["result"] == ("Read Desktop text file; contents omitted from audit.")
 
     logged.clear()
     ultron_brain._run_tool(

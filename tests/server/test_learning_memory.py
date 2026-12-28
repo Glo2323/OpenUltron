@@ -117,9 +117,7 @@ def test_saving_dedupes_and_skips_one_word_items():
 
 def test_saving_dedupes_against_explicit_memory():
     with db() as con:
-        con.execute(
-            "INSERT INTO memory (fact, ts) VALUES (?, 0)", ("Calls me sir",)
-        )
+        con.execute("INSERT INTO memory (fact, ts) VALUES (?, 0)", ("Calls me sir",))
     try:
         assert not learning_memory.save_learning("preference", "Calls me sir")
     finally:
@@ -190,9 +188,7 @@ def test_llm_worker_saves_distilled_items(monkeypatch):
 
 
 def test_observe_skips_instant_replies():
-    learning_memory.observe(
-        "From now on answer in Hindi", "Okay.", {"instant": True}
-    )
+    learning_memory.observe("From now on answer in Hindi", "Okay.", {"instant": True})
     assert _texts() == []
 
 
@@ -218,9 +214,7 @@ def test_observe_asks_the_llm_after_a_correction(monkeypatch):
 def test_observe_does_not_learn_from_ordinary_chat(monkeypatch):
     monkeypatch.delenv("ULTRON_DISABLE_AUTO_LEARN", raising=False)
     calls: list[object] = []
-    monkeypatch.setattr(
-        learning_memory, "_spawn_llm", lambda *args: calls.append(args)
-    )
+    monkeypatch.setattr(learning_memory, "_spawn_llm", lambda *args: calls.append(args))
     learning_memory.observe("What is the weather?", "It is sunny.")
     assert calls == []
     assert _texts() == []
@@ -273,9 +267,7 @@ def test_finished_exchange_is_handed_to_learning(brain, monkeypatch):
         if isinstance(i, str)
     )
     assert out.strip() == "Understood."
-    assert seen == [
-        ("From now on answer in Hindi.", "Understood.", {})
-    ]
+    assert seen == [("From now on answer in Hindi.", "Understood.", {})]
 
 
 def test_failed_tool_round_is_noted_for_learning(brain, monkeypatch):

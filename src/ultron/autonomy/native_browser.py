@@ -176,10 +176,10 @@ class NativeBrowserReadTool(BaseTool):
     def _guard_request(self, route: Any) -> None:
         """Check each resource and redirect before Chromium is allowed to fetch it."""
         try:
-            allowed = (
-                str(route.request.method).upper() in {"GET", "HEAD"}
-                and self._url_is_allowed(str(route.request.url))
-            )
+            allowed = str(route.request.method).upper() in {
+                "GET",
+                "HEAD",
+            } and self._url_is_allowed(str(route.request.url))
         except Exception:
             allowed = False
         if allowed:

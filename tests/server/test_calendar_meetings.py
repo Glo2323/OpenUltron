@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from tests.desktop_fakes import fake_desktop_control
 from ultron.server import assistant_tools, pc_control, ultron_brain
 
 
@@ -258,13 +259,11 @@ def _verify_via_ultron(
     monkeypatch, observation, *, title="Design review", url="https://teams.test/join"
 ):
     from ultron import owner_lock
-    from ultron.server import desktop_control
 
     monkeypatch.setattr(owner_lock, "allowed", lambda _name: True)
-    monkeypatch.setattr(
-        desktop_control,
-        "run",
-        lambda name, args, said: observation,
+    fake_desktop_control(
+        monkeypatch,
+        SimpleNamespace(run=lambda name, args, said: observation, NAMES=set()),
     )
     raw = ultron_brain._run_tool_raw(
         "calendar-regression",
@@ -382,7 +381,7 @@ def test_reply_interface_uses_fresh_verifier_before_reporting_meeting_state(
     monkeypatch,
 ):
     from ultron import owner_lock
-    from ultron.server import desktop_control, learning_memory
+    from ultron.server import learning_memory
 
     observation = {
         "page": {
@@ -391,7 +390,9 @@ def test_reply_interface_uses_fresh_verifier_before_reporting_meeting_state(
         }
     }
     monkeypatch.setattr(owner_lock, "allowed", lambda _name: True)
-    monkeypatch.setattr(desktop_control, "run", lambda *_args: observation)
+    fake_desktop_control(
+        monkeypatch, SimpleNamespace(run=lambda *_args: observation, NAMES=set())
+    )
     monkeypatch.setattr(ultron_brain, "_instant", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(ultron_brain, "_prefetch", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(assistant_tools, "memory_facts", lambda: [])

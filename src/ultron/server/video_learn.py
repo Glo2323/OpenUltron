@@ -226,9 +226,7 @@ def _fetch_transcript(video_id: str) -> str:
             fetched = None
     if fetched is None:
         raise RuntimeError("No captions or transcript available for this video.")
-    text = " ".join(
-        str(getattr(s, "text", "") or "") for s in fetched
-    )
+    text = " ".join(str(getattr(s, "text", "") or "") for s in fetched)
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         raise RuntimeError("No captions or transcript available for this video.")
@@ -429,7 +427,7 @@ def _find_videos(query: str, limit: int = 3) -> list[dict[str, Any]]:
 
 
 def _format_video(v: dict[str, Any], *, compact: bool = False) -> str:
-    parts = [f"\"{v.get('title') or v.get('video_id')}\""]
+    parts = [f'"{v.get("title") or v.get("video_id")}"']
     if v.get("channel"):
         parts.append(f"by {v['channel']}")
     text = " ".join(parts)
@@ -496,12 +494,8 @@ def _play_video(url: str) -> str:
         try:
             from ultron.server import desktop_control
 
-            elements = desktop_control.run(
-                "desktop_elements", {"app": browser}, ""
-            )
-            page = (
-                elements.get("page", {}) if isinstance(elements, dict) else {}
-            )
+            elements = desktop_control.run("desktop_elements", {"app": browser}, "")
+            page = elements.get("page", {}) if isinstance(elements, dict) else {}
             lines = [str(x) for x in page.get("elements", [])]
             if not any("pause" in x.lower() for x in lines):
                 play_line = next(
@@ -516,9 +510,7 @@ def _play_video(url: str) -> str:
                 )
                 if play_line:
                     n = int(play_line.split()[0][1:])
-                    desktop_control.run(
-                        "desktop_click", {"id": n, "app": browser}, ""
-                    )
+                    desktop_control.run("desktop_click", {"id": n, "app": browser}, "")
         except Exception:
             pass
         return out or f"Opened the video in {browser}."
@@ -554,7 +546,7 @@ def watch(
     content = transcript or meta.get("description") or ""
     if not content:
         return (
-            f"I found \"{title}\" but couldn't get its captions or description, "
+            f'I found "{title}" but couldn\'t get its captions or description, '
             f"so I couldn't learn from it ({transcript_error or 'no transcript'}). "
             + (f"{played} " if played else "")
         ).strip()
@@ -577,7 +569,7 @@ def watch(
     if played:
         parts.append(played)
     parts.append(
-        f"I watched \"{saved['title']}\"" + (f" by {channel}" if channel else "")
+        f'I watched "{saved["title"]}"' + (f" by {channel}" if channel else "")
     )
     if transcript_error:
         parts.append(
