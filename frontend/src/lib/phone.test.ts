@@ -146,6 +146,12 @@ describe('on each device', () => {
     expect([p.onWebPhone(), p.onNativePhone(), p.onPhone()]).toEqual([is === 'web', is === 'native', is !== 'pc']);
   });
 
+  it('never tells the PC that a phone’s microphone is the HUD listening', async () => {
+    expect((await device(WINDOWS)).hudListening(true)).toBe(1);
+    expect((await device(WINDOWS)).hudListening(false)).toBe(0);
+    for (const ua of [IPHONE, ANDROID]) expect((await device(ua)).hudListening(true)).toBe(0);
+  });
+
   it('keeps the key from a setup link and clears the address bar', async () => {
     const p = await device(IPHONE, { hash: '#pair=secret%2Bkey' });
     expect(p.setupLink(PC, 'secret+key')).toBe(`${PC}/ultron#pair=secret%2Bkey`);

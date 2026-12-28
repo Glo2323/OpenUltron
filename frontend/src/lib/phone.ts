@@ -66,6 +66,11 @@ export const onNativePhone = (): boolean => isTauri() && /Android/i.test(navigat
 export const onWebPhone = (): boolean =>
   !isTauri() && typeof navigator !== 'undefined' && isPhoneDevice(navigator.userAgent, navigator.maxTouchPoints);
 export const onPhone = (): boolean => onNativePhone() || onWebPhone();
+/**
+ * What the HUD tells the PC about its microphone. "1" makes the desktop app rest its own mic and
+ * leave reminders to the HUD, so a phone never says it: its microphone isn't the PC's.
+ */
+export const hudListening = (mic: boolean): 0 | 1 => (mic && !onWebPhone() ? 1 : 0);
 
 /** What the web app opens to pair. Browsers never send what follows the '#'. */
 export const setupLink = (address: string, key: string): string => `${address}/ultron#pair=${encodeURIComponent(key)}`;
