@@ -6,7 +6,8 @@ Runs the right upgrade command for how the user installed Ultron:
 - uv-tool installs get ``uv tool upgrade openjarvis``.
 - Editable Git checkouts recover release-tag history, fast-forward, and rebuild
   Ultron in the running environment. The inexact sync preserves packages
-  previously installed through extras and dependency groups.
+  previously installed through extras and dependency groups. The HUD's npm
+  packages follow when their lock file changed.
 
 The detection logic is shared with the post-command "new version
 available" hint in ``_version_check.py`` so both surfaces stay in sync.
@@ -14,7 +15,6 @@ available" hint in ``_version_check.py`` so both surfaces stay in sync.
 
 from __future__ import annotations
 
-import os
 import shlex
 import subprocess
 import sys
@@ -23,11 +23,19 @@ from pathlib import Path
 import click
 
 import ultron
+from ultron import updater
 from ultron.cli._install_detect import detect_install
 
 
 def _update_git_checkout(repo_root: Path) -> int:
     """Repair version history and update without discarding local work."""
+    try:
+        updater.check_clean(repo_root)
+    except updater.UpdateError as exc:
+        click.echo(str(exc), err=True)
+        return exc.code
+    updater.reset_generated(repo_root)
+    before = updater.head(repo_root)
     shallow = subprocess.run(
         ["git", "rev-parse", "--is-shallow-repository"],
         cwd=repo_root,
@@ -56,19 +64,13 @@ def _update_git_checkout(repo_root: Path) -> int:
     # beside src/, not inside it: target the running venv, never a new src/.venv.
     click.echo("Rebuilding Ultron in the running Python environment...")
     if sys.prefix != sys.base_prefix:
-        result = subprocess.run(
-            [
-                "uv",
-                "sync",
-                "--python",
-                sys.executable,
-                "--inexact",
-                "--reinstall-package",
-                "openjarvis",
-            ],
-            cwd=repo_root,
-            env={**os.environ, "UV_PROJECT_ENVIRONMENT": sys.prefix},
-        )
+        try:
+            updater.sync_python(
+                repo_root, sys.executable, sys.prefix, subprocess.run, []
+            )
+        except updater.UpdateError as exc:
+            click.echo(str(exc), err=True)
+            return exc.code
     else:
         # Editable installs in a non-venv interpreter have no uv project
         # environment to sync. Reinstall into that same interpreter instead.
@@ -86,7 +88,15 @@ def _update_git_checkout(repo_root: Path) -> int:
             ],
             cwd=repo_root,
         )
-    return result.returncode
+        if result.returncode:
+            return result.returncode
+    changed = updater.changed_files(repo_root, before, updater.head(repo_root))
+    try:
+        updater.update_frontend(repo_root, changed, subprocess.run, click.echo)
+    except updater.UpdateError as exc:
+        click.echo(str(exc), err=True)
+        return exc.code
+    return 0
 
 
 @click.command(

@@ -14,8 +14,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
+from ultron import updater
 from ultron.cli._install_detect import InstallInfo
 from ultron.cli.self_update_cmd import self_update
+
+
+@pytest.fixture(autouse=True)
+def _quiet_git(monkeypatch):
+    """The checks around the upgrade have their own tests (tests/test_updater.py)."""
+    monkeypatch.setattr(updater, "local_changes", lambda _root: [])
+    monkeypatch.setattr(updater, "head", lambda _root: "abc")
+    monkeypatch.setattr(updater, "reset_generated", lambda _root: None)
+    monkeypatch.setattr(updater, "find_uv", lambda: "uv")
 
 
 def _mock_info(kind: str = "pypi") -> InstallInfo:
@@ -216,3 +226,18 @@ def test_decline_confirmation_exits_nonzero():
     assert result.exit_code == 1
     assert "Aborted" in result.output
     mock_run.assert_not_called()
+
+
+def test_uncommitted_changes_stop_the_update_before_it_starts(monkeypatch):
+    monkeypatch.setattr(updater, "local_changes", lambda _root: ["src/mine.py"])
+    with (
+        patch(
+            "ultron.cli.self_update_cmd.detect_install",
+            return_value=_mock_info("editable-git"),
+        ),
+        patch("ultron.cli.self_update_cmd.subprocess.run") as run,
+    ):
+        result = CliRunner().invoke(self_update, ["-y"])
+    assert result.exit_code == 1
+    assert "src/mine.py" in result.output
+    run.assert_not_called()

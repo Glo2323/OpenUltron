@@ -76,8 +76,8 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
 
         from ultron.cli._version_check import check_for_updates
 
-        # Run the PyPI version poll off the hot path: on a cache miss it does
-        # a blocking urlopen (up to 3s) that otherwise delays every command,
+        # Run the GitHub release poll off the hot path: on a cache miss it does
+        # blocking requests (a few seconds) that otherwise delays every command,
         # notably `ultron serve` startup (#263). It's best-effort and never
         # raises, and the nudge prints to stderr, so a daemon thread is safe —
         # for long-lived commands (serve) it finishes; for short commands that
