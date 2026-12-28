@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import webbrowser
 from collections import deque
 from datetime import date, datetime, timedelta
@@ -201,6 +202,34 @@ def memory_facts(limit: int = 40) -> list[str]:
                 "SELECT fact FROM memory ORDER BY id DESC LIMIT ?", (limit,)
             )
         ]
+
+
+# Thai, Lao, Burmese, Khmer, Japanese and Chinese put no spaces between words.
+_NO_SPACES = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]"
+)
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Whether two neighbouring characters belong to one word. Marks count, as
+    Hindi vowel signs are marks (and not ``\\w``)."""
+    return all(
+        unicodedata.category(c)[0] in "LMN" and not _NO_SPACES.match(c) for c in (a, b)
+    )
+
+
+def _mentions(text: str, words: str) -> bool:
+    """Whether *text* has *words* as whole words: "cat" is not in "medication"."""
+    text, words = text.casefold(), words.casefold()
+    at = text.find(words)
+    while at >= 0:
+        end = at + len(words)
+        if not (at > 0 and _same_word(text[at - 1], words[0])) and not (
+            end < len(text) and _same_word(words[-1], text[end])
+        ):
+            return True
+        at = text.find(words, at + 1)
+    return False
 
 
 # -- reminders + events ----------------------------------------------------------
@@ -681,11 +710,18 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         words = str(args.get("fact", "")).strip()
         if not words or not _asked(said, rf"\b({languages.phrases('forget')})\b"):
             return "Only forget things when the user asks."
+        if not any(c.isalnum() for c in words):  # "." is in most facts
+            return "Say what to forget: words from the remembered fact."
         with _lock, db() as con:
-            n = con.execute(
-                "DELETE FROM memory WHERE fact LIKE ?", (f"%{words}%",)
-            ).rowcount
-        return f"Forgot {n} thing(s)." if n else "I had nothing like that saved."
+            gone = [
+                (i, fact)
+                for i, fact in con.execute("SELECT id, fact FROM memory ORDER BY id")
+                if _mentions(fact, words)
+            ]
+            con.executemany("DELETE FROM memory WHERE id=?", [(i,) for i, _ in gone])
+        if not gone:
+            return "I had nothing like that saved."
+        return "Forgot: " + "; ".join(fact for _, fact in gone)  # so a slip is noticed
 
     if name == "recall":
         return {"remembered": memory_facts(200)}
