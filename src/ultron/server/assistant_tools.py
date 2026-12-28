@@ -356,6 +356,8 @@ def _kv(key: str, value: str | None = None) -> str | None:
 
 def _scheduler() -> None:
     """Fire due reminders and the daily morning brief (checked every 15 s)."""
+    from ultron.server import push_notify
+
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
     while True:
         try:
@@ -370,6 +372,12 @@ def _scheduler() -> None:
             for _id, text in due:
                 push_event("reminder", f"Reminder: {text}")
                 _telegram(f"⏰ Reminder: {text}")
+                push_notify.notify(
+                    "Ultron reminder",
+                    text,
+                    f"ultron-reminder-{_id}",
+                    note=f"Reminder: {text}",
+                )
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
             # ponytail: one brief per day, between the set time and noon (PC may boot late).
@@ -388,6 +396,9 @@ def _scheduler() -> None:
                 text = ultron_brain.persona(text)
                 push_event("brief", text)
                 _telegram(f"☀️ {text}")
+                push_notify.notify(
+                    "Your morning brief", text, "ultron-brief", note=text
+                )
         except Exception:
             logger.warning("Ultron scheduler error", exc_info=True)
         time.sleep(15)

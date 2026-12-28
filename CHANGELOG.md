@@ -16,6 +16,15 @@ press **Pair my phone** and open the web app's code with the phone's camera. Onl
 app's files load without the pairing key, and the key opens only Ultron's own routes.
 See the [phone web app guide](docs/user-guide/phone.md).
 
+**Notifications in the phone web app.** Optional, off until you switch them on in the
+app, and they need the new `phone-push` extra on the PC. Ultron says when it has finished
+what you asked from the phone, needs your approval, couldn't finish, or has a reminder,
+but never while the app is on screen. The text of an answer stays off the lock screen
+unless you turn on **Show the text**.
+
+**Lock the phone while Ultron works.** The PC finishes what you asked in the web app, and
+the app shows how it ended when you come back.
+
 **Faster voice.** Hands-free with the local ears writes your sentence down while you
 pause, and answers as soon as it reads as finished instead of always waiting the full
 pause. The first words are spoken sooner.

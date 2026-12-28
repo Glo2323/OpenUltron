@@ -2579,6 +2579,9 @@ class _ReplyRequest(BaseModel):
     image: str | None = Field(None, max_length=3_000_000)
     # Heard rather than typed: answering a pending action then needs a voice match.
     spoken: bool = False
+    # The web app names each prompt, so it can finish without the stream and be
+    # asked about later (phone_turns).
+    turn_id: str | None = Field(None, max_length=40)
 
 
 # A status frame in the reply stream: ASCII record separator, one JSON line.
@@ -2681,8 +2684,12 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     in so the HUD orb can show thinking effort and tool use.
     """
     _check(request, json_body=True)
+    from ultron import phone_link
+
+    broke = False  # an error was turned into a spoken apology
 
     def body():
+        nonlocal broke
         from ultron.server import assistant_tools
 
         said = ""  # each sentence is remembered as soon as it's complete
@@ -2722,6 +2729,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
                 elif req.events:
                     yield event_frame(item)
         except Exception as exc:
+            broke = True
             logger.warning("Ultron stream failed: %s", exc)
             detail = _explain_brain_error(exc)
             if req.events:
@@ -2730,11 +2738,73 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         finally:
             assistant_tools.remember_said(said)
 
+    chunks = body()
+    phone = phone_link.verify(request.headers.get(phone_link.HEADER))
+    if phone and req.turn_id:
+        chunks = _phone_turn(req, chunks, failed=lambda: broke)
     return StreamingResponse(
-        body(),
+        chunks,
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _phone_turn(req: _ReplyRequest, chunks: Any, failed: Any) -> Any:
+    """Run a phone's prompt to its end, also when the phone is locked meanwhile."""
+    from ultron.server import phone_turns, push_notify
+
+    turn = str(req.turn_id)
+    if not phone_turns.valid_id(turn):
+        raise HTTPException(status_code=422, detail="bad turn_id")
+    started = time.time()
+    said = [m.get("content") for m in req.messages if m.get("role") == "user"]
+
+    def ended(state: str, text: str) -> None:
+        if state == "done" and text.strip():
+            keep(text)
+        push_notify.turn_ended(state, text, approval=req.conversation_id in _DRAFTS)
+
+    def keep(text: str) -> None:
+        # The phone uploads what it showed under the same ids: stored once.
+        who = (("u", "user", said[-1] if said else ""), ("r", "ultron", text.strip()))
+        _add_history(
+            [
+                {
+                    "id": f"phone-{turn}-{end}",
+                    "ts": started + i / 1000,
+                    "role": role,
+                    "text": words,
+                    "from": "phone",
+                }
+                for i, (end, role, words) in enumerate(who)
+            ]
+        )
+
+    return phone_turns.run(
+        turn,
+        chunks,
+        is_text=lambda c: not c.startswith(EVENT_MARK),
+        failed=failed,
+        on_end=ended,
+    )
+
+
+@ultron_router.get("/v1/ultron/reply/status")
+def ultron_reply_status(request: Request, turn_id: str) -> dict[str, Any]:
+    """How a phone prompt is going, for a phone whose stream broke."""
+    _check(request)
+    from ultron.server import phone_turns
+
+    return phone_turns.status(turn_id)
+
+
+@ultron_router.post("/v1/ultron/reply/cancel")
+def ultron_reply_cancel(request: Request, body: dict[str, Any]) -> dict[str, bool]:
+    """The phone's Stop: a broken stream alone no longer stops its prompt."""
+    _check(request, json_body=True)
+    from ultron.server import phone_turns
+
+    return {"stopped": phone_turns.cancel(str(body.get("turn_id") or ""))}
 
 
 def _wiring() -> tuple[str, str]:
@@ -3474,6 +3544,57 @@ def ultron_phone_unpair(request: Request) -> dict[str, bool]:
     return {"paired": False}
 
 
+@ultron_router.get("/v1/ultron/push/key")
+def ultron_push_key(request: Request) -> dict[str, str]:
+    """The key a phone's browser needs to subscribe to notifications."""
+    _check(request)
+    from ultron.server import push_notify
+
+    try:
+        return {"key": push_notify.public_key()}
+    except push_notify.PushUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@ultron_router.get("/v1/ultron/push")
+def ultron_push(request: Request) -> dict[str, Any]:
+    _check(request)
+    from ultron.server import push_notify
+
+    return {
+        "phones": push_notify.count(),
+        "show_text": push_notify.show_text(),
+        "last": push_notify.last(),
+    }
+
+
+@ultron_router.post("/v1/ultron/push")
+def ultron_push_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Change what is in the body: subscribe, unsubscribe or show_text."""
+    _check(request, json_body=True)
+    from ultron.server import push_notify
+
+    try:
+        if "subscribe" in body:
+            push_notify.subscribe(body["subscribe"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if "unsubscribe" in body:
+        push_notify.unsubscribe(str(body["unsubscribe"]))
+    if "show_text" in body:
+        push_notify.show_text(body["show_text"] is True)
+    return ultron_push(request)
+
+
+@ultron_router.post("/v1/ultron/push/test")
+def ultron_push_test(request: Request) -> dict[str, Any]:
+    """Send one now, also while the app is on screen: you asked for it."""
+    _check(request)
+    from ultron.server import push_notify
+
+    return push_notify.send("Ultron", "Notifications work.", "ultron-test")
+
+
 def _history_file():  # noqa: ANN202
     from ultron.core.paths import get_config_dir
 
@@ -3501,9 +3622,13 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
     """Append chat lines (the PC after each reply, the phone when it reconnects).
     Each line has a client-made id, so a retried upload is not stored twice."""
     _check(request, json_body=True)
+    return {"added": _add_history(body.get("entries") or [])}
+
+
+def _add_history(entries: list[Any]) -> int:
     seen = {e.get("id") for e in _history_tail(2000)}
     added = []
-    for e in (body.get("entries") or [])[:200]:
+    for e in entries[:200]:
         if not isinstance(e, dict) or e.get("role") not in ("user", "ultron"):
             continue
         text, eid = e.get("text"), str(e.get("id") or "")[:64]
@@ -3524,7 +3649,7 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.writelines(json.dumps(a, ensure_ascii=False) + "\n" for a in added)
-    return {"added": len(added)}
+    return len(added)
 
 
 @ultron_router.get("/v1/ultron/presence")
@@ -3548,14 +3673,26 @@ def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any
 
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
-    request: Request, client: str = "hud", listening: bool = False
+    request: Request,
+    client: str = "hud",
+    listening: bool = False,
+    visible: bool | None = None,
 ) -> dict[str, Any]:
     """Reminders / morning brief waiting to be spoken. The HUD reports when it
-    is listening so the background desktop app pauses its own mic (no double answers)."""
+    is listening so the background desktop app pauses its own mic (no double answers).
+    The phone's web app also says whether it is on screen (*visible*)."""
     _check(request)
     import time as _time
 
-    from ultron.server import assistant_tools
+    from ultron import phone_link
+    from ultron.server import assistant_tools, push_notify
+
+    notes: list[str] = []
+    if visible is not None and phone_link.verify(
+        request.headers.get(phone_link.HEADER)
+    ):
+        push_notify.app_poll(visible)
+        notes = push_notify.take_notes() if visible else []
 
     if client == "hud" and listening:
         assistant_tools._HUD_LISTENING["at"] = _time.time()
@@ -3566,6 +3703,7 @@ def ultron_events(
 
     return {
         "events": assistant_tools.pop_events() if take else [],
+        "notes": notes,
         "hud_listening": hud_listening(),
         "look": sentinel_mode.look(),
         "restart_at": _RESTART["at"],
