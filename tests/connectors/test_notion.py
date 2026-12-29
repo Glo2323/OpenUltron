@@ -207,6 +207,59 @@ def test_render_blocks_to_markdown() -> None:
     assert "---" in result
 
 
+@patch("ultron.connectors.notion._notion_api_search")
+@patch("ultron.connectors.notion._notion_api_get_blocks")
+def test_sync_includes_nested_blocks(mock_blocks, mock_search) -> None:
+    """Text in toggles, columns, tables and nested lists is part of the page."""
+    from ultron.connectors.notion import NotionConnector  # noqa: PLC0415
+
+    def block(block_type: str, text: str = "", nested_id: str = "", **data) -> dict:
+        if text:
+            data["rich_text"] = [{"plain_text": text}]
+        return {
+            "id": nested_id or "leaf",
+            "type": block_type,
+            "has_children": bool(nested_id),
+            block_type: data,
+        }
+
+    def row(*cells: str) -> dict:
+        return block("table_row", cells=[[{"plain_text": cell}] for cell in cells])
+
+    tree = {
+        "page1": [
+            block("toggle", "Wi-Fi", "toggle"),
+            block("bulleted_list_item", "Fruit", "list"),
+            block("column_list", nested_id="columns"),
+            block("table", nested_id="table"),
+            block("child_page", nested_id="subpage", title="Budget"),
+        ],
+        "toggle": [block("paragraph", "The password is swordfish.")],
+        "list": [block("to_do", "Apples", "apples", checked=True)],
+        "apples": [block("bulleted_list_item", "Red ones")],
+        "columns": [block("column", nested_id="column")],
+        "column": [block("paragraph", "Left column")],
+        "table": [row("Name", "Phone"), row("Ann", "555-0100")],
+    }
+    mock_search.return_value = {"results": _SEARCH_RESPONSE["results"][:1]}
+    # A request for the sub-page would raise a KeyError.
+    mock_blocks.side_effect = lambda _token, block_id: tree[block_id]
+
+    (doc,) = NotionConnector(token="ntn_fake").sync()
+
+    assert doc.content == (
+        "Wi-Fi\n"
+        "The password is swordfish.\n"
+        "- Fruit\n"
+        "   - [x] Apples\n"
+        "      - Red ones\n"
+        "Left column\n"
+        "| Name | Phone |\n"
+        "| Ann | 555-0100 |\n"
+        "[Page: Budget]"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Test 6 — disconnect removes the credentials file
 # ---------------------------------------------------------------------------
@@ -512,3 +565,97 @@ def test_http_search_does_not_filter_out_databases(respx_mock):
 
     assert "filter" not in json.loads(route.calls[0].request.content)
     assert route.calls[0].request.headers["Notion-Version"] == "2022-06-28"
+
+
+def _text_block(text: str) -> dict:
+    return {"type": "paragraph", "paragraph": {"rich_text": [{"plain_text": text}]}}
+
+
+def test_http_blocks_of_a_long_page_are_paginated(respx_mock):
+    from ultron.connectors.notion import _notion_api_get_blocks
+
+    route = respx_mock.get("https://api.notion.com/v1/blocks/page1/children")
+    route.side_effect = [
+        httpx.Response(
+            200,
+            json={
+                "results": [_text_block("first")],
+                "has_more": True,
+                "next_cursor": "opaque-cursor",
+            },
+        ),
+        httpx.Response(200, json={"results": [_text_block("last")], "has_more": False}),
+    ]
+
+    blocks = _notion_api_get_blocks("ntn_fake", "page1")
+
+    assert blocks == [_text_block("first"), _text_block("last")]
+    assert [dict(c.request.url.params) for c in route.calls] == [
+        {"page_size": "100"},
+        {"page_size": "100", "start_cursor": "opaque-cursor"},
+    ]
+
+
+def test_nested_block_that_is_not_shared_is_left_out(respx_mock):
+    from ultron.connectors.notion import _fetch_block_tree
+
+    synced = {"id": "s1", "type": "synced_block", "has_children": True}
+    url = "https://api.notion.com/v1/blocks"
+    respx_mock.get(f"{url}/page1/children").respond(
+        200, json={"results": [synced, _text_block("last")], "has_more": False}
+    )
+    nested = respx_mock.get(f"{url}/s1/children").respond(404)
+
+    assert _fetch_block_tree("ntn_fake", "page1") == [synced, _text_block("last")]
+
+    nested.respond(500)
+    with pytest.raises(httpx.HTTPStatusError):
+        _fetch_block_tree("ntn_fake", "page1")
+
+
+def test_rate_limited_requests_are_tried_again(respx_mock, monkeypatch):
+    from ultron.connectors import notion
+
+    waits: List[int] = []
+    monkeypatch.setattr(notion.time, "sleep", waits.append)
+    empty = httpx.Response(200, json={"results": [], "has_more": False})
+    api = "https://api.notion.com/v1"
+    limited = httpx.Response(429, headers={"Retry-After": "2"})
+
+    blocks = respx_mock.get(f"{api}/blocks/page1/children")
+    blocks.side_effect = [
+        limited,
+        httpx.Response(200, json={"results": [_text_block("text")], "has_more": False}),
+    ]
+    assert notion._fetch_block_tree("ntn_fake", "page1") == [_text_block("text")]
+    respx_mock.post(f"{api}/search").side_effect = [limited, empty]
+    assert notion._notion_api_search("ntn_fake")["results"] == []
+    query = respx_mock.post(f"{api}/databases/db1/query")
+    query.side_effect = [httpx.Response(429), empty]
+    assert notion._notion_api_query_database("ntn_fake", "db1")["results"] == []
+    assert waits == [2, 2, 5]
+
+
+def test_rate_limit_that_does_not_end_is_an_error(respx_mock, monkeypatch):
+    from ultron.connectors import notion
+
+    monkeypatch.setattr(notion.time, "sleep", lambda _: None)
+    route = respx_mock.get("https://api.notion.com/v1/blocks/page1/children").respond(
+        429, headers={"Retry-After": "1"}
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        notion._notion_api_get_blocks("ntn_fake", "page1")
+    assert route.call_count == 4
+
+
+@pytest.mark.parametrize("cursor", [None, "", "same-cursor"])
+def test_invalid_block_pagination_stops(respx_mock, cursor):
+    from ultron.connectors.notion import _notion_api_get_blocks
+
+    route = respx_mock.get("https://api.notion.com/v1/blocks/page1/children").respond(
+        200, json={"results": [], "has_more": True, "next_cursor": cursor}
+    )
+
+    with pytest.raises(ValueError, match="pagination cursor"):
+        _notion_api_get_blocks("ntn_fake", "page1")
+    assert route.call_count <= 2

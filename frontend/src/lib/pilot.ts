@@ -6,6 +6,20 @@ import type { PhoneLink } from './phone';
 /** old: Android 10 or earlier. off: not allowed yet in Android's Accessibility settings. */
 export const pilotState = (): Promise<'old' | 'off' | 'ready'> =>
   invoke<{ state: 'old' | 'off' | 'ready' }>('plugin:ultronpilot|state').then((r) => r.state, () => 'old');
+/** Calls [ready] once Android has started Pilot, which can take a moment after the switch (issue #377). Returns how to stop. */
+export function whenPilotReady(ready: () => void): () => void {
+  let stopped = false;
+  const timer = setInterval(() => void pilotState().then((s) => {
+    if (s !== 'ready' || stopped) return;
+    stop();
+    ready();
+  }), 1000);
+  const stop = () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+  return stop;
+}
 export const allowPilot = () => invoke('plugin:ultronpilot|allow').catch(() => undefined);
 
 /** The clouds that may drive, in your order. Gemma is too slow for it, so it never does. */

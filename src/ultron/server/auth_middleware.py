@@ -46,12 +46,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # preflight is identified by both headers required by the CORS protocol.
         if self._is_cors_preflight(request):
             return await call_next(request)
-        if self._api_key and self._requires_auth(request.url.path):
-            # A paired phone authenticates with its scoped phone key instead of
-            # the PC's local API key (which never leaves this PC). The phone
-            # guard middleware still restricts it to Ultron/speech/chat routes.
-            if self._paired_phone(request):
-                return await call_next(request)
+        if (
+            self._api_key
+            and self._requires_auth(request.url.path)
+            and not self._paired_phone(request)
+        ):
             auth = request.headers.get("Authorization", "")
             if not auth:
                 return JSONResponse(
@@ -69,6 +68,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _paired_phone(request: Request) -> bool:
+        """The phone's own key stands in for the PC's API key, which stays here."""
         from ultron import phone_link
 
         return (

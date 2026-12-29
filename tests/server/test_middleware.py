@@ -157,8 +157,8 @@ class TestSpeechHeaders:
         assert "microphone=(self)" in policy
         assert "microphone=()" not in policy
 
-    def test_camera_only_for_same_origin_and_no_geolocation(self):
-        """Vision mode and the phone's QR scanner need the camera here."""
+    def test_camera_only_for_same_origin_and_geolocation_blocked(self):
+        """The phone's web app shows its camera; no other origin may."""
         policy = SECURITY_HEADERS["Permissions-Policy"]
         assert "camera=(self)" in policy
         assert "geolocation=()" in policy

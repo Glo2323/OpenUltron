@@ -154,9 +154,7 @@ def _resolve_mode(mode: Any, state: dict[str, Any]) -> str:
     if wanted in ("plan", "build"):
         return wanted
     return (
-        "build"
-        if str(state.get("mode") or "").strip().lower() == "build"
-        else "plan"
+        "build" if str(state.get("mode") or "").strip().lower() == "build" else "plan"
     )
 
 
@@ -243,7 +241,7 @@ def workflow_context() -> str:
     where = f" (session {sid})" if sid else ""
     return (
         f" OpenCode{where} sent a reply that appears to be waiting for you: "
-        f"\"{snippet}\". Read every message OpenCode sent and keep the workflow "
+        f'"{snippet}". Read every message OpenCode sent and keep the workflow '
         "moving: reply to it with ask_opencode in the same session (mode 'build' "
         "when the user asked for edits or to proceed), or ask the user what to "
         "reply. Never just read its message and stop; mode 'build' is what "
@@ -387,9 +385,7 @@ def _extract_reply(stdout: str) -> tuple[str, str]:
     return "\n".join(texts).strip(), session_id
 
 
-def _run_cli(
-    args: list[str], *, timeout: float
-) -> subprocess.CompletedProcess[str]:
+def _run_cli(args: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
     """Run the OpenCode CLI in this project (no shell). Patchable in tests."""
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(
@@ -417,9 +413,7 @@ def _interrupt_session(session_id: str) -> bool:
     session_id = str(session_id or "").strip()
     if not session_id:
         return False
-    service_file = (
-        Path.home() / ".local" / "state" / "opencode" / "service.json"
-    )
+    service_file = Path.home() / ".local" / "state" / "opencode" / "service.json"
     try:
         info = json.loads(service_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -574,9 +568,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         # Once the user approved build for this OpenCode workflow, a short
         # answer to OpenCode's pending question ("use src/foo.py") continues
         # it in build mode without repeating the approval words.
-        continuing = (
-            str(state.get("mode") or "").strip().lower() == "build"
-            and bool(state.get("waiting"))
+        continuing = str(state.get("mode") or "").strip().lower() == "build" and bool(
+            state.get("waiting")
         )
         if not continuing:
             return (

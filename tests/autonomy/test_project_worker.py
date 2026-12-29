@@ -53,9 +53,7 @@ def test_project_worker_lease_is_idempotent_and_excludes_other_live_workers(
     tmp_path,
 ):
     memory, _manager, project = _authorized_project(tmp_path)
-    child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"]
-    )
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         child_started = psutil.Process(child.pid).create_time()
         first = memory.acquire_project_worker(
@@ -94,11 +92,14 @@ def test_project_worker_lease_is_idempotent_and_excludes_other_live_workers(
             worker_pid=os.getpid(),
             worker_started_at=psutil.Process().create_time(),
         )
-        assert memory.heartbeat_project_worker(
-            project.id,
-            worker_pid=child.pid,
-            worker_started_at=child_started,
-        ) is None
+        assert (
+            memory.heartbeat_project_worker(
+                project.id,
+                worker_pid=child.pid,
+                worker_started_at=child_started,
+            )
+            is None
+        )
         assert memory.release_project_worker(
             project.id,
             worker_pid=child.pid,
@@ -174,9 +175,7 @@ def test_controller_starts_one_worker_verifies_it_and_detects_death(tmp_path):
 
     def spawner(project_id, *, max_tasks, max_runtime_seconds):
         assert project_id == project.id
-        proc = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"]
-        )
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         spawned.append(proc)
         return proc
 
@@ -256,9 +255,7 @@ def test_controller_continue_resumes_paused_project_and_pause_stops_resume(
     spawned = []
 
     def spawner(_project_id, *, max_tasks, max_runtime_seconds):
-        proc = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"]
-        )
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         spawned.append(proc)
         return proc
 

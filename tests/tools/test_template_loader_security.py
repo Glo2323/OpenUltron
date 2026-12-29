@@ -8,6 +8,8 @@ templates must not allow command injection through parameter substitution.
 from __future__ import annotations
 
 import os
+import shlex
+import sys
 
 import pytest
 
@@ -16,6 +18,10 @@ from ultron.tools.templates.loader import (
     discover_templates,
     safe_eval_expr,
 )
+
+# `echo` is a program on Linux and macOS but only a cmd.exe built-in on Windows, and
+# templates run without a shell. This prints its one argument on every system.
+ECHO = f"{shlex.quote(sys.executable)} -c 'import sys; print(sys.argv[1])' {{msg}}"
 
 # Expressions that previously reached arbitrary code execution via the
 # sandbox escape, plus other dangerous constructs. All must raise.
@@ -74,12 +80,13 @@ def test_shell_action_neutralizes_injection(tmp_path) -> None:
     tmpl = ToolTemplate(
         {
             "name": "echoer",
-            "action": {"type": "shell", "command": "echo {msg}"},
+            "action": {"type": "shell", "command": ECHO},
         }
     )
-    result = tmpl.execute(msg=f"hello; touch {marker}")
+    msg = f"hello; touch {marker}"
+    result = tmpl.execute(msg=msg)
     # The injected command text is echoed back literally, not executed.
-    assert "hello" in result.content
+    assert result.content == msg
     assert not marker.exists(), "command injection executed — marker was created"
 
 
@@ -88,7 +95,7 @@ def test_shell_action_passes_values_as_single_argument() -> None:
     tmpl = ToolTemplate(
         {
             "name": "echoer",
-            "action": {"type": "shell", "command": "echo {msg}"},
+            "action": {"type": "shell", "command": ECHO},
         }
     )
     result = tmpl.execute(msg="a b c")
@@ -111,13 +118,12 @@ def test_shell_action_command_substitution_is_inert(tmp_path) -> None:
     tmpl = ToolTemplate(
         {
             "name": "echoer",
-            "action": {"type": "shell", "command": "echo {msg}"},
+            "action": {"type": "shell", "command": ECHO},
         }
     )
-    tmpl.execute(msg=f"$(touch {marker})")
-    assert not marker.exists()
-    tmpl.execute(msg=f"`touch {marker}`")
-    assert not marker.exists()
+    for msg in (f"$(touch {marker})", f"`touch {marker}`"):
+        assert tmpl.execute(msg=msg).content == msg
+        assert not marker.exists()
 
 
 def test_attribute_access_unavailable_even_for_param_objects() -> None:

@@ -143,11 +143,11 @@ class NativeAgentExecutor:
         output = str(data.get("content") or "")
         success = bool(data.get("success")) and getattr(proc, "returncode", 1) == 0
         raw_tool_calls = data.get("tool_calls")
-        tool_calls = tuple(
-            item
-            for item in raw_tool_calls[:100]
-            if isinstance(item, dict)
-        ) if isinstance(raw_tool_calls, list) else ()
+        tool_calls = (
+            tuple(item for item in raw_tool_calls[:100] if isinstance(item, dict))
+            if isinstance(raw_tool_calls, list)
+            else ()
+        )
         return ExecutionResult(
             success,
             output=output[-6000:],
@@ -163,9 +163,7 @@ class NativeAgentExecutor:
 
     @classmethod
     def verify(cls, task: Task, project: Project) -> VerificationResult:
-        return OpenCodeExecutor.verify(
-            task, project, env=cls._child_environment()
-        )
+        return OpenCodeExecutor.verify(task, project, env=cls._child_environment())
 
     @staticmethod
     def modified_files(workspace: str) -> list[str]:

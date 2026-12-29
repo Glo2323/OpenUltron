@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import type { ReactNode, ErrorInfo } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { ErrorReportPanel } from './ErrorReportPanel';
 
 interface Props {
   children: ReactNode;
@@ -39,9 +40,21 @@ export class ErrorBoundary extends Component<Props, State> {
             <h2 className="text-lg font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
               Something went wrong
             </h2>
-            <p className="text-sm mb-4" style={{ color: 'var(--color-text-secondary)' }}>
-              {this.state.error?.message || 'An unexpected error occurred.'}
-            </p>
+            {this.state.error ? (
+              <ErrorReportPanel
+                report={{
+                  message: 'The Ultron window hit an unexpected error.',
+                  error: `${this.state.error.name}: ${this.state.error.message}${
+                    this.state.error.stack ? `\n${this.state.error.stack}` : ''
+                  }`,
+                  steps: ['Reload the window (Try again)', 'uv run ultron doctor'],
+                }}
+              />
+            ) : (
+              <p className="text-sm mb-4" style={{ color: 'var(--color-text-secondary)' }}>
+                An unexpected error occurred.
+              </p>
+            )}
             <button
               onClick={() => this.setState({ hasError: false, error: null })}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer"

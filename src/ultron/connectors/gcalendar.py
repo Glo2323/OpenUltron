@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -55,8 +56,10 @@ def _gcal_api_user_email(token: str) -> str:
 
 def _gcal_api_event_get(token: str, calendar_id: str, event_id: str) -> Dict[str, Any]:
     """Fetch a single calendar event resource."""
+    # Holiday and birthday calendars have a ``#`` in their ID. Unescaped,
+    # everything after it would be cut off the URL.
     resp = httpx.get(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
+        f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events/{event_id}",
         headers={"Authorization": f"Bearer {token}"},
         timeout=30.0,
     )
@@ -72,7 +75,7 @@ def _gcal_api_event_patch(
 ) -> Dict[str, Any]:
     """Patch a calendar event with a partial update body."""
     resp = httpx.patch(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
+        f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events/{event_id}",
         headers={"Authorization": f"Bearer {token}"},
         json=body,
         timeout=30.0,
@@ -141,7 +144,7 @@ def _gcal_api_events_list(
         params["timeMin"] = time_min
 
     resp = httpx.get(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events",
+        f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events",
         headers={"Authorization": f"Bearer {token}"},
         params=params,
         timeout=30.0,

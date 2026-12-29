@@ -11,6 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.clock_fakes import own_clock
+
 
 @pytest.fixture
 def manager():
@@ -63,7 +65,7 @@ class TestSchedulerBasic:
         from ultron.agents.scheduler import AgentScheduler
 
         fixed_now = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc).timestamp()
-        monkeypatch.setattr(scheduler_module.time, "time", lambda: fixed_now)
+        own_clock(monkeypatch, scheduler_module, time=lambda: fixed_now)
         scheduler = AgentScheduler(manager=manager, executor=MagicMock())
         agent = manager.create_agent(
             name="timezone-agent",

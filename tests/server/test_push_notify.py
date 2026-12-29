@@ -1,178 +1,262 @@
-"""Free Web Push notifications to the paired phone."""
+"""Phone notifications: optional, private, and never while the app is on screen."""
 
 from __future__ import annotations
 
 import base64
+import json
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
-from ultron.server import push_notify
-from ultron.server.ultron_safety import _lock, db
+pytest.importorskip("fastapi")
 
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
-@pytest.fixture(autouse=True)
-def _clean_push_state():
-    with _lock, db() as con:
-        con.execute("DELETE FROM push_subscriptions")
-    with push_notify._POLL_LOCK:
-        push_notify._PHONE_POLL.update(at=0.0, visible=False)
-    yield
+from ultron import phone_link  # noqa: E402
+from ultron.server import assistant_tools, push_notify, ultron_brain  # noqa: E402
+from ultron.server.ultron_safety import _lock, db  # noqa: E402
 
-
-_SUB = {
-    "endpoint": "https://push.example.test/v1/abc",
-    "keys": {"p256dh": "p256dh-value", "auth": "auth-value"},
+SUB = {
+    "endpoint": "https://push.example.test/abc",
+    "keys": {"p256dh": "key", "auth": "auth"},
 }
 
 
-def test_public_key_is_a_p256_point():
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    with _lock, db() as con:
+        con.execute("DELETE FROM push_subscriptions")
+    push_notify.show_text(False)
+    push_notify._APP.update(at=0.0, visible=False)
+    push_notify._NOTES.clear()
+    monkeypatch.setattr(push_notify, "_WAIT_S", 0.3)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    out: list[tuple[str, str]] = []
+    monkeypatch.setattr(push_notify, "send", lambda t, b, tag: out.append((t, b)))
+    push_notify.subscribe(SUB)
+    return out
+
+
+@pytest.fixture
+def phone(tmp_path, monkeypatch):
+    monkeypatch.setattr(phone_link, "KEY", tmp_path / "phone.key")
+    app = FastAPI()
+    app.include_router(ultron_brain.ultron_router)
+    app.add_middleware(phone_link.guard_middleware)
+    client = TestClient(app, base_url="https://pc.tail1234.ts.net")
+    client.headers["x-ultron-phone"] = phone_link.pair()
+    return client
+
+
+def _settle() -> None:
+    for t in threading.enumerate():
+        if t.name == "ultron-push":
+            t.join(5)
+
+
+# -- the lock screen --------------------------------------------------------------
+
+
+def test_the_answer_stays_off_the_lock_screen_by_default(sent):
+    push_notify.turn_ended("done", "Your salary is 100.")
+    push_notify.turn_ended("done", "Send this to Ana?", approval=True)
+    push_notify.turn_ended("failed", "Let me see.")
+    push_notify.turn_ended("stopped", "Let me")  # you did that yourself
+    push_notify.notify("Ultron reminder", "see the doctor", "r")
+    _settle()
+    assert sorted(t for t, _ in sent) == [
+        "Ultron couldn’t finish",
+        "Ultron finished",
+        "Ultron needs your approval",
+        "Ultron reminder",
+    ]
+    assert {body for _, body in sent} == {"Open Ultron to see it."}
+
+
+def test_the_text_is_shown_once_the_owner_asks_for_it(sent, phone):
+    assert phone.get("/v1/ultron/push").json()["show_text"] is False
+    said = phone.post("/v1/ultron/push", json={"show_text": True}).json()
+    assert said["show_text"] is True
+    push_notify.turn_ended("done", "It is 20 degrees.")
+    _settle()
+    assert sent == [("Ultron finished", "It is 20 degrees.")]
+    # Anything but a plain true is off.
+    said = phone.post("/v1/ultron/push", json={"show_text": "yes"}).json()
+    assert said["show_text"] is False
+
+
+# -- the app on screen --------------------------------------------------------------
+
+
+def test_nothing_is_pushed_while_the_app_is_on_screen(sent, phone):
+    phone.get("/v1/ultron/events?visible=1")
+    push_notify.turn_ended("done", "Hi.")
+    push_notify.notify("Ultron reminder", "tea", "r", note="Reminder: tea")
+    time.sleep(0.05)
+    assert phone.get("/v1/ultron/events?visible=1").json()["notes"] == []
+    _settle()
+    assert sent == []
+    # The reminder is shown in the app instead, once.
+    assert phone.get("/v1/ultron/events?visible=1").json()["notes"] == ["Reminder: tea"]
+    assert phone.get("/v1/ultron/events?visible=1").json()["notes"] == []
+
+
+def test_it_is_pushed_when_the_phone_was_locked_without_a_word(sent, phone):
+    phone.get("/v1/ultron/events?visible=1")
+    push_notify.turn_ended("done", "Hi.")  # and no poll after this
+    _settle()
+    assert len(sent) == 1
+
+
+def test_it_is_pushed_at_once_when_the_app_leaves_the_screen(sent, phone, monkeypatch):
+    monkeypatch.setattr(push_notify, "_WAIT_S", 30)
+    phone.get("/v1/ultron/events?visible=1")
+    push_notify.turn_ended("done", "Hi.")
+    phone.get("/v1/ultron/events?visible=0")
+    _settle()
+    assert len(sent) == 1
+
+
+def test_only_the_paired_web_app_counts_as_on_screen(phone):
+    phone.get("/v1/ultron/events")  # the Android app says nothing about it
+    assert push_notify._APP["visible"] is False
+    del phone.headers["x-ultron-phone"]
+    local = {"host": "localhost"}
+    assert (
+        phone.get("/v1/ultron/events?visible=1", headers=local).status_code == 200
+    )  # the PC's own window
+    assert push_notify._APP["visible"] is False
+
+
+# -- optional packages --------------------------------------------------------------
+
+
+def test_ultron_starts_and_pushes_nothing_without_the_packages():
+    """In a process of its own, where importing them fails."""
+    code = """
+import sys
+for name in ("pywebpush", "py_vapid", "cryptography"):
+    sys.modules[name] = None
+from ultron.server import push_notify, ultron_brain
+assert push_notify.notify("a", "b", "c") is False
+try:
+    push_notify.public_key()
+except push_notify.PushUnavailable as exc:
+    assert "phone-push" in str(exc)
+else:
+    raise SystemExit("no error")
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_packages_are_not_loaded_before_a_phone_asks():
+    code = """
+import sys
+from ultron.server import push_notify, ultron_brain
+push_notify.notify("a", "b", "c")
+print([m for m in ("pywebpush", "py_vapid") if m in sys.modules])
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.stdout.strip().endswith("[]"), done.stderr
+
+
+def test_the_phone_is_told_what_to_install(phone, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pywebpush", None)
+    r = phone.get("/v1/ultron/push/key")
+    assert r.status_code == 503
+    assert "--extra phone-push" in r.json()["detail"]
+
+
+# -- sending ----------------------------------------------------------------------
+
+
+def test_subscribe_checks_what_it_gets(phone):
+    def post(sub):
+        return phone.post("/v1/ultron/push", json={"subscribe": sub})
+
+    assert post(SUB).json()["phones"] == 1
+    assert post(SUB).json()["phones"] == 1  # the same phone again
+    for bad in (None, {}, {**SUB, "endpoint": "http://x"}, {**SUB, "keys": {}}):
+        assert post(bad).status_code == 422
+    gone = phone.post("/v1/ultron/push", json={"unsubscribe": SUB["endpoint"]})
+    assert gone.json()["phones"] == 0
+    del phone.headers["x-ultron-phone"]
+    assert post(SUB).status_code == 403
+
+
+def test_public_key_is_a_p256_point(tmp_path, monkeypatch):
+    pytest.importorskip("pywebpush")
+    monkeypatch.setattr(push_notify, "get_config_dir", lambda: tmp_path)
     key = push_notify.public_key()
     raw = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))
-    assert len(raw) == 65
-    assert raw[0] == 4
+    assert (len(raw), raw[0]) == (65, 4)
+    assert push_notify.public_key() == key
+    if sys.platform != "win32":
+        assert (tmp_path / "push_vapid.pem").stat().st_mode & 0o077 == 0
 
 
-def test_subscribe_and_validate():
-    assert push_notify.subscribe(_SUB, "Phone Browser") == 1
-    subs = push_notify.subscriptions()
-    assert subs[0]["endpoint"] == _SUB["endpoint"]
-    assert subs[0]["keys"] == _SUB["keys"]
-    # Re-subscribing the same endpoint updates it, never duplicates it.
-    assert push_notify.subscribe(_SUB, "Phone Browser 2") == 1
-    assert push_notify.subscription_count() == 1
-    with pytest.raises(ValueError):
-        push_notify.subscribe({"endpoint": "http://insecure", "keys": _SUB["keys"]})
-    with pytest.raises(ValueError):
-        push_notify.subscribe({"endpoint": _SUB["endpoint"], "keys": {}})
+def test_send_forgets_a_phone_that_is_gone(tmp_path, monkeypatch):
+    pywebpush = pytest.importorskip("pywebpush")
+    monkeypatch.setattr(push_notify, "get_config_dir", lambda: tmp_path)
+    for name in ("ok", "gone", "busy"):
+        push_notify.subscribe({**SUB, "endpoint": f"https://push.example.test/{name}"})
+    seen = []
+
+    def fake(info, data, **kwargs):
+        seen.append((json.loads(data), kwargs["vapid_claims"]["sub"]))
+        code = {"gone": 410, "busy": 503}.get(info["endpoint"].rsplit("/", 1)[1])
+        if code:
+            raise pywebpush.WebPushException(
+                "no", response=SimpleNamespace(status_code=code, text="")
+            )
+
+    monkeypatch.setattr(pywebpush, "webpush", fake)
+    result = push_notify.send("Ultron", "word " * 80)
+    assert result == {"sent": 1, "failed": 1, "removed": 1}
+    assert push_notify.count() == 2
+    assert len(seen[0][0]["body"]) <= 200
+    assert seen[0][1].startswith("mailto:")  # Apple refuses "localhost"
+    assert push_notify.last()["sent"] == 1
 
 
-def test_unsubscribe_one_and_all():
-    push_notify.subscribe(_SUB)
-    other = {**_SUB, "endpoint": "https://push.example.test/v1/def"}
-    push_notify.subscribe(other)
-    assert push_notify.unsubscribe(_SUB["endpoint"]) == 1
-    assert push_notify.subscription_count() == 1
-    assert push_notify.unsubscribe(all_devices=True) == 1
-    assert push_notify.subscription_count() == 0
+# -- reminders and the morning brief ----------------------------------------------
 
 
-def test_notification_is_delivered_and_titled(monkeypatch):
-    push_notify.subscribe(_SUB)
-    calls = []
-    monkeypatch.setattr(
-        push_notify, "_send_finished", lambda *a, **k: calls.append((a, k))
-    )
-
-    # Even a recent visible poll must not suppress delivery: phone timers stop
-    # on lock, so the last poll is often stale by the time the reply finishes.
-    push_notify.note_phone_poll(visible=True)
-    assert push_notify.phone_recently_active()
-    assert push_notify.notify_phone_done("All done") is True
-    assert calls[0][0][0] == "Ultron finished"
-
-    # Waiting for an approval gets a different, attention-grabbing title.
-    assert push_notify.notify_phone_done(
-        "Approve sending this email?", needs_attention=True
-    )
-    assert calls[1][0][0] == "Ultron needs your approval"
-
-
-def test_visibility_state_tracks_foreground():
-    push_notify.note_phone_poll(visible=True)
-    assert push_notify.phone_recently_active()
-    push_notify.note_phone_poll(visible=False)
-    assert not push_notify.phone_recently_active()
-
-
-def test_send_uses_a_valid_vapid_subject(monkeypatch):
-    push_notify.subscribe(_SUB)
-    seen = {}
-
-    def fake(subscription_info, data, **kwargs):
-        seen.update(kwargs)
-        return "ok"
-
-    monkeypatch.setattr("pywebpush.webpush", fake)
-    result = push_notify.send("Ultron", "Done")
-    assert result == {
-        "sent": 1,
-        "failed": 0,
-        "removed": 0,
-        "subscriptions": 1,
-    }
-    assert seen["vapid_claims"]["sub"] == "mailto:ultron@openultron.com"
-
-
-def test_generic_notify_pushes_and_truncates(monkeypatch):
-    push_notify.subscribe(_SUB)
-    calls = []
-    monkeypatch.setattr(
-        push_notify, "_send_finished", lambda *a, **k: calls.append((a, k))
-    )
-    long_text = "word " * 80
-    started = push_notify.notify("Ultron reminder", long_text, tag="ultron-reminder")
-    assert started is True
-    title, body = calls[0][0]
-    assert title == "Ultron reminder"
-    assert len(body) <= 200
-    assert calls[0][1]["tag"] == "ultron-reminder"
-
-
-def test_fired_reminder_pushes_the_phone(monkeypatch):
-    from ultron.server import assistant_tools
-
+@pytest.mark.parametrize(
+    "fire, kind, said, push",
+    [
+        (
+            lambda: assistant_tools._fire_reminder("call the dentist", 7),
+            "reminder",
+            "Reminder: call the dentist",
+            ("Ultron reminder", "call the dentist", "ultron-reminder-7"),
+        ),
+        (
+            lambda: assistant_tools._fire_brief("12 C, 2 meetings."),
+            "brief",
+            "12 C, 2 meetings.",
+            ("Your morning brief", "12 C, 2 meetings.", "ultron-brief"),
+        ),
+    ],
+)
+def test_reminders_and_the_brief_reach_the_phone(monkeypatch, fire, kind, said, push):
     events, pushed = [], []
     monkeypatch.setattr(
         assistant_tools, "push_event", lambda k, t: events.append((k, t))
     )
     monkeypatch.setattr(assistant_tools, "_telegram", lambda _t: None)
-    monkeypatch.setattr(push_notify, "notify", lambda *a, **k: pushed.append((a, k)))
-    assistant_tools._fire_reminder("call the dentist")
-    assert events == [("reminder", "Reminder: call the dentist")]
-    assert pushed[0][0] == ("Ultron reminder", "call the dentist")
-
-
-def test_morning_brief_pushes_the_phone(monkeypatch):
-    from ultron.server import assistant_tools
-
-    events, pushed = [], []
     monkeypatch.setattr(
-        assistant_tools, "push_event", lambda k, t: events.append((k, t))
+        push_notify, "notify", lambda *a, note: pushed.append((a, note))
     )
-    monkeypatch.setattr(assistant_tools, "_telegram", lambda _t: None)
-    monkeypatch.setattr(push_notify, "notify", lambda *a, **k: pushed.append((a, k)))
-    assistant_tools._fire_brief("Good morning: 12 C, 2 meetings.")
-    assert events == [("brief", "Good morning: 12 C, 2 meetings.")]
-    assert pushed[0][0][0] == "Ultron morning brief"
-    assert pushed[0][1]["tag"] == "ultron-brief"
-
-
-def test_no_subscription_means_no_push(monkeypatch):
-    monkeypatch.setattr(push_notify, "_send_finished", lambda *a, **k: None)
-    assert push_notify.notify_phone_done("All done") is False
-
-
-def test_last_push_records_the_result(monkeypatch):
-    monkeypatch.setattr(
-        push_notify,
-        "send",
-        lambda *a, **k: {"sent": 1, "failed": 0, "removed": 0, "subscriptions": 1},
-    )
-    push_notify._send_finished("Ultron reminder", "stretch", tag="ultron-reminder")
-    last = push_notify.last_push()
-    assert last["title"] == "Ultron reminder"
-    assert last["tag"] == "ultron-reminder"
-    assert (last["sent"], last["failed"]) == (1, 0)
-
-
-def test_phone_request_checks_pairing_key(monkeypatch):
-    class Req:
-        headers = {}
-
-    from ultron import phone_link
-
-    monkeypatch.setattr(phone_link, "verify", lambda value: value == "key")
-    Req.headers = {"x-ultron-phone": "key"}
-    assert push_notify.is_phone_request(Req())
-    Req.headers = {}
-    assert not push_notify.is_phone_request(Req())
+    fire()
+    assert events == [(kind, said)]
+    assert pushed == [(push, said)]

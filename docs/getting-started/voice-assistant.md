@@ -7,6 +7,8 @@ search:
 
 # PC Voice Assistant & Agent-Driven Setup
 
+Setting up a phone instead? See the [Android setup guide](android.md).
+
 This guide provides the official, self-contained setup path for running OpenUltron's PC voice assistant (desktop orb, wake word, speech-to-text, text-to-speech, and HUD). Every step uses non-interactive commands so both developers and automated setup agents can execute them directly from this repository without relying on third-party setup guides.
 
 ---
@@ -18,7 +20,7 @@ This guide provides the official, self-contained setup path for running OpenUltr
 | OS | Windows 10/11 (full orb + PC tools), macOS, or Linux | Server, CLI, and browser HUD run on all three OSes |
 | Python | 3.11 – 3.13 | Python 3.14 is unsupported (`requires-python = ">=3.11,<3.14"`) |
 | `uv` | Latest | Python package and virtual-environment manager |
-| Node.js | 22+ | Required for the HUD frontend (and optional OmniRoute) |
+| Node.js | 22.22+ | Required for the HUD frontend (and optional OmniRoute) |
 | Ollama | Latest (optional if using cloud) | Local fallback model and local screen-reading vision model |
 | Rust toolchain | Stable (optional) | Required only when adding `--group desktop-native` |
 
@@ -51,7 +53,7 @@ Install the HUD frontend dependencies:
 
 ```bash
 cd frontend
-npm ci
+npx -y npm@11.19.0 ci
 cd ..
 ```
 
@@ -75,7 +77,7 @@ uv run ultron init --engine ollama --no-download --no-analytics --force
 
 ## 4. Optional: configure OmniRoute free cloud routing
 
-If you want faster cloud responses with automatic local Ollama fallback:
+`.\"Start Ultron.cmd" --setup`, typed in a terminal in Ultron's folder, can connect a free AI key for you: it asks which AI you want and checks the key. On Linux and macOS, run `uv run python -m ultron.launcher --setup --no-start` in Ultron's folder, then restart Ultron. To do it by hand, with automatic local Ollama fallback:
 
 1. Install OmniRoute and bind it to loopback only (`127.0.0.1:20128`):
 
@@ -136,6 +138,12 @@ curl -fsS http://127.0.0.1:8000/health
   ```
 
   Then open `http://localhost:5173/ultron`.
+
+---
+
+## Fix a problem
+
+See [Troubleshooting](https://github.com/codeWithNitish01/OpenUltron#troubleshooting) in the README, or run `uv run ultron doctor`.
 
 ---
 

@@ -8,6 +8,7 @@ Tune with ULTRON_VOICE / ULTRON_PITCH / ULTRON_FX (0 = clean, 1 = default, 2 = h
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import os
 import re
@@ -15,25 +16,22 @@ import threading
 
 import numpy as np
 
+from ultron import languages
+
 VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
 PITCH = os.environ.get("ULTRON_PITCH", "-16Hz")
 RATE = os.environ.get("ULTRON_RATE", "-10%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
-HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
+HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", languages.get("hi")["tts_voice"])
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
 # way, and the Hindi voice reads it far better (Whisper check: 0.97 vs 0.78 match).
 # ponytail: a word list, not a language model; grow it from what Ultron actually says.
-_HINGLISH = set(
-    "hai hain tha thi nahi nahin kya kyun kyon haan aur toh bhi abhi kuch koi baat kar karo "
-    "karna karenge karunga raha rahi rahe gaya gayi bolo batao theek thik accha acha aap tum "
-    "mujhe aapka aapki aapko kaise kaisa kab kahan yeh woh mein ka ki ke ko se ne lekin "
-    "kyunki bahut zyada thoda thodi chahiye sakta sakte hoga hogi baad pehle aaj kal".split()
-)
+_HINGLISH = set(languages.get("hi")["latin_words"])
 
 
 def is_hindi(text: str) -> bool:
     """Devanagari, or mostly Hindi words written in Latin letters."""
-    if re.search("[\u0900-\u097f]", text):
+    if re.search(languages.get("hi")["script"], text):
         return True
     words = re.findall(r"[a-z]+", text.lower())
     hits = sum(w in _HINGLISH for w in words)
@@ -65,6 +63,17 @@ def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
     return (y / peak * 0.9).astype(np.float32)
 
 
+def trim(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Cut the silence around a sentence down to a breath: Edge adds about a second,
+    which was heard as Ultron being slow, before and between its sentences."""
+    loud = np.flatnonzero(
+        np.abs(audio if audio.ndim == 1 else audio.mean(axis=1)) > 0.01
+    )
+    if not len(loud):
+        return audio
+    return audio[max(0, loud[0] - int(sr * 0.03)) : loud[-1] + int(sr * 0.2)]
+
+
 def warm() -> None:
     """Import the voice libraries in the background so the first reply isn't late.
 
@@ -81,7 +90,21 @@ def warm() -> None:
 
 
 def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
-    """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
+    """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet
+    (Edge TTS), about a second: short lines it says often ("Done.") are kept."""
+    if len(text) <= 60:
+        return _short(text, voice)
+    return _synth(text, voice)
+
+
+@functools.lru_cache(maxsize=64)
+def _short(text: str, voice: str | None) -> tuple[np.ndarray, int]:
+    audio, sr = _synth(text, voice)
+    audio.flags.writeable = False  # shared by every later caller
+    return audio, sr
+
+
+def _synth(text: str, voice: str | None) -> tuple[np.ndarray, int]:
     import edge_tts
     import soundfile as sf
 
@@ -98,7 +121,7 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         return buf
 
     data, sr = sf.read(io.BytesIO(asyncio.run(grab())), dtype="float32")
-    return fx(data, sr), sr
+    return fx(trim(data, sr), sr), sr
 
 
 def wav_bytes(

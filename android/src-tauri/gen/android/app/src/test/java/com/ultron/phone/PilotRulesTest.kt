@@ -13,12 +13,16 @@ class PilotRulesTest {
         assertEquals(Step("click", 12), PilotRules.parse("`click #12`"))
         assertEquals(Step("type", 3, "say \"hi\" #9"), PilotRules.parse("type #3 \"say \\\"hi\\\" #9\""))
         assertEquals(Step("scroll", 4, "up"), PilotRules.parse("scroll up #4"))
+        assertEquals(Step("scroll", null, "down"), PilotRules.parse("swipe up"))
+        assertEquals(Step("scroll", 2, "up"), PilotRules.parse("swipe down #2"))
         assertEquals(Step("wait", null, "3000"), PilotRules.parse("wait 90000"))
         for (junk in listOf("I will click #3", "click", "press power", "type \"x\"", "")) assertNull(junk, PilotRules.parse(junk))
     }
 
     @Test fun asksBeforeRiskyTaps() {
         for (l in listOf("Send", "Buy now", "Delete chat", "Allow", "Pay ₹500", "भेजें")) assertTrue(l, PilotRules.risky(l, ""))
+        for (l in listOf("Try 2 months for ₹0", "Start free trial", "Try it free", "Get Premium for $9.99")) assertTrue(l, PilotRules.risky(l, ""))
+        for (l in listOf("Try again", "Get directions", "Start", "Subscriptions", "Headphones ₹1,299")) assertFalse(l, PilotRules.risky(l, ""))
         assertTrue(PilotRules.risky("", "")) // a button with no name at all
         assertTrue(PilotRules.risky("Enviar", "com.chat:id/send_button"))
         assertTrue(PilotRules.risky("", "com.chat:id/btnSend"))
@@ -78,14 +82,45 @@ class PilotRulesTest {
 
     @Test fun asksEveryAiASecondTimeBeforeGivingUp() {
         val asked = mutableListOf<String>()
-        fun run(answers: List<String?>): String? { asked.clear(); return PilotRules.twice(listOf("a", "b"), { asked += "pause" }) { r -> asked += r; answers[asked.count { it != "pause" } - 1] } }
+        fun run(answers: List<String?>): String? { asked.clear(); return PilotRules.quickest(mutableListOf("a", "b"), 5_000, { asked += "pause" }) { r -> asked += r; answers[asked.count { it != "pause" } - 1] } }
         assertEquals("ok", run(listOf("ok")))
         assertEquals(listOf("a"), asked)
         assertEquals("ok", run(listOf(null, null, "ok")))
         assertEquals(listOf("a", "b", "pause", "a"), asked)
         assertEquals(null, run(listOf(null, null, null, null)))
         assertEquals(5, asked.size)
-        assertEquals(null, PilotRules.twice(emptyList<String>(), { error("no pause") }) { "x" })
+        assertEquals(null, PilotRules.quickest(mutableListOf<String>(), 5_000, { error("no pause") }) { "x" })
+    }
+
+    @Test fun aStuckAiCostsTimeOnlyOnce() {
+        val ways = mutableListOf("stuck", "quick")
+        val step = { val t = System.nanoTime(); val said = PilotRules.quickest(ways, 300, { error("no pause") }) { r -> if (r == "stuck") Thread.sleep(3_000); r }; said to (System.nanoTime() - t) / 1_000_000 }
+        val (first, waited) = step()
+        assertEquals("quick", first)
+        assertTrue("$waited ms", waited in 250..1_500)
+        assertEquals(listOf("quick", "stuck"), ways)
+        val (second, after) = step()
+        assertEquals("quick", second)
+        assertTrue("$after ms", after < 250)
+    }
+
+    @Test fun aPlainFirstAppNeedsNoAi() {
+        val apps = listOf("Instagram", "YouTube", "YouTube Music", "Camera", "Settings")
+        fun app(said: String) = PilotRules.firstApp(said, apps)
+        for (said in listOf("Open Instagram and open reels", "open instagram", "Please open Instagram, then go to reels", "launch Instagram app and like a post", "Instagram kholo aur reels dikhao", "Instagram खोलो")) assertEquals(said, "Instagram", app(said))
+        assertEquals("YouTube Music", app("open YouTube Music and play a song"))
+        for (said in listOf("open camera settings", "open the door", "like the post in Instagram", "open Instagrammer", "scroll down", "")) assertNull(said, app(said))
+    }
+
+    @Test fun aSlowAiStillCounts() {
+        assertEquals("slow", PilotRules.quickest(mutableListOf("slow", "broken"), 50, { error("no pause") }) { r -> if (r == "broken") error("away") else { Thread.sleep(300); r } })
+    }
+
+    @Test fun saysWhyNoAiAnswered() {
+        assertTrue("limit" in PilotRules.silent(429))
+        assertTrue("key" in PilotRules.silent(401))
+        assertTrue("(error 503). Try again" in PilotRules.silent(503)) // the code, so a report says why (issue #312)
+        assertFalse("error" in PilotRules.silent(0))
     }
 
     @Test fun aResultMustBeOnTheScreen() {
@@ -96,5 +131,11 @@ class PilotRulesTest {
         assertEquals(null, PilotRules.unproved("12 times 30 equals 1,360.", "text \"= 1360\""))
         assertEquals(null, PilotRules.unproved("Liked 2 posts.", "text \"Photogram\""))
         assertEquals(null, PilotRules.unproved("Settings is open.", wrong))
+        // Xiaomi's calculator: the result can be tapped, so it is listed as a button. The key 9 still proves nothing.
+        assertEquals(null, PilotRules.unproved("5 + 4 = 9", "button \"= 9\"\nbutton \"9\""))
+        // "#9" is a place in our list: it proves nothing.
+        assertEquals("9", PilotRules.unproved("5 + 4 = 9", "#9 button \"Clear\"\ntext \"55\""))
+        assertEquals(null, PilotRules.unproved("5 + 4 = 9", "#3 button \"= 9\""))
+        assertEquals("9", PilotRules.unproved("5 + 4 = 9", "#3 button \"9\"\nbutton \"= 55\""))
     }
 }

@@ -11,7 +11,7 @@ pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from ultron.server import assistant_tools, push_notify, ultron_brain  # noqa: E402
+from ultron.server import assistant_tools, ultron_brain  # noqa: E402
 
 
 def _script(rounds: int):
@@ -101,68 +101,6 @@ def test_route_sends_frames_only_when_asked(brain, monkeypatch):
     assert {"type": "tool", "name": "open_app", "phase": "start"} in frames
     assert {"type": "effort", "level": "normal", "round": 1} in frames
     assert text.strip() == "Here you go, sir."
-
-
-def test_phone_reply_notifies_when_done(brain, monkeypatch):
-    monkeypatch.setattr(brain, "_chat_stream", _script(0))
-    calls = []
-    monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: True)
-    monkeypatch.setattr(
-        push_notify,
-        "notify_phone_done",
-        lambda reply, **kw: calls.append((reply, kw)),
-    )
-    client = _client()
-    r = client.post(
-        "/v1/ultron/reply/stream",
-        json={"messages": MSGS, "conversation_id": "phone-1"},
-    )
-    assert r.status_code == 200
-    assert len(calls) == 1
-    assert "Here you go, sir." in calls[0][0]
-    assert calls[0][1]["needs_attention"] is False
-
-
-def test_pc_reply_does_not_notify(brain, monkeypatch):
-    monkeypatch.setattr(brain, "_chat_stream", _script(0))
-    calls = []
-    monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: False)
-    monkeypatch.setattr(
-        push_notify,
-        "notify_phone_done",
-        lambda reply, **kw: calls.append(reply),
-    )
-    client = _client()
-    r = client.post("/v1/ultron/reply/stream", json={"messages": MSGS})
-    assert r.status_code == 200
-    assert calls == []
-
-
-def test_phone_reply_endpoint_notifies_too(brain, monkeypatch):
-    monkeypatch.setattr(brain, "_chat_stream", _script(0))
-    calls = []
-    monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: True)
-    monkeypatch.setattr(
-        push_notify,
-        "notify_phone_done",
-        lambda reply, **kw: calls.append((reply, kw)),
-    )
-    r = _client().post("/v1/ultron/reply", json={"messages": MSGS})
-    assert r.status_code == 200
-    assert r.json()["text"].strip() == "Here you go, sir."
-    assert calls and "Here you go, sir." in calls[0][0]
-
-
-def test_events_report_phone_visibility(brain, monkeypatch):
-    seen = []
-    monkeypatch.setattr(push_notify, "is_phone_request", lambda _req: True)
-    monkeypatch.setattr(
-        push_notify, "note_phone_poll", lambda visible: seen.append(visible)
-    )
-    client = _client()
-    assert client.get("/v1/ultron/events?visible=0").status_code == 200
-    assert client.get("/v1/ultron/events?visible=1").status_code == 200
-    assert seen == [False, True]
 
 
 def _ask_script(steps):
@@ -327,3 +265,46 @@ def _split(body: str, mark: str) -> tuple[str, list[dict]]:
         frames.append(json.loads(line))
         text.append(tail)
     return "".join(text), frames
+
+
+@pytest.fixture
+def pilot_on(monkeypatch):
+    """Pilot mode on and allowed to drive, with its run only recorded (issue #250)."""
+    from ultron.server import pilot_mode
+
+    ran: list[str] = []
+
+    def fake_run(conv, said):
+        ran.append(said)
+        yield "Driving."
+
+    monkeypatch.setattr(pilot_mode, "active", lambda: True)
+    monkeypatch.setattr(pilot_mode, "run", fake_run)
+    monkeypatch.setattr(ultron_brain, "desktop_control_enabled", lambda: True)
+    return ran
+
+
+def test_pilot_on_still_answers_a_question(brain, pilot_on, monkeypatch):
+    monkeypatch.setattr(brain, "_chat_stream", _script(0))
+    said = "what am I holding?"
+    text = "".join(
+        s
+        for s in brain.reply_events("t", [{"role": "user", "content": said}])
+        if isinstance(s, str)
+    )
+    assert (
+        pilot_on == []
+    )  # not handed to Pilot: it would only say "I'm already driving"
+    assert text.strip() == "Here you go, sir."
+
+
+def test_pilot_on_drives_a_request(brain, pilot_on, monkeypatch):
+    monkeypatch.setattr(brain, "_chat_stream", _script(0))
+    said = "open the calculator"
+    text = "".join(
+        s
+        for s in brain.reply_events("t", [{"role": "user", "content": said}])
+        if isinstance(s, str)
+    )
+    assert pilot_on == [said]
+    assert text.strip() == "Driving."

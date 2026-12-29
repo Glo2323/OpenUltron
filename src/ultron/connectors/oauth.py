@@ -640,13 +640,46 @@ def _exchange_token(
     redirect_uri: str,
 ) -> Dict[str, Any]:
     """Exchange an authorization *code* for tokens using *provider* config."""
-    import httpx
-
-    data: Dict[str, str] = {
+    data = {
         "code": code,
         "redirect_uri": redirect_uri,
         "grant_type": "authorization_code",
     }
+    return _request_tokens(provider, data, client_id, client_secret)
+
+
+def refresh_provider_token(provider: OAuthProvider, path: str) -> str:
+    """Renew the access token stored at *path*, save it and return it."""
+    tokens = load_tokens(path) or {}
+    refresh_token = tokens.get("refresh_token", "")
+    client_id = tokens.get("client_id", "")
+    client_secret = tokens.get("client_secret", "")
+    if not (refresh_token and client_id and client_secret):
+        raise RuntimeError(
+            f"The {provider.display_name} login has expired; connect it again."
+        )
+    data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+    fresh = _request_tokens(provider, data, client_id, client_secret)
+    access_token = require_access_token(fresh)
+    tokens["access_token"] = access_token
+    # Strava can replace the refresh token; Spotify may leave it out.
+    tokens["refresh_token"] = fresh.get("refresh_token") or refresh_token
+    if "expires_in" in fresh:
+        tokens["expires_in"] = fresh["expires_in"]
+    save_tokens(path, tokens)
+    return access_token
+
+
+def _request_tokens(
+    provider: OAuthProvider,
+    data: Dict[str, str],
+    client_id: str,
+    client_secret: str,
+) -> Dict[str, Any]:
+    """Post *data* to the provider's token endpoint and return its tokens."""
+    import httpx
+
+    data = dict(data)
     headers: Dict[str, str] = {}
 
     if provider.token_auth == "basic":

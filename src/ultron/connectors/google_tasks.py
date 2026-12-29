@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 
@@ -84,6 +84,7 @@ class GoogleTasksConnector(BaseConnector):
             params: Dict[str, str] = {
                 "showCompleted": "true",
                 "showHidden": "false",
+                "maxResults": "100",  # the API returns 20 per page by default
             }
             if since:
                 cutoff = since
@@ -91,14 +92,20 @@ class GoogleTasksConnector(BaseConnector):
                     cutoff = cutoff.astimezone(timezone.utc).replace(tzinfo=None)
                 params["updatedMin"] = cutoff.isoformat() + "Z"
 
-            tasks = call_with_refresh(
-                _tasks_api_get,
-                str(self._credentials_path),
-                f"lists/{tl_id}/tasks",
-                params=params,
-            )
+            tasks: List[Dict[str, Any]] = []
+            while True:
+                page = call_with_refresh(
+                    _tasks_api_get,
+                    str(self._credentials_path),
+                    f"lists/{tl_id}/tasks",
+                    params=params,
+                )
+                tasks.extend(page.get("items", []))
+                if not page.get("nextPageToken"):
+                    break
+                params = {**params, "pageToken": page["nextPageToken"]}
 
-            for task in tasks.get("items", []):
+            for task in tasks:
                 due = task.get("due", "")
                 status = task.get("status", "needsAction")
 

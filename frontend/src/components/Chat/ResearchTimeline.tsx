@@ -41,7 +41,7 @@ function summarizeTraces(traces: ResearchSearchTrace[]): string {
 function StatusLine({ text }: { text: string }) {
   return (
     <div
-      className="text-xs leading-relaxed animate-pulse"
+      className="text-xs leading-relaxed motion-safe:animate-pulse"
       style={{ color: 'var(--color-text-tertiary)' }}
     >
       {text}…

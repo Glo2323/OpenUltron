@@ -187,6 +187,24 @@ def _resolve_server_model(
     return available[0] if available else ""
 
 
+def _load_cloud_env() -> None:
+    """cloud-keys.env into the environment; what is already set there wins."""
+    from ultron.core.paths import get_config_dir
+
+    try:
+        text = (get_config_dir() / "cloud-keys.env").read_text(encoding="utf-8-sig")
+    except OSError:
+        return
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        value = value.strip()
+        # quoted values lose their quotes, as in cloud_router._load_keys()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if sep and value and not key.startswith("#"):
+            os.environ.setdefault(key.strip(), value)
+
+
 @click.command()
 @click.option("--host", default=None, help="Bind address (default: config).")
 @click.option(
@@ -228,6 +246,10 @@ def serve(
             "  [cyan]uv sync --extra server[/cyan]"
         )
         sys.exit(1)
+
+    # The launchers load cloud-keys.env; a plain `ultron serve` must too, or the
+    # provider and router chosen there are ignored.
+    _load_cloud_env()
 
     # Tool credentials saved through the browser UI live in the Ultron
     # credential store. Restore them before engines and tools are constructed
@@ -827,6 +849,12 @@ def serve(
             "authenticated requests to your instance."
         )
 
+    # A paired phone keeps its address when Ultron's port changed since last time.
+    import threading
+
+    from ultron.phone_link import follow_port
     from ultron.server.daemon import run_server
+
+    threading.Thread(target=follow_port, args=(bind_port,), daemon=True).start()
 
     run_server(app, host=bind_host, port=bind_port, log_level="info")

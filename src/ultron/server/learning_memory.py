@@ -211,9 +211,7 @@ _FILLER = set(
 def _durable(sentence: str) -> bool:
     """A statement with a lasting marker and some content beyond filler."""
     if not (
-        _LEARN.search(sentence)
-        or _DONT.search(sentence)
-        or _FACT.search(sentence)
+        _LEARN.search(sentence) or _DONT.search(sentence) or _FACT.search(sentence)
     ):
         return False
     words = re.findall(r"[a-z']+", sentence.lower())
@@ -254,9 +252,7 @@ def extract_deterministic(
             if not sentence or sentence.endswith("?") or len(words) < 2:
                 continue
             if _CORRECTION.match(sentence) and len(words) >= 3:
-                out.append(
-                    ("lesson", f"User corrected you: {sentence}", "correction")
-                )
+                out.append(("lesson", f"User corrected you: {sentence}", "correction"))
                 continue
             if not _durable(sentence):
                 continue
@@ -358,9 +354,9 @@ def _llm_distill(
     }
     if meta.get("previous_reply"):
         # The turn the user is correcting; context for the lesson only.
-        payload["ultron_previous_reply_being_corrected"] = str(
-            meta["previous_reply"]
-        )[:1500]
+        payload["ultron_previous_reply_being_corrected"] = str(meta["previous_reply"])[
+            :1500
+        ]
     messages = [
         {"role": "system", "content": _EXTRACT_SYSTEM},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -444,9 +440,7 @@ def observe(
             "Sorry, something went wrong"
         ):
             return
-        correction = bool(
-            _CORRECTION.match(user_text) and len(user_text.split()) >= 3
-        )
+        correction = bool(_CORRECTION.match(user_text) and len(user_text.split()) >= 3)
         triggered = bool(_LEARN.search(user_text) or _FACT.search(user_text))
         if correction or (triggered and not items):
             _spawn_llm(user_text, assistant_text, meta)

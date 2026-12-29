@@ -7,7 +7,7 @@ to make them trivially mockable in tests.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
@@ -70,6 +70,7 @@ def _gdrive_api_list_files(
     params: Dict[str, Any] = {
         "fields": _fields,
         "pageSize": 100,
+        "q": "trashed = false",
         "orderBy": "modifiedTime desc",
     }
     if page_token:
@@ -110,6 +111,14 @@ def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
     )
     resp.raise_for_status()
     return resp.text
+
+
+def _parse_modified_time(value: str) -> datetime:
+    """Parse Drive's ``modifiedTime``, e.g. ``2024-03-15T10:00:00.000Z``."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.now(tz=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +285,7 @@ class GDriveConnector(BaseConnector):
                     content=content,
                     title=name,
                     author=author,
+                    timestamp=_parse_modified_time(file_meta.get("modifiedTime", "")),
                     url=web_view_link,
                     metadata={
                         "file_id": file_id,

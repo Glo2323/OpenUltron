@@ -440,9 +440,7 @@ def look(question: str, app: str = "") -> str:
     try:
         from ultron.server import vision_mode
 
-        text = vision_mode.look(
-            b64, q, prompt=_LOOK_PROMPT.format(q=q), local=True
-        )
+        text = vision_mode.look(b64, q, prompt=_LOOK_PROMPT.format(q=q), local=True)
         return text or f"I couldn't make out {label}."
     except Exception as exc:
         return f"I couldn't read {label}: {exc}"

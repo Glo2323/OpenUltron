@@ -202,6 +202,129 @@ def test_sync_yields_documents(
     assert mock_history.call_count == 2
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<@U002> can you review?", "@Bob can you review?"),
+        ("<@U999|carol> and <@U998>", "@carol and @U998"),
+        ("see <#C002> or <#C777|random>", "see #engineering or #random"),
+        ("<!here> <!subteam^S01|@design>", "@here @design"),
+        ("<https://co.com/a?b=1&amp;c=2>", "https://co.com/a?b=1&c=2"),
+        ("<https://co.com/doc|the plan>", "the plan (https://co.com/doc)"),
+        ("<http://co.com|co.com> <mailto:a@co.com|a@co.com>", "http://co.com a@co.com"),
+        ("R&amp;D: 1 &lt; 2 &gt; 0, &amp;lt;", "R&D: 1 < 2 > 0, &lt;"),
+    ],
+)
+@patch("ultron.connectors.slack_connector._slack_api_auth_test")
+@patch("ultron.connectors.slack_connector._slack_api_conversations_list")
+@patch("ultron.connectors.slack_connector._slack_api_conversations_history")
+@patch("ultron.connectors.slack_connector._slack_api_users_list")
+def test_sync_turns_markup_into_readable_text(
+    mock_users, mock_history, mock_channels, mock_auth, connector, text, expected
+) -> None:
+    """Mentions, channels, links and escapes read as they do in Slack."""
+    Path(connector._credentials_path).write_text(
+        json.dumps({"token": "xoxp-fake-user-token"}), encoding="utf-8"
+    )
+    mock_auth.return_value = _AUTH_TEST_RESPONSE
+    mock_users.return_value = {
+        "ok": True,
+        "members": [{"id": "U002", "real_name": "Bob", "profile": {}}],
+    }
+    mock_channels.return_value = _CHANNELS_RESPONSE
+    mock_history.return_value = {
+        "ok": True,
+        "messages": [{"ts": "1710500000.000100", "user": "U001", "text": text}],
+    }
+
+    docs = list(connector.sync())
+
+    assert {doc.content for doc in docs} == {expected}
+
+
+# ---------------------------------------------------------------------------
+# Test — replies in threads are synced; conversations.history leaves them out
+# ---------------------------------------------------------------------------
+
+
+@patch("ultron.connectors.slack_connector._slack_api_with_retry")
+def test_sync_includes_thread_replies(mock_retry, connector) -> None:
+    """Replies come from conversations.replies, once each and in order."""
+    Path(connector._credentials_path).write_text(
+        json.dumps({"token": "xoxp-fake-user-token"}), encoding="utf-8"
+    )
+    parent = {"ts": "1.0", "user": "U001", "text": "Lunch?", "thread_ts": "1.0"}
+    broadcast = {
+        "ts": "4.0",
+        "user": "U002",
+        "text": "Pizza it is",
+        "thread_ts": "1.0",
+        "subtype": "thread_broadcast",
+    }
+
+    def reply(ts: str, text: str, **extra) -> dict:
+        return {"ts": ts, "user": "U002", "text": text, "thread_ts": "1.0", **extra}
+
+    def fake_api(method, token, params=None, **_):
+        params = params or {}
+        if method == "auth.test":
+            return _AUTH_TEST_RESPONSE
+        if method == "users.list":
+            return _USERS_RESPONSE
+        if method == "conversations.list":
+            return {"ok": True, "channels": [{"id": "C001", "name": "general"}]}
+        if method == "conversations.history":
+            return {
+                "ok": True,
+                "messages": [
+                    {"ts": "6.0", "user": "U001", "text": "gone", "reply_count": 1},
+                    {"ts": "5.0", "user": "U001", "text": "No thread"},
+                    broadcast,
+                    {**parent, "reply_count": 4},
+                ],
+            }
+        assert method == "conversations.replies"
+        assert params["channel"] == "C001"
+        if params["ts"] == "6.0":
+            return {"ok": False, "error": "thread_not_found"}
+        assert params["ts"] == "1.0"
+        if not params.get("cursor"):
+            return {
+                "ok": True,
+                "messages": [parent, reply("2.0", "Pizza?")],
+                "has_more": True,
+                "response_metadata": {"next_cursor": "page2"},
+            }
+        assert params["cursor"] == "page2"
+        return {
+            "ok": True,
+            "messages": [
+                parent,
+                reply("3.0", "Yes"),
+                broadcast,
+                reply("4.5", "I am a bot", bot_id="B1"),
+            ],
+        }
+
+    mock_retry.side_effect = fake_api
+
+    docs = list(connector.sync())
+
+    assert [d.content for d in docs] == [
+        "gone",
+        "No thread",
+        "Pizza it is",
+        "Lunch?",
+        "Pizza?",
+        "Yes",
+    ]
+    replies = [d for d in docs if d.content in ("Pizza?", "Yes")]
+    assert [d.thread_id for d in replies] == ["1.0", "1.0"]
+    assert [d.author for d in replies] == ["bob@co.com", "bob@co.com"]
+    assert replies[0].doc_id == "slack:acme:C001:2.0"
+    assert connector.sync_status().items_synced == 6
+
+
 # ---------------------------------------------------------------------------
 # Test — conversations.list is called with every conversation type so
 # DMs and group DMs auto-sync alongside public/private channels.

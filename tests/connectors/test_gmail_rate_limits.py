@@ -1,10 +1,11 @@
 """Gmail uses HTTP 403 as well as 429 for transient quota limits."""
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
 
+from tests.clock_fakes import own_clock
 from ultron.connectors import gmail
 
 
@@ -28,13 +29,12 @@ def _response(status, reason=None):
     "status,reason",
     [(403, "rateLimitExceeded"), (403, "userRateLimitExceeded"), (429, None)],
 )
-def test_quota_failure_retries_read_request(operation, status, reason):
-    with (
-        patch.object(
-            gmail.httpx, "get", side_effect=[_response(status, reason), _response(200)]
-        ) as get,
-        patch("time.sleep") as sleep,
-    ):
+def test_quota_failure_retries_read_request(operation, status, reason, monkeypatch):
+    sleep = Mock()
+    own_clock(monkeypatch, gmail, sleep=sleep)
+    with patch.object(
+        gmail.httpx, "get", side_effect=[_response(status, reason), _response(200)]
+    ) as get:
         if operation == "list":
             gmail._gmail_api_list_messages("test-token")
         else:
@@ -49,11 +49,12 @@ def test_quota_failure_retries_read_request(operation, status, reason):
     "status,reason",
     [(401, "authError"), (403, "insufficientPermissions"), (403, "dailyLimitExceeded")],
 )
-def test_non_rate_failure_is_not_retried(status, reason):
-    with (
-        patch.object(gmail.httpx, "get", return_value=_response(status, reason)) as get,
-        patch("time.sleep") as sleep,
-    ):
+def test_non_rate_failure_is_not_retried(status, reason, monkeypatch):
+    sleep = Mock()
+    own_clock(monkeypatch, gmail, sleep=sleep)
+    with patch.object(
+        gmail.httpx, "get", return_value=_response(status, reason)
+    ) as get:
         with pytest.raises(httpx.HTTPStatusError):
             gmail._gmail_api_list_messages("test-token")
 
@@ -61,13 +62,12 @@ def test_non_rate_failure_is_not_retried(status, reason):
     sleep.assert_not_called()
 
 
-def test_retry_budget_exhaustion_exposes_quota_cause():
-    with (
-        patch.object(
-            gmail.httpx, "get", return_value=_response(403, "rateLimitExceeded")
-        ) as get,
-        patch("time.sleep") as sleep,
-    ):
+def test_retry_budget_exhaustion_exposes_quota_cause(monkeypatch):
+    sleep = Mock()
+    own_clock(monkeypatch, gmail, sleep=sleep)
+    with patch.object(
+        gmail.httpx, "get", return_value=_response(403, "rateLimitExceeded")
+    ) as get:
         with pytest.raises(httpx.HTTPStatusError, match="[Rr]ate limited"):
             gmail._gmail_api_list_messages("test-token")
 

@@ -46,8 +46,7 @@ def test_server_and_desktop_extras_include_automation_runtime_dependencies() -> 
         dependencies = extras[name]
         assert any(dep.startswith("pillow>=10") for dep in dependencies)
         assert any(
-            dep.startswith("uiautomation>=2.0.20")
-            and "sys_platform == 'win32'" in dep
+            dep.startswith("uiautomation>=2.0.20") and "sys_platform == 'win32'" in dep
             for dep in dependencies
         )
 

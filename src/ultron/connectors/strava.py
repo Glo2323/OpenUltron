@@ -17,7 +17,6 @@ from ultron.core.config import DEFAULT_CONFIG_DIR
 from ultron.core.registry import ConnectorRegistry
 
 _STRAVA_API_BASE = "https://www.strava.com/api/v3"
-_STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
 _DEFAULT_TOKEN_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "strava.json")
 
 
@@ -29,24 +28,6 @@ def _strava_api_get(
         f"{_STRAVA_API_BASE}/{endpoint}",
         headers={"Authorization": f"Bearer {token}"},
         params=params or {},
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _strava_refresh_token(
-    client_id: str, client_secret: str, refresh_token: str
-) -> Dict[str, Any]:
-    """Refresh an expired Strava OAuth2 token."""
-    resp = httpx.post(
-        _STRAVA_TOKEN_URL,
-        data={
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        },
         timeout=30.0,
     )
     resp.raise_for_status()
@@ -141,14 +122,24 @@ class StravaConnector(BaseConnector):
         for filename in provider.credential_files:
             save_tokens(str(_CONNECTORS_DIR / filename), payload)
 
+    def _api_get(self, endpoint: str, params: Dict[str, Any]) -> Any:
+        """Call the API; when the access token has expired, renew it and retry once."""
+        from ultron.connectors.oauth import OAUTH_PROVIDERS, refresh_provider_token
+
+        try:
+            return _strava_api_get(self._get_access_token(), endpoint, params=params)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401:
+                raise
+        token = refresh_provider_token(OAUTH_PROVIDERS["strava"], str(self._token_path))
+        return _strava_api_get(token, endpoint, params=params)
+
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:
-        token = self._get_access_token()
         after_epoch = int((since or datetime.now() - timedelta(days=7)).timestamp())
 
-        activities = _strava_api_get(
-            token,
+        activities = self._api_get(
             "athlete/activities",
             params={"after": str(after_epoch), "per_page": "50"},
         )

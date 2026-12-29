@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,9 +19,9 @@ def _is_loopback_endpoint(config: Any, provider: str) -> bool:
     settings = getattr(config.engine, provider, None)
     endpoint = getattr(settings, "host", "")
     if not endpoint and provider == "ollama":
-        from ultron.engine.ollama import OllamaEngine
+        from ultron.first_run import ollama_host
 
-        endpoint = os.environ.get("OLLAMA_HOST") or OllamaEngine._DEFAULT_HOST
+        endpoint = ollama_host()
     if not endpoint:
         return False
     hostname = (urlparse(endpoint).hostname or "").lower()

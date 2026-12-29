@@ -6,6 +6,7 @@ All Drive API calls are mocked; no network access is required.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 from unittest.mock import patch
@@ -120,6 +121,8 @@ def test_sync_yields_documents(
     assert doc1.author == "Alice"
     assert doc1.url == "https://docs.google.com/document/d/doc1/edit"
     assert doc1.content == _EXPORT_RESPONSE
+    # The day the file was changed, not the day of the sync
+    assert doc1.timestamp == datetime(2024, 3, 15, 10, tzinfo=timezone.utc)
 
     # --- Document 2 (Google Sheet) ---
     doc2 = next(d for d in docs if d.doc_id == "gdrive:sheet1")
@@ -131,6 +134,18 @@ def test_sync_yields_documents(
     # Verify the API was called correctly
     mock_list.assert_called_once()
     assert mock_export.call_count == 2
+
+
+@patch("ultron.connectors.gdrive.httpx.get")
+def test_list_leaves_out_trashed_files(mock_get) -> None:
+    """files.list returns files in the trash unless the query excludes them."""
+    from ultron.connectors.gdrive import _gdrive_api_list_files  # noqa: PLC0415
+
+    _gdrive_api_list_files("token", page_token="next")
+
+    params = mock_get.call_args.kwargs["params"]
+    assert params["q"] == "trashed = false"
+    assert params["pageToken"] == "next"
 
 
 # ---------------------------------------------------------------------------

@@ -1,26 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ScanLine, Sparkles, X } from 'lucide-react';
+import { ScanLine, X } from 'lucide-react';
 import { cloudNames, pcKeys } from '../lib/brain';
-import { isPaired, onWebPhone, pcAddress, readQr, type PhoneLink } from '../lib/phone';
+import { isPaired, onWebPhone, pcAddress, readQr, setupLink, type PhoneLink } from '../lib/phone';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
 import { CAM_CSS, CAMERA_DENIED, openCam } from './PhoneVision';
 
-/** On the PC: the code the phone scans. Dark on white, with the quiet border readers need. */
-export function LinkQr({ address, pairKey }: { address: string; pairKey: string }) {
-  return <QrCode text={linkCode(address, pairKey)} label="QR code that links your phone" />;
-}
-
-export function QrCode({ text, label }: { text: string; label: string }) {
+/** On the PC: the code the phone scans. Dark on white, with the quiet border readers need.
+ * web: the setup link, for the phone's own camera app; else the code Ultron's own scanner reads. */
+export function LinkQr({ address, pairKey, web = false }: { address: string; pairKey: string; web?: boolean }) {
   const path = useMemo(() => {
     try {
-      return qr(text).flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join('');
+      return qr((web ? setupLink : linkCode)(address, pairKey)).flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join('');
     } catch {
       return ''; // a very long PC name: type it in instead
     }
-  }, [text]);
+  }, [address, pairKey, web]);
   if (!path) return null;
   return (
-    <svg viewBox="0 0 45 45" role="img" aria-label={label} shapeRendering="crispEdges" style={{ width: 220, maxWidth: '100%', borderRadius: 12, background: '#fff' }}>
+    <svg viewBox="0 0 45 45" role="img" aria-label="QR code that links your phone" shapeRendering="crispEdges" style={{ width: 220, maxWidth: '100%', borderRadius: 12, background: '#fff' }}>
       <path d={path} fill="#000" />
     </svg>
   );
@@ -42,7 +39,6 @@ export function PhoneLinkSettings(p: {
   onChange: (l: PhoneLink) => void;
   onSave: (l: PhoneLink) => void;
   onScan: () => void;
-  onSetup: () => void;
   onForget: () => void;
 }) {
   const { link } = p;
@@ -52,10 +48,10 @@ export function PhoneLinkSettings(p: {
   const pc = pcKeys();
   const hasPcKeys = (['nvidia', 'openrouter', 'google', 'claude', 'openai'] as const).some((k) => !!pc[k]) || !!pc.other;
   const [linkError, setLinkError] = useState('');
-  const field = (k: 'address' | 'key' | 'cloudBase' | 'cloudKey' | 'cloudModel') => ({
+  const field = (k: 'address' | 'key') => ({
     value: link[k],
     onChange: (e: { target: { value: string } }) => {
-      if (k === 'address' || k === 'key') setLinkError('');
+      setLinkError('');
       p.onChange({ ...link, [k]: e.target.value });
     },
   });
@@ -66,8 +62,7 @@ export function PhoneLinkSettings(p: {
     p.onSave({ ...link, ...res });
   };
   return (
-    <fieldset>
-      <legend>How Ultron runs</legend>
+    <>
       <div className="ph-tabs pl-mode" role="group" aria-label="How Ultron runs">
         <button aria-pressed={link.standalone} onClick={() => p.onSave({ ...link, standalone: true })}>Standalone</button>
         <button aria-pressed={!link.standalone} onClick={() => p.onSave({ ...link, standalone: false })}>Linked to my PC</button>
@@ -111,26 +106,38 @@ export function PhoneLinkSettings(p: {
             ? 'Without the PC, Ultron needs a free OpenRouter or Google key.'
             : 'Without the PC, Ultron needs a free AI key or Gemma on this phone.'}
       </p>
-      <button className="jv-reset jv-go" onClick={p.onSetup}><Sparkles size={18} aria-hidden /> Set up Ultron’s brain</button>
-      <details>
-        <summary>Use another AI (advanced)</summary>
-        <label>
-          API key
-          <input type="password" {...field('cloudKey')} />
-        </label>
-        <label>
-          Model
-          <input {...field('cloudModel')} autoCapitalize="none" />
-        </label>
-        <label>
-          API address
-          <input {...field('cloudBase')} autoCapitalize="none" />
-        </label>
-        <button className="jv-reset" onClick={() => p.onSave(link)}>Save</button>
-        {web && <p className="jv-hint">The web app can reach only OpenRouter, Google, Claude and OpenAI by itself. Any other address works through your PC.</p>}
-        <p className="jv-hint">Your key stays on this phone and goes only to this address. It may cost you, so it stays off until you switch it on: Set up Ultron’s brain, AI key.</p>
-      </details>
-    </fieldset>
+    </>
+  );
+}
+
+/** Any other AI with an OpenAI-style address. It stays off until you switch it on, because it may cost you. */
+export function OtherAi({ link, onChange, onSave }: { link: PhoneLink; onChange: (l: PhoneLink) => void; onSave: (l: PhoneLink) => void }) {
+  const [saved, setSaved] = useState(false);
+  const field = (k: 'cloudBase' | 'cloudKey' | 'cloudModel') => ({
+    value: link[k],
+    onChange: (e: { target: { value: string } }) => (setSaved(false), onChange({ ...link, [k]: e.target.value })),
+  });
+  return (
+    <>
+      <p className="jv-hint">For any AI service with an OpenAI-style address. Your key stays on this phone and goes only to that address.</p>
+      {onWebPhone() && <p className="jv-hint">The web app can reach only OpenRouter, Google, Claude and OpenAI by itself. Any other address works through your PC.</p>}
+      <label>
+        API key
+        <input type="password" {...field('cloudKey')} autoComplete="off" />
+      </label>
+      <label>
+        Model
+        <input {...field('cloudModel')} autoCapitalize="none" />
+      </label>
+      <label>
+        API address
+        <input {...field('cloudBase')} autoCapitalize="none" />
+      </label>
+      <button className="jv-reset jv-go" onClick={() => (onSave(link), setSaved(true))}>Save</button>
+      <p className="jv-hint" role="status">
+        {saved ? 'Saved. ' : ''}It may cost you, so it stays off until you switch it on under AI and keys.
+      </p>
+    </>
   );
 }
 

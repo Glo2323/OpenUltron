@@ -46,7 +46,7 @@ If you prefer to run each step yourself:
     cd OpenUltron
     uv sync --extra desktop
     uv run maturin develop -m rust/crates/ultron-python/Cargo.toml
-    cd frontend && npm install && cd ..
+    cd frontend && npx -y npm@11.19.0 install && cd ..
     ```
 
     !!! note "Prerequisites"
@@ -121,7 +121,7 @@ The app connects to `http://localhost:8000` automatically.
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
 cd OpenUltron/frontend
-npm install
+npx -y npm@11.19.0 install
 npm run tauri build
 ```
 

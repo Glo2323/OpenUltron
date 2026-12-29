@@ -138,6 +138,9 @@ again. It moves to the release's own commit, not to newer unreleased work on `ma
 **Install updates when Ultron starts** in the tray menu skips the question. It is off
 by default.
 
+On Linux the desktop app checks for releases too, but doesn't install them: the tray
+tells you to run `ultron self-update`.
+
 To turn off the automatic checks in the CLI and the desktop app, set
 `OPENJARVIS_NO_UPDATE_CHECK=1` or add this to `~/.openjarvis/config.toml`:
 

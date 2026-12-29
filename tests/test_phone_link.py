@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -10,13 +13,10 @@ from ultron import phone_link
 
 LOCAL = {"origin": "http://localhost:5173", "host": "localhost"}
 PHONE = {"origin": "http://tauri.localhost", "host": "pc.tail1234.ts.net"}
-# Installable web app opened over Tailscale HTTPS. Tailscale Serve may preserve
-# the tailnet Host or relay with a local Host plus forwarding headers.
-PHONE_WEB = {
-    "origin": "https://pc.tail1234.ts.net",
-    "host": "pc.tail1234.ts.net",
-    "x-forwarded-for": "100.64.0.7",
-}
+# The web app, opened at the PC's Tailscale address. `tailscale serve` keeps that
+# Host, or relays with a local one plus forwarding headers.
+WEB = {"origin": "https://pc.tail1234.ts.net", "host": "pc.tail1234.ts.net"}
+RELAYED = {**WEB, "host": "localhost", "x-forwarded-for": "100.64.0.7"}
 
 
 @pytest.fixture
@@ -42,20 +42,13 @@ def client(tmp_path, monkeypatch):
         return {"ok": True}
 
     @app.post("/v1/chat/completions")
-    def chat():
-        return {"ok": True}
-
     @app.post("/v1/speech/transcribe")
-    def transcribe():
+    def for_phones():
         return {"ok": True}
 
-    @app.post("/v1/private")
-    def private():
-        return {"ok": True}
-
-    @app.get("/{full_path:path}")
-    def shell_file(full_path: str):
-        return {"file": full_path}
+    @app.get("/{path:path}")  # the web app's files
+    def static(path: str):
+        return {"file": path}
 
     app.add_middleware(phone_link.guard_middleware)
     return TestClient(app)
@@ -92,77 +85,116 @@ def test_phone_gets_only_shell_without_key(client):
 def test_phone_key_is_scoped_to_ultron_routes(client):
     paired = client.post("/v1/ultron/phone", headers=LOCAL).json()
     assert paired["port"] > 0
-    assert paired["serve_command"].endswith(str(paired["port"]))
+    assert paired["link"]["state"]
     good = {**PHONE, "x-ultron-phone": paired["key"]}
 
     # Assistant, speech and plain chat work through the phone.
     assert client.get("/v1/ultron/history", headers=good).status_code == 200
-    assert client.post("/v1/chat/completions", headers=good).status_code == 200
-    assert client.post("/v1/speech/transcribe", headers=good).status_code == 200
-
-    # The rest of the desktop API stays PC-only, even with a valid key.
-    for path in ("/v1/models", "/v1/private"):
-        assert client.get(path, headers=good).status_code == 403
-        assert client.post(path, headers=good).status_code == 403
+    for path in ("/v1/chat/completions", "/v1/speech/transcribe"):
+        assert client.post(path, headers=good).status_code == 200
+    # The rest of the desktop API stays on the PC, also with the key.
+    assert client.get("/v1/models", headers=good).status_code == 403
     wrong = {**PHONE, "x-ultron-phone": "x"}
     assert client.get("/v1/ultron/history", headers=wrong).status_code == 403
     # Still can't pair or unpair from the phone, even with the key.
     assert client.delete("/v1/ultron/phone", headers=good).status_code == 403
 
     client.delete("/v1/ultron/phone", headers=LOCAL)
-    # Unpairing locks the phone out of every API, while the shell still installs.
+    # Unpairing locks the phone out.
     assert client.get("/v1/ultron/history", headers=good).status_code == 403
-    assert client.get("/", headers=PHONE).status_code == 200
 
 
-def test_web_app_origin_is_allowed_only_with_the_paired_key(client):
-    from ultron.server import pilot_mode
+def test_only_the_web_apps_files_are_public(client):
+    for path in (
+        "/",
+        "/ultron",
+        "/index.html",
+        "/assets/app.js",
+        "/manifest.webmanifest",
+        "/sw.js",
+        "/registerSW.js",
+        "/workbox-abc123.js",
+        "/pwa-192x192.png",
+        "/apple-touch-icon.png",
+    ):
+        assert client.get(path, headers=WEB).status_code == 200, path
+    for path in ("/v1/models", "/docs", "/openapi.json", "/health", "/assets/../docs"):
+        # Sent as written: the client would tidy "..", an attacker wouldn't.
+        assert not phone_link._is_shell(
+            {"type": "http", "method": "GET", "path": path}
+        ), path
+    for headers in (WEB, RELAYED):
+        assert client.get("/v1/ultron/history", headers=headers).status_code == 403
+        assert client.get("/docs", headers=headers).status_code == 403
+    assert client.post("/", headers=WEB).status_code == 403
 
+
+def test_every_file_the_service_worker_fetches_is_public():
+    """One refused file stops the service worker, so the app can't be installed."""
+    root = Path(__file__).parent.parent / "frontend" / "public"
+    kinds = {".js", ".css", ".html", ".ico", ".png", ".svg"}  # as in vite.config.ts
+    files = [p for p in root.rglob("*") if p.suffix in kinds]
+    assert files
+    for file in files:
+        path = "/" + file.relative_to(root).as_posix()
+        assert phone_link._is_shell({"type": "http", "method": "GET", "path": path}), (
+            path
+        )
+
+
+def test_the_web_app_needs_its_own_address_and_the_key(client):
     key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
-    good = {**PHONE_WEB, "x-ultron-phone": key}
-    # Same-origin POSTs from the Tailscale HTTPS PWA carry a tailnet Origin.
-    assert client.post("/v1/ultron/pilot/stop", headers=good).status_code == 200
-    relayed = {
-        **LOCAL,
-        "origin": "https://pc.tail1234.ts.net",
-        "x-forwarded-for": "100.64.0.7",
-    }
-    assert client.get(
-        "/v1/ultron/history", headers={**relayed, "x-ultron-phone": key}
-    ).status_code == 200
-    # Without the paired phone key, a foreign or tailnet Origin stays blocked.
-    assert client.post("/v1/ultron/pilot/stop", headers=PHONE_WEB).status_code == 403
-    assert client.post(
-        "/v1/ultron/pilot/stop", headers={**LOCAL, "origin": "https://evil.example"}
-    ).status_code == 403
-    assert pilot_mode.STATE["on"] is False
+
+    def post(headers):
+        body = {"entries": []}
+        return client.post("/v1/ultron/history", json=body, headers=headers).status_code
+
+    for headers in (WEB, RELAYED):
+        assert post(headers) == 403
+        assert post({**headers, "x-ultron-phone": key}) == 200
+        for origin in ("https://evil.example", "http://pc.tail1234.ts.net", "null"):
+            foreign = {**headers, "origin": origin, "x-ultron-phone": key}
+            assert post(foreign) == 403
+    # On the PC itself the key opens nothing for another site.
+    assert post({**LOCAL, "origin": WEB["origin"], "x-ultron-phone": key}) == 403
 
 
-def test_paired_phone_works_when_local_api_key_is_configured(tmp_path, monkeypatch):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from ultron.server import ultron_brain
+def test_the_phones_key_stands_in_for_the_api_key(client):
     from ultron.server.auth_middleware import AuthMiddleware
 
-    monkeypatch.setattr(phone_link, "KEY", tmp_path / "phone.key")
-    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
     app = FastAPI()
-    app.include_router(ultron_brain.ultron_router)
+    app.mount("/", client.app)
     app.add_middleware(AuthMiddleware, api_key="oj_sk_test")
     app.add_middleware(phone_link.guard_middleware)
     c = TestClient(app)
 
-    local = {**LOCAL, "Authorization": "Bearer oj_sk_test"}
-    key = c.post("/v1/ultron/phone", headers=local).json()["key"]
-    good = {**PHONE_WEB, "x-ultron-phone": key}
-    # Phone key authorizes scoped Ultron routes instead of the PC API key.
-    assert c.get("/v1/ultron/history", headers=good).status_code == 200
-    # Local callers still need the desktop API key, even with a phone key.
-    assert c.get("/v1/ultron/history", headers=LOCAL).status_code == 401
-    assert c.get("/v1/ultron/phone", headers=good).status_code == 200
-    no_phone_key = {**PHONE_WEB, "Authorization": "Bearer oj_sk_test"}
-    assert c.get("/v1/ultron/history", headers=no_phone_key).status_code == 403
+    def get(headers, path="/v1/ultron/history"):
+        return c.get(path, headers=headers).status_code
+
+    assert get({**WEB, "x-ultron-phone": key}) == 200
+    assert get({**WEB, "Authorization": "Bearer oj_sk_test"}) == 403
+    # On the PC the API key is still needed, whatever the phone's key says.
+    assert get({**LOCAL, "x-ultron-phone": key}) == 401
+    assert get({**LOCAL, "Authorization": "Bearer oj_sk_test"}) == 200
+
+
+def test_the_web_app_can_stop_pilot(client):
+    from ultron.server import pilot_mode
+
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
+    pilot_mode.set_on(True)
+    try:
+        for headers in (WEB, RELAYED):
+            stop = "/v1/ultron/pilot/stop"
+            assert client.post(stop, headers=headers).status_code == 403
+            assert pilot_mode.STATE["on"] is True
+            good = {**headers, "x-ultron-phone": key}
+            assert client.post(stop, headers=good).status_code == 200
+            assert pilot_mode.STATE["on"] is False
+            pilot_mode.set_on(True)
+    finally:
+        pilot_mode.set_on(False)
 
 
 def test_history_dedups_by_id(client):
@@ -211,6 +243,8 @@ def test_paired_phone_can_stop_pilot(client, monkeypatch):
         ultron_brain._DRAFTS.clear()
         pilot_mode.set_on(False)
         monkeypatch.setattr(pilot_mode, "_ACTIVE_STOP", None)
+
+
 def test_ai_keys_go_only_to_the_paired_phone(client, tmp_path, monkeypatch):
     from ultron.server import cloud_router
 
@@ -268,3 +302,78 @@ def test_ai_keys_go_only_to_the_paired_phone(client, tmp_path, monkeypatch):
 
     client.delete("/v1/ultron/phone", headers=LOCAL)
     assert client.get(url, headers=good).status_code == 403  # unpaired
+
+
+class FakeTailscale:
+    """Answers like the real command line; `serve --bg` works unless `says` is set."""
+
+    def __init__(self, monkeypatch, tmp_path, proxy=None, says=""):
+        self.proxy, self.says, self.ran = proxy, says, []
+        monkeypatch.setattr(phone_link, "KEY", tmp_path / "phone.key")
+        monkeypatch.setattr(phone_link, "tailscale", self)
+        monkeypatch.setattr(phone_link, "_in_use", lambda port: True)
+        monkeypatch.setattr(phone_link, "_is_ultron", lambda port: False)
+
+    def __call__(self, *args, timeout=5):
+        if args == ("serve", "status", "--json"):
+            web = {"pc.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": self.proxy}}}}
+            return json.dumps({"Web": web} if self.proxy else {})
+        self.ran.append(args)
+        if args[-1] == "off":
+            self.proxy = None
+        elif not self.says:
+            self.proxy = f"http://127.0.0.1:{args[-1]}"
+        return self.says
+
+
+def test_pairing_uses_the_port_ultron_runs_on(client, monkeypatch, tmp_path):
+    from ultron.server import ultron_brain
+
+    ts = FakeTailscale(monkeypatch, tmp_path)
+    monkeypatch.setattr(ultron_brain, "_tailnet_address", lambda: "https://pc.ts.net")
+    client.base_url = "http://localhost:8179"
+    said = client.post("/v1/ultron/phone", headers=LOCAL).json()
+    assert (said["port"], said["link"]) == (8179, {"state": "ready"})
+    assert ts.proxy == "http://127.0.0.1:8179"
+    client.delete("/v1/ultron/phone", headers=LOCAL)
+    assert ts.proxy is None  # unpairing closes the way in again
+
+
+def test_the_address_follows_a_new_port(monkeypatch, tmp_path):
+    ts = FakeTailscale(monkeypatch, tmp_path)
+    phone_link.follow_port(8000)
+    assert ts.ran == []  # never paired: Tailscale is left alone
+    phone_link.pair()
+    phone_link.serve(8000)
+    phone_link.follow_port(8000)
+    assert len(ts.ran) == 1
+    monkeypatch.setattr(phone_link, "_is_ultron", lambda port: True)
+    phone_link.follow_port(8001)  # a second Ultron while the first still runs
+    assert ts.proxy.endswith(":8000")
+    monkeypatch.setattr(phone_link, "_is_ultron", lambda port: False)
+    phone_link.follow_port(8001)
+    assert ts.proxy.endswith(":8001")
+
+
+def test_another_apps_address_is_left_alone(monkeypatch, tmp_path):
+    ts = FakeTailscale(monkeypatch, tmp_path, proxy="http://127.0.0.1:3000")
+    assert phone_link.serve(8000) == {"state": "taken"} and ts.ran == []
+    phone_link.pair()
+    phone_link.unpair()
+    assert ts.proxy.endswith(":3000")
+    monkeypatch.setattr(phone_link, "_in_use", lambda port: False)
+    assert phone_link.serve(8000) == {"state": "ready"}  # nothing runs there any more
+
+
+def test_tailscale_wants_a_click_or_is_missing(monkeypatch, tmp_path):
+    url = "https://login.tailscale.com/f/serve?node=abc123"
+    FakeTailscale(monkeypatch, tmp_path, says=f"To enable, visit:\n\n  {url}\n")
+    assert phone_link.serve(8000) == {"state": "allow", "url": url}
+
+    def missing(*args, timeout=5):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(phone_link, "tailscale", missing)
+    assert phone_link.serve(8000) == {"state": "manual"}
+    phone_link.pair()
+    phone_link.unpair()

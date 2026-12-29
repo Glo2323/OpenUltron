@@ -13,6 +13,7 @@ def _mac(monkeypatch, tmp_path, *apps):
     for name in apps:
         (tmp_path / f"{name}.app").mkdir()
     monkeypatch.setattr(pc_control, "_MAC", True)
+    monkeypatch.setattr(pc_control, "_LINUX", False)
     monkeypatch.setattr(pc_control, "_app_dirs", lambda: [tmp_path])
     monkeypatch.setattr(pc_control, "_running", lambda app: None)
     opened = []

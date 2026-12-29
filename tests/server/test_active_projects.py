@@ -188,9 +188,7 @@ def test_stats_and_autonomy_overview_expose_unified_active_projects(
 
         stats = _client().get("/v1/ultron/stats").json()
         overview = _client().get("/v1/ultron/autonomy").json()
-        detail = _client().get(
-            f"/v1/ultron/autonomy?project_id={project.id}"
-        ).json()
+        detail = _client().get(f"/v1/ultron/autonomy?project_id={project.id}").json()
         active = _client().get("/v1/ultron/active-projects").json()
 
         assert stats["autonomy"]["state"] == "QUEUED"
@@ -277,7 +275,8 @@ def test_false_working_claim_is_replaced_when_no_live_worker_exists(
     )
     messages = [{"role": "user", "content": "Are you working on the project?"}]
     output = "".join(
-        item for item in reply_env.reply_events("claim-test", messages)
+        item
+        for item in reply_env.reply_events("claim-test", messages)
         if isinstance(item, str)
     )
     assert "I'm working on the project" not in output
@@ -317,7 +316,8 @@ def test_truthful_working_claim_is_kept_when_a_verified_worker_is_live(
     )
     messages = [{"role": "user", "content": "Are you working on the project?"}]
     output = "".join(
-        item for item in reply_env.reply_events("claim-live", messages)
+        item
+        for item in reply_env.reply_events("claim-live", messages)
         if isinstance(item, str)
     )
     assert "I'm working on the project" in output
@@ -329,7 +329,8 @@ def test_negated_work_statement_is_not_rewritten(reply_env, monkeypatch):
     monkeypatch.setattr(reply_env, "_chat_stream", _fake_stream(text))
     messages = [{"role": "user", "content": "What is the project status?"}]
     output = "".join(
-        item for item in reply_env.reply_events("claim-negated", messages)
+        item
+        for item in reply_env.reply_events("claim-negated", messages)
         if isinstance(item, str)
     )
     assert output.strip() == text

@@ -22,15 +22,35 @@ const SKILLS: Array<[string, string, string]> = [
   ['Your voice', 'Answers only your voice once it has learned it. Reset it any time in Settings', '“Ultron, learn my voice” · “forget my voice”'],
 ];
 
+/** Asks the server for the voice state until it answers: the window can open before the
+ *  server does (#219). Each failure is reported. Returns a function that stops asking. */
+export function loadVoice(onOk: (v: NonNullable<Voice>) => void, onErr: (why: string) => void, retryMs = 2000) {
+  let timer = 0;
+  let gone = false;
+  const load = () =>
+    fetch('/v1/ultron/voice', { headers: authHeaders() })
+      .then(async (r) => {
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `error ${r.status}`);
+        return r.json();
+      })
+      .then((v) => !gone && onOk(v))
+      .catch((e) => {
+        if (gone) return;
+        onErr((e as Error).message);
+        timer = window.setTimeout(load, retryMs);
+      });
+  void load();
+  return () => {
+    gone = true;
+    clearTimeout(timer);
+  };
+}
+
 export function UltronTour({ start, onClose }: { start: number; onClose: () => void }) {
   const [step, setStep] = useState(start);
   const [voice, setVoice] = useState<Voice>(null);
-  useEffect(() => {
-    fetch('/v1/ultron/voice', { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setVoice(d))
-      .catch(() => undefined);
-  }, []);
+  const [voiceErr, setVoiceErr] = useState('');
+  useEffect(() => loadVoice((v) => (setVoice(v), setVoiceErr('')), setVoiceErr), []);
   const steps = ['Welcome', 'Talking', 'What I can do', 'Your screen', 'Your voice', 'Ready'];
   const last = step === steps.length - 1;
   // Skipping or finishing without a voiceprint still asks for one (it's what keeps
@@ -86,7 +106,7 @@ export function UltronTour({ start, onClose }: { start: number; onClose: () => v
             </ul>
           </>
         )}
-        {step === VOICE && <VoiceSetup voice={voice} setVoice={setVoice} />}
+        {step === VOICE && <VoiceSetup voice={voice} setVoice={setVoice} loadErr={voiceErr} />}
         {last && (
           <>
             <h2>You're set</h2>
@@ -112,7 +132,45 @@ export function UltronTour({ start, onClose }: { start: number; onClose: () => v
   );
 }
 
-function VoiceSetup({ voice, setVoice }: { voice: Voice; setVoice: (v: Voice) => void }) {
+/** The read-aloud lines and a record button each. While the server has not answered
+ *  yet, say so: three bare "…" boxes read as broken setup (issue #219). */
+export function VoiceLines({
+  lines, loadErr, clips, rec, secs, onRecord,
+}: {
+  lines: string[]; loadErr: string; clips: (Clip | null)[]; rec: number | null;
+  secs: number; onRecord: (i: number) => void;
+}) {
+  if (!lines.length) {
+    return (
+      <p className="jv-voice-wait" role="status">
+        {loadErr
+          ? `I can't reach my server yet (${loadErr}), so the sentences aren't here. Trying again every 2 seconds.`
+          : 'Fetching the sentences to read…'}
+      </p>
+    );
+  }
+  const next = clips.findIndex((c) => !c);
+  return (
+    <ol className="jv-voice">
+      {lines.map((line, i) => (
+        <li key={i} className={rec === i ? 'rec' : clips[i] ? 'ok' : i === next ? 'next' : ''}>
+          <span className="jv-voice-line">“{line}”</span>
+          <button
+            className="jv-icon"
+            onClick={() => onRecord(i)}
+            disabled={rec !== null && rec !== i}
+            aria-label={rec === i ? 'Stop recording' : clips[i] ? 'Record again' : 'Record'}
+          >
+            {rec === i ? <Square size={16} /> : clips[i] ? <Check size={16} /> : <Mic size={16} />}
+          </button>
+          {rec === i && <small className="jv-voice-rec">● Recording {secs.toFixed(1)} s · click to stop</small>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function VoiceSetup({ voice, setVoice, loadErr }: { voice: Voice; setVoice: (v: Voice) => void; loadErr: string }) {
   const lines = voice?.lines ?? [];
   const enrolled = !!voice?.enrolled;
   const setEnrolled = (e: boolean) => setVoice({ lines, enrolled: e });
@@ -189,29 +247,27 @@ function VoiceSetup({ voice, setVoice }: { voice: Voice; setVoice: (v: Voice) =>
           ? 'I already know your voice. Record again to replace it.'
           : 'Read each sentence out loud in your normal voice. I use them to tell you apart from my own voice, videos and other people.'}
       </p>
-      <ol className="jv-voice">
-        {(lines.length ? lines : ['…', '…', '…']).map((line, i) => (
-          <li key={i} className={rec === i ? 'rec' : clips[i] ? 'ok' : i === next ? 'next' : ''}>
-            <span className="jv-voice-line">“{line}”</span>
-            <button
-              className="jv-icon"
-              onClick={() => void record(i)}
-              disabled={!lines.length || (rec !== null && rec !== i)}
-              aria-label={rec === i ? 'Stop recording' : clips[i] ? 'Record again' : 'Record'}
-            >
-              {rec === i ? <Square size={16} /> : clips[i] ? <Check size={16} /> : <Mic size={16} />}
-            </button>
-            {rec === i && <small className="jv-voice-rec">● Recording {secs.toFixed(1)} s · click to stop</small>}
-          </li>
-        ))}
-      </ol>
+      <VoiceLines
+        lines={lines}
+        loadErr={loadErr}
+        clips={clips}
+        rec={rec}
+        secs={secs}
+        onRecord={(i) => void record(i)}
+      />
       <div className="jv-voice-actions">
-        <button className="jv-reset jv-go" onClick={() => void save()} disabled={next !== -1 || rec !== null}>
+        <button
+          className="jv-reset jv-go"
+          onClick={() => void save()}
+          disabled={!lines.length || next !== -1 || rec !== null}
+        >
           Save as my voice
         </button>
         {enrolled && <button className="jv-reset" onClick={() => void forget()}>Reset my voice</button>}
       </div>
-      <p className="jv-voice-status" role="status">{status}</p>
+      <p className="jv-voice-status" role="status">
+        {status}
+      </p>
     </>
   );
 }

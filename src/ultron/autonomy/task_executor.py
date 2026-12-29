@@ -420,7 +420,13 @@ class OpenCodeExecutor:
                 pass
         if proc.poll() is None:
             proc.terminate()
-        _, alive = psutil.wait_procs([*children, root], timeout=2)
+        # Popen has to collect its own process: when psutil does on Linux and macOS,
+        # Popen can't read the exit code and reports a killed process as 0.
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        _, alive = psutil.wait_procs(children, timeout=2)
         for child in alive:
             try:
                 child.kill()

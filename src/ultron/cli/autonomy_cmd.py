@@ -85,15 +85,11 @@ def autonomy_authorize(project_id: str) -> None:
         console.print(f"[bold]Objective:[/bold] {project.objective}", markup=False)
         console.print(f"[bold]Workspace:[/bold] {project.workspace}", markup=False)
         console.print(f"[bold]Model:[/bold] {project.model}", markup=False)
-        console.print(
-            f"[bold]Execution agent:[/bold] {project.agent}", markup=False
-        )
+        console.print(f"[bold]Execution agent:[/bold] {project.agent}", markup=False)
         console.print(
             f"[bold]Execution call limit:[/bold] {project.max_opencode_calls}"
         )
-        console.print(
-            f"[bold]Runtime limit:[/bold] {project.max_runtime_seconds}s"
-        )
+        console.print(f"[bold]Runtime limit:[/bold] {project.max_runtime_seconds}s")
         console.print(f"[bold]Worker memory cap:[/bold] {project.max_memory_mb} MB")
         console.print("[bold]Authorized tasks:[/bold]")
         for task in tasks:
@@ -304,9 +300,7 @@ def autonomy_pause(project_id: str) -> None:
     memory = _memory()
     try:
         _manager(memory).pause(project_id)
-        click.echo(
-            "Pause recorded. An in-flight task may run until its timeout."
-        )
+        click.echo("Pause recorded. An in-flight task may run until its timeout.")
     except (KeyError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     finally:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -98,6 +98,48 @@ def test_sync_yields_documents(connector):
     issue_doc = docs[1]
     assert issue_doc.title == "Bug: memory leak in long sessions"
     assert issue_doc.metadata["reason"] == "mention"
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        datetime(2026, 4, 1, 10, 30, 15, 261272, tzinfo=timezone.utc),
+        datetime(2026, 4, 1, 5, 30, 15, tzinfo=timezone(timedelta(hours=-5))),
+        datetime(2026, 4, 1, 10, 30, 15, tzinfo=timezone.utc)
+        .astimezone()
+        .replace(tzinfo=None),
+    ],
+    ids=["utc", "other zone", "local without a zone"],
+)
+def test_sync_sends_since_as_utc(connector, since):
+    with patch(
+        "ultron.connectors.github_notifications._github_api_get", return_value=[]
+    ) as get:
+        list(connector.sync(since=since))
+
+    assert get.call_args.kwargs["params"]["since"] == "2026-04-01T10:30:15Z"
+
+
+def test_sync_reads_every_page(connector):
+    """GitHub returns at most 50 notifications per page."""
+    notifications = [
+        {**_NOTIFICATIONS_RESPONSE[0], "id": str(number)} for number in range(120)
+    ]
+
+    def api_get(token, params):
+        size, page = int(params["per_page"]), int(params["page"])
+        return notifications[(page - 1) * size : page * size]
+
+    with patch(
+        "ultron.connectors.github_notifications._github_api_get",
+        side_effect=api_get,
+    ) as mock_get:
+        docs = list(connector.sync())
+
+    assert [doc.doc_id for doc in docs] == [
+        f"github-notification-{number}" for number in range(120)
+    ]
+    assert mock_get.call_count == 3
 
 
 def test_disconnect(connector):

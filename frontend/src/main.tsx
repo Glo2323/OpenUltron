@@ -8,6 +8,7 @@ import { initApiBase } from './lib/api';
 import { onPhone, onWebPhone } from './lib/phone';
 import { hydrateVault } from './lib/vault';
 import { initAnalytics } from './lib/analytics';
+import { installConsoleCapture } from './lib/errorReport';
 import './index.css';
 
 // Phones only need the voice HUD; desktops load the full app (dashboard, charts,
@@ -16,6 +17,7 @@ const App = lazy(() => import('./App'));
 const UltronPage = lazy(() =>
   import('./pages/UltronPage').then((m) => ({ default: m.UltronPage })),
 );
+installConsoleCapture();
 
 function applyTheme() {
   try {

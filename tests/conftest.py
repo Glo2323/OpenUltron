@@ -12,6 +12,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+# As desktop_control sets it: some tests import uiautomation first, and a thread's COM
+# mode can't change afterwards.
+sys.coinit_flags = 0
+
 # Set BEFORE importing ultron.core.config: DEFAULT_CONFIG_DIR /
 # DEFAULT_CONFIG_PATH are resolved once at import time (the install-script
 # model, where OPENJARVIS_HOME is set before the process starts). Without

@@ -113,9 +113,7 @@ _SAVED = HOME / "job.json"  # a job waiting on the user survives "restart yourse
 def _launch(step) -> None:
     """Start one job step thread and keep its identity for truthful status."""
     global _thread
-    _thread = threading.Thread(
-        target=_run, args=(step,), daemon=True, name="self-dev"
-    )
+    _thread = threading.Thread(target=_run, args=(step,), daemon=True, name="self-dev")
     _thread.start()
 
 

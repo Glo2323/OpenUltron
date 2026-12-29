@@ -4,6 +4,7 @@
  * One that fails hands over to the next, which on the PC is OmniRoute's job.
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { isTauri } from './api';
 import { onWebPhone, withImage, type PhoneLink } from './phone';
 import WEB_HOSTS from './webHosts.json';
 import { clearVaultPcKeys, readVaultPcKeys, writeVaultPcKeys, type VaultPcKeys } from './vault';
@@ -42,7 +43,7 @@ const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; see
     base: 'https://generativelanguage.googleapis.com/v1beta/openai',
     text: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
     sees: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
-    drives: ['gemini-3.8-flash'],
+    drives: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'], // lite: when flash is overloaded (issue #312)
     more: { reasoning_effort: 'low', max_tokens: 2000 }, // it can't stop thinking, and that counts as length
   },
   claude: {
@@ -303,18 +304,30 @@ export async function warmGemma(link: PhoneLink): Promise<void> {
 }
 export const gemmaGet = (): Promise<void> => invoke('plugin:ultronbrain|gemmaget');
 export const gemmaDelete = (): Promise<void> => invoke('plugin:ultronbrain|gemmadelete');
-/** The same pages as PAGES in BrainPlugin.kt, for the web app. */
-const KEY_PAGES: Record<Provider | 'star', string> = {
+const REPO = 'https://github.com/codeWithNitish01/OpenUltron';
+/** The pages the web app opens itself; the same addresses as PAGES in BrainPlugin.kt. */
+const WEB_PAGES: Record<Page, string> = {
   openrouter: 'https://openrouter.ai/settings/keys',
   nvidia: 'https://build.nvidia.com/settings/api-keys',
   google: 'https://aistudio.google.com/apikey',
   claude: 'https://platform.claude.com/settings/keys',
   openai: 'https://platform.openai.com/api-keys',
-  star: 'https://github.com/codeWithNitish01/OpenUltron',
+  star: REPO,
+  problem: `${REPO}/issues/new`,
+  releases: `${REPO}/releases`,
+  privacy: `${REPO}#privacy`,
+  credits: REPO,
+  instagram: 'https://www.instagram.com/mrashwathama',
 };
-export async function openKeyPage(page: Provider | 'star'): Promise<void> {
-  if (onWebPhone()) return void window.open(KEY_PAGES[page], '_blank', 'noopener');
-  await invoke('plugin:ultronbrain|open', { page });
+type Page = Provider | 'star' | 'problem' | 'releases' | 'privacy' | 'credits' | 'instagram';
+export async function openKeyPage(page: Page): Promise<void> {
+  if (isTauri()) await invoke('plugin:ultronbrain|open', { page });
+  else window.open(WEB_PAGES[page], '_blank', 'noopener');
+}
+/** The UPI QR code, into the phone's gallery. */
+export async function saveQr(): Promise<void> {
+  const bytes = new Uint8Array(await (await fetch('/support/upi.png')).arrayBuffer());
+  await invoke('plugin:ultronbrain|saveqr', { png: btoa(String.fromCharCode(...bytes)) });
 }
 export async function pasteKey(): Promise<string> {
   if (!onWebPhone()) return (await invoke<{ text?: string }>('plugin:ultronbrain|paste')).text ?? '';

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tests.desktop_fakes import fake_desktop_control
 from ultron.server import assistant_tools, learning_memory, pc_control, ultron_brain
 
 # -- approvals ----------------------------------------------------------------
@@ -58,9 +61,7 @@ def test_prefetch_reads_the_named_app_not_the_browser(monkeypatch):
     monkeypatch.setattr(
         ultron_brain,
         "_run_tool",
-        lambda conv, name, args, said="": (
-            calls.append((name, args)) or "window list"
-        ),
+        lambda conv, name, args, said="": calls.append((name, args)) or "window list",
     )
     monkeypatch.delenv("GOOGLE_CALENDAR_ICS", raising=False)
 
@@ -84,25 +85,29 @@ def test_shortcut_matching_handles_word_order_and_noise():
         "visual studio code": Path("code.lnk"),
         "notepad": Path("notepad.lnk"),
     }
-    assert pc_control._shortcut_match("new outlook", shortcuts) == Path(
-        "outlook.lnk"
-    )
+    assert pc_control._shortcut_match("new outlook", shortcuts) == Path("outlook.lnk")
     assert pc_control._shortcut_match("classic outlook", shortcuts) == Path(
         "classic.lnk"
     )
     assert pc_control._shortcut_match("vs code", shortcuts) == Path("code.lnk")
-    assert pc_control._shortcut_match("notepad app", shortcuts) == Path(
-        "notepad.lnk"
-    )
+    assert pc_control._shortcut_match("notepad app", shortcuts) == Path("notepad.lnk")
     assert pc_control._shortcut_match("calculator", shortcuts) is None
     # "outlook calendar" must not fall through to the classic shortcut.
     assert pc_control._shortcut_match("outlook calendar", shortcuts) is None
 
 
+def _on_windows(monkeypatch, opened: list[str]) -> None:
+    """Take the Windows path on any system, and note what would be opened."""
+    monkeypatch.setattr(pc_control, "_MAC", False)
+    monkeypatch.setattr(pc_control, "_LINUX", False)
+    monkeypatch.setattr(pc_control, "open_path", opened.append)
+    monkeypatch.setattr(pc_control.os, "startfile", opened.append, raising=False)
+
+
 def test_open_new_outlook_uses_the_new_app(monkeypatch):
     opened: list[str] = []
     monkeypatch.setattr(pc_control, "_running", lambda app: None)
-    monkeypatch.setattr(pc_control.os, "startfile", opened.append)
+    _on_windows(monkeypatch, opened)
     out = pc_control.run(
         "open_app", {"name": "the new Outlook"}, "open the new Outlook"
     )
@@ -111,7 +116,8 @@ def test_open_new_outlook_uses_the_new_app(monkeypatch):
 
 
 def test_outlook_and_office_window_process_names():
-    from ultron.server import desktop_control
+    # Loads the Windows module on any system.
+    from tests.test_desktop_risky_keys import d as desktop_control
 
     assert desktop_control._APPS["outlook"] == "olk"
     assert desktop_control._APPS["classic outlook"] == "outlook"
@@ -120,8 +126,6 @@ def test_outlook_and_office_window_process_names():
 
 
 def test_default_browser_follows_the_windows_association(monkeypatch):
-    import winreg
-
     class _Key:
         def __enter__(self):
             return self
@@ -129,8 +133,12 @@ def test_default_browser_follows_the_windows_association(monkeypatch):
         def __exit__(self, *args):
             return False
 
-    monkeypatch.setattr(winreg, "OpenKey", lambda *a, **k: _Key())
-    monkeypatch.setattr(winreg, "QueryValueEx", lambda k, v: ("ChromeHTML", 1))
+    winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=1,
+        OpenKey=lambda *a, **k: _Key(),
+        QueryValueEx=lambda k, v: ("ChromeHTML", 1),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
     assert pc_control.default_browser() == "Chrome"
 
     monkeypatch.setattr(
@@ -138,11 +146,14 @@ def test_default_browser_follows_the_windows_association(monkeypatch):
     )
     assert pc_control.default_browser() == "Edge"
 
+    monkeypatch.setitem(sys.modules, "winreg", None)  # Linux and macOS
+    assert pc_control.default_browser() == "Edge"
+
 
 def test_open_classic_outlook_uses_its_shortcut(monkeypatch):
     opened: list[str] = []
     monkeypatch.setattr(pc_control, "_running", lambda app: None)
-    monkeypatch.setattr(pc_control.os, "startfile", opened.append)
+    _on_windows(monkeypatch, opened)
     monkeypatch.setattr(
         pc_control,
         "_start_menu_shortcuts",
@@ -182,6 +193,8 @@ def _contents(convo: list[dict]) -> str:
 
 
 def test_the_named_apps_playbook_is_added_for_tasks(brain, monkeypatch):
+    monkeypatch.setattr(brain, "desktop_control_enabled", lambda: True)
+    fake_desktop_control(monkeypatch, SimpleNamespace(NAMES=set(), TOOLS=[]))
     stream, seen = _script()
     monkeypatch.setattr(brain, "_chat_stream", stream)
     list(
@@ -248,9 +261,7 @@ def test_make_plan_can_ask_one_question(monkeypatch):
     monkeypatch.setattr(
         ultron_brain,
         "_chat",
-        lambda messages, tools: {
-            "content": '{"ask": "Which file?", "steps": []}'
-        },
+        lambda messages, tools: {"content": '{"ask": "Which file?", "steps": []}'},
     )
     assert ultron_brain._make_plan("open the file and send it", []) == {
         "ask": "Which file?",
@@ -371,9 +382,12 @@ def test_a_missed_click_forces_a_fresh_read(brain, monkeypatch):
         return "ok"
 
     monkeypatch.setattr(brain, "_run_tool", run_tool)
-    assert _text(
-        brain.reply_events("t", [{"role": "user", "content": "click it"}])
-    ).strip() == "Done."
+    assert (
+        _text(
+            brain.reply_events("t", [{"role": "user", "content": "click it"}])
+        ).strip()
+        == "Done."
+    )
     assert runs == ["desktop_click", "desktop_elements", "desktop_click"]
 
 
@@ -416,9 +430,12 @@ def test_a_connection_failure_is_not_retried(brain, monkeypatch):
         return "Tool failed: Calendar isn't connected yet: add GOOGLE_CALENDAR_ICS."
 
     monkeypatch.setattr(brain, "_run_tool", run_tool)
-    assert _text(
-        brain.reply_events("t", [{"role": "user", "content": "my next meeting"}])
-    ).strip() == "Done."
+    assert (
+        _text(
+            brain.reply_events("t", [{"role": "user", "content": "my next meeting"}])
+        ).strip()
+        == "Done."
+    )
     assert runs == ["calendar_events"]
 
 
