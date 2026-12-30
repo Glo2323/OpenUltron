@@ -236,34 +236,29 @@ class SessionStore:
 
     def consolidate(self, session_id: str) -> None:
         """Consolidate old messages: summarize oldest half, keep recent half."""
-        messages = self._load_messages(session_id)
-        if len(messages) <= self._consolidation_threshold // 2:
+        rows = self._conn.execute(
+            "SELECT id, role, content FROM session_messages "
+            "WHERE session_id = ? ORDER BY timestamp, id",
+            (session_id,),
+        ).fetchall()
+        if len(rows) <= self._consolidation_threshold // 2 or len(rows) < 2:
             return
 
-        split = len(messages) // 2
-        old_messages = messages[:split]
-
-        # Create summary of old messages
-        summary_parts = []
-        for msg in old_messages[:10]:  # summarize first 10 of old batch
-            summary_parts.append(f"[{msg.role}] {msg.content[:100]}")
+        old = rows[: len(rows) // 2]
+        summary_parts = [f"[{role}] {content[:100]}" for _, role, content in old[:10]]
         summary = "Session history summary:\n" + "\n".join(summary_parts)
 
-        # Delete old messages
-        oldest_ts = old_messages[-1].timestamp if old_messages else 0
-        self._conn.execute(
-            "DELETE FROM session_messages WHERE session_id = ? AND timestamp <= ?",
-            (session_id, oldest_ts),
-        )
-        # Insert summary as system message
-        self._conn.execute(
-            "INSERT INTO session_messages"
-            " (session_id, role, content,"
-            " channel, timestamp) "
-            "VALUES (?, 'system', ?, '', ?)",
-            (session_id, summary, time.time()),
-        )
-        self._conn.commit()
+        # Keep the first row's position, even when the entire batch shares a timestamp.
+        with self._conn:
+            self._conn.execute(
+                "UPDATE session_messages SET role = 'system', content = ?, "
+                "channel = '', metadata = '{}' WHERE session_id = ? AND id = ?",
+                (summary, session_id, old[0][0]),
+            )
+            self._conn.executemany(
+                "DELETE FROM session_messages WHERE session_id = ? AND id = ?",
+                ((session_id, row[0]) for row in old[1:]),
+            )
 
     def decay(self, max_age_hours: Optional[float] = None) -> int:
         """Remove sessions older than max_age_hours. Returns count removed."""
@@ -342,7 +337,7 @@ class SessionStore:
     def _load_messages(self, session_id: str) -> List[SessionMessage]:
         rows = self._conn.execute(
             "SELECT role, content, channel, timestamp, metadata "
-            "FROM session_messages WHERE session_id = ? ORDER BY timestamp",
+            "FROM session_messages WHERE session_id = ? ORDER BY timestamp, id",
             (session_id,),
         ).fetchall()
         return [

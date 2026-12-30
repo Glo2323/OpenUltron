@@ -195,3 +195,56 @@ def test_an_unreachable_cloud_keeps_the_missing_model_message(ai, monkeypatch):
     ai.status[b.LOCAL_MODEL] = 404
     with pytest.raises(b._NoBrain, match="offline model isn't installed"):
         list(pm._stream([]))
+
+
+NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
+GOOGLE = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+
+@pytest.mark.parametrize(
+    ("url", "model", "accepts", "asked"),
+    [
+        # thinks past the time limit unless told not to
+        (NVIDIA, "m", lambda q: q.get("reasoning_effort") == "none", ["m"]),
+        ("https://api.openai.com/v1", "m", lambda q: "temperature" not in q, ["m"]),
+        ("https://api.anthropic.com/v1", "m", lambda q: "temperature" not in q, ["m"]),
+        ("https://api.groq.com/v1", "m", lambda q: q["temperature"] == 0.1, ["m"]),
+        # a model that can't switch its thinking off: asked again without that
+        (
+            "https://openrouter.ai/api/v1",
+            "m",
+            lambda q: "reasoning_effort" not in q,
+            ["m", "m"],
+        ),
+        # Google's main model is busy: its lighter one answers
+        (
+            GOOGLE,
+            "gemini-3.8-flash",
+            lambda q: q["model"] == "gemini-3.5-flash-lite",
+            ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+        ),
+    ],
+)
+def test_a_working_provider_is_not_left_for_the_local_model(
+    monkeypatch, url, model, accepts, asked
+):
+    """(#514)"""
+    sent = []
+
+    def answer(request):
+        body = json.loads(request.content)
+        sent.append(body["model"])
+        if accepts(body):
+            return httpx.Response(200, text=text("done") + "\n\n")
+        return httpx.Response(503 if url == GOOGLE else 400, text="reasoning: no")
+
+    def stream(method, url, timeout=None, **kw):
+        client = httpx.Client(transport=httpx.MockTransport(answer))
+        return client.stream(method, url, **kw)
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(b, "_REASONING_EFFORT_REFUSED_MODELS", set())
+    headers = {"Authorization": "Bearer k"}
+    monkeypatch.setattr(b, "_endpoint", lambda m: (url, headers, model))
+    assert list(pm._stream([])) == ["done"]
+    assert sent == asked

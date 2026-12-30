@@ -33,7 +33,8 @@ STATE: dict[str, Any] = {
     "since": 0.0,
     "took": 0.0,
 }
-ROUNDS = 8  # screens looked at per request
+ROUNDS = 20  # screens looked at per request
+MAX_CLICK_ATTEMPTS = 2  # don't keep hitting one control when it fails to react
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
@@ -51,7 +52,7 @@ Each turn you get the user's request, the active window and its controls
 Answer ONLY with commands, one per line, nothing else:
 open "App name or website"      launch an app, or open a site in the browser
 click "Name"                    click the control with that name (add: double / right)
-point "what it looks like"      click by sight: an icon or picture with no name
+point "what it looks like"      click by sight: visible text or an icon not in the list
 type "text"                     type into the focused field
 press KEYS                      e.g. enter, ctrl+t, alt+tab, pagedown
 scroll down | scroll up
@@ -64,8 +65,17 @@ in the list or clearly on screen. The list is in the order the items appear, top
 bottom, so "the 6th item" is the sixth one in it, headings included. Write every step
 you can do on this screen at once. After one that opens a new window or page, stop: you
 then get the new screen.
+If the screen stays unchanged after a click, do not retry that target more than twice.
+Several clicks planned together in one reply are allowed.
 Never repeat a step that already worked. done is only accepted once you have seen the
 result on the screen: after acting, just stop, and you get the new screen to check.
+Some apps and games draw their own menus, so their buttons may not be in the list.
+Match the user's intent to the closest visible menu label, even when they paraphrase
+it, use another language, or misspell it. For example, "leave the server" with
+"Disconnect" visible means point "Disconnect". Use point with the exact visible words
+when the label is missing from the controls list; click is only for listed controls.
+If you cannot find a safe match, use say to explain what you need rather than stopping
+without a command.
 
 Example. Request: add 2 and 3. Screen: Calculator, text "Display is 7".
 Your reply:
@@ -261,13 +271,17 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
         "temperature": 0.1,
         "stream": True,
     }
-    tries = [body]
-    if not headers:  # OmniRoute: Pilot's own model first, the brain's if that fails
+    # As in normal chat, or a working provider refuses or thinks too long (#514)
+    if b._accepts_reasoning_effort(url, headers, model):
         body["reasoning_effort"] = "none"
-        if time.time() > _SLOW["until"]:
-            tries.insert(0, {**body, "model": MODEL})
-    for i, req in enumerate(tries):
-        last, began = i == len(tries) - 1, False
+    elif "api.openai.com" in url or "api.anthropic.com" in url:
+        body.pop("temperature")
+    tries = [body]
+    # OmniRoute: Pilot's own model first, the brain's if that fails
+    if not headers and time.time() > _SLOW["until"]:
+        tries.insert(0, {**body, "model": MODEL})
+    for req in tries:  # grows below when the provider can be asked another way
+        last, began = req is tries[-1], False
         try:
             for piece in _post(httpx, url, req, headers, None if last else FIRST_S):
                 began = True
@@ -279,6 +293,18 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
             if not last:
                 _SLOW["until"] = time.time() + SLOW_S
                 logger.warning("Pilot model %s failed; using the brain's", req["model"])
+                continue
+            if (
+                "reasoning_effort" in req
+                and isinstance(exc, httpx.HTTPStatusError)
+                and b._refuses_reasoning_effort(url, exc.response)
+            ):
+                b._mark_reasoning_effort_refused(req["model"])
+                tries.append({k: v for k, v in req.items() if k != "reasoning_effort"})
+                continue
+            if other := b._spare_model(url, req["model"], exc):
+                logger.warning("Pilot: %s failed (%s); %s", req["model"], exc, other)
+                tries.append({**req, "model": other})
                 continue
             # Every cloud model failed before any text: the local Ollama model can
             # still answer, as it does for normal chat. Only if that fails too does
@@ -301,12 +327,12 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
                 # A provider answered and rejected us (401, 429, ...): that reason is
                 # what the user needs, not "ollama pull".
                 logger.warning("Local %s isn't installed", b.LOCAL_MODEL)
-                raise b._NoBrain(b._why_no_brain(exc, headers)) from exc
+                raise b._no_brain(exc, headers) from exc
             except (httpx.HTTPError, TimeoutError) as local_exc:
                 logger.warning(
                     "Pilot local %s failed too (%s)", b.LOCAL_MODEL, local_exc
                 )
-                raise b._NoBrain(b._why_no_brain(exc, headers, local_exc)) from exc
+                raise b._no_brain(exc, headers, local_exc) from exc
 
 
 def _post(  # noqa: ANN001
@@ -404,18 +430,26 @@ def _page_item(conv: str, text: str, run_tool, said: str) -> str:  # noqa: ANN00
 def _controls(page: str) -> list[str]:
     """The names a desktop_elements reply lists: "#3 Link notes.md" -> "notes.md", so a
     name is looked for exactly, never as a substring of some other control's text."""
-    m = re.search(r"\{.*\}", page or "", re.S)
-    try:
-        got = json.loads(m[0]) if m else None
-    except ValueError:
-        return []
-    items = got.get("elements") if isinstance(got, dict) else None
+    items = _screen_data(page).get("elements")
     out = []
     for item in items or []:
         hit = re.fullmatch(r"#\d+\s+\S+\s+(.*)", item.strip())
+        if not hit:
+            hit = re.fullmatch(r"(.*?)\s+\([^()]+\)", item.strip())
         if hit and hit[1].strip():  # the type word is not part of the name
             out.append(hit[1].strip())
     return out
+
+
+def _screen_data(screen: str) -> dict[str, Any]:
+    match = re.search(r"\{.*\}", screen or "", re.S)
+    try:
+        data = json.loads(match[0]) if match else {}
+    except ValueError:
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("page"), dict):
+        data = data["page"]
+    return data if isinstance(data, dict) else {}
 
 
 def _named_on_page(conv: str, name: str, run_tool) -> bool:  # noqa: ANN001
@@ -558,6 +592,8 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     desktop_control.HALT = lambda: bool(stop.why)  # Esc also ends a long typing
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     done_lines: list[str] = []
+    click_attempts: dict[str, int] = {}
+    previous_screen = ""
     opened = ""  # an app Pilot just opened: read that window, not whatever is in front
     linger = 2.5  # how long the cursor's last chip stays
 
@@ -617,24 +653,39 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 yield finish(result, "done")
                 return
             opened = _opened_name(first[1]) if ok else ""
+        retry_hint_for_screen = False
         for _ in range(ROUNDS):
             _status("looking")
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
+            if screen != previous_screen:
+                click_attempts.clear()
+            previous_screen = screen
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
             app = json.loads(f'"{m[1]}"') if m else ""
+            retry_hint = (
+                "\n\nYour previous reply had no valid Pilot command. "
+                "Re-read the request "
+                "and screen, then reply with a command. For a visible drawn menu label "
+                'that matches the intent, use point "exact visible words".'
+                if retry_hint_for_screen
+                else ""
+            )
             msgs = [
                 {"role": "system", "content": PROMPT},
                 {
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"
                     + ("\n".join(done_lines[-12:]) or "(nothing yet)")
-                    + f"\n\nScreen now:\n{screen}",
+                    + f"\n\nScreen now:\n{screen}"
+                    + retry_hint,
                 },
             ]
             acted = False
-            for line in _lines(_until_stopped(_stream(msgs), stop)):
+            reply_clicks: dict[str, int] = {}
+            chunks = _stream(msgs)
+            for line in _lines(_until_stopped(chunks, stop)):
                 step = parse(line)
                 if step is None:
                     continue
@@ -655,8 +706,25 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                         break
                     yield finish(a["text"], "done")
                     return
+                if cmd in ("click", "point"):
+                    target = (
+                        str(a["id"] if a.get("id") is not None else a.get("name", ""))
+                        if cmd == "click"
+                        else a["text"]
+                    )
+                    key = target.strip().casefold()
+                    attempts = click_attempts.get(key, 0)
+                    if attempts >= MAX_CLICK_ATTEMPTS:
+                        done_lines.append(
+                            f"{line.strip()} -> Skipped: already tried this target "
+                            f"{MAX_CLICK_ATTEMPTS} times; inspect the screen or try "
+                            "a different action."
+                        )
+                        continue
+                    reply_clicks[key] = reply_clicks.get(key, 0) + 1
                 _status(line.strip()[:60])
                 STATE["step"] += 1
+                retry_hint_for_screen = False
                 _cursor(
                     state="flying",
                     verb=cmd,
@@ -680,10 +748,15 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 if cmd in _CHANGES:
                     opened = _opened_name(a["text"])
                     break  # look at the new screen before going on
+            for target, count in reply_clicks.items():
+                click_attempts[target] = click_attempts.get(target, 0) + count
             if stop.why:
                 yield finish(stop.why, "stopped")
                 return
             if not acted:  # the model wrote no command: say so, never a bare "Done."
+                if not retry_hint_for_screen:
+                    retry_hint_for_screen = True
+                    continue
                 last = done_lines[-1].split(" -> ", 1)[-1] if done_lines else ""
                 failed = re.match(r"I couldn't|I can't|That isn't", last)
                 yield finish(
@@ -694,7 +767,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 )
                 return
         yield finish(
-            "I stopped after several steps; tell me if there's more to do.", "done"
+            "I reached the step limit before finishing; tell me to continue.", "stopped"
         )
     except Exception as exc:
         logger.warning("Pilot run failed: %s", exc)

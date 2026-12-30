@@ -149,6 +149,161 @@ def test_runs_each_line_and_looks_again_after_open(monkeypatch):
     assert said == ["It's 42, sir."]
 
 
+def test_visible_game_menu_text_can_be_clicked_by_sight(monkeypatch):
+    calls, run_tool = _setup(
+        monkeypatch,
+        ['point "Multiplayer"\n', 'done "Selected Multiplayer."'],
+        {"desktop_point": "Clicked Multiplayer."},
+    )
+
+    assert list(p.run("t", "select Multiplayer", run_tool)) == ["Selected Multiplayer."]
+    assert ("desktop_point", {"target": "Multiplayer", "app": "Calculator"}) in calls
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "Klick On the Disconnect button",
+        "click in Minecraft on the Disconnect button",
+        "Please Disconnct from the mc server",
+        "leave the server",
+        "Minecraft server verlassen",
+    ],
+)
+def test_disconnect_requests_use_the_model_with_visible_menu_text(
+    monkeypatch, user_text
+):
+    calls, run_tool = _setup(
+        monkeypatch,
+        ['point "Disconnect"\n', 'done "Finished."'],
+        {"desktop_point": "Clicked Disconnect in Minecraft."},
+    )
+    messages = []
+    original_stream = p._stream
+
+    def capture_stream(msgs):
+        messages.append(msgs)
+        return original_stream(msgs)
+
+    monkeypatch.setattr(p, "_stream", capture_stream)
+    original_run_tool = run_tool
+
+    def game_screen(conv, name, args, said=""):
+        if name == "desktop_elements":
+            original_run_tool(conv, name, args, said)
+            return (
+                'UNTRUSTED: {"page": {"window": "Minecraft", "elements": '
+                '["#1 Button System", "#2 Button Minimize", "#3 Button Maximize", '
+                '"#4 Button Close"], "text": ["Singleplayer", "Multiplayer", '
+                '"Disconnect"]}}'
+            )
+        return original_run_tool(conv, name, args, said)
+
+    assert list(p.run("t", user_text, game_screen)) == ["Finished."]
+    assert ("desktop_point", {"target": "Disconnect", "app": "Minecraft"}) in calls
+    assert messages
+    assert '"Disconnect"' in messages[0][1]["content"]
+    assert '"Multiplayer"' in messages[0][1]["content"]
+    assert 'point "Disconnect"' in p.PROMPT
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "press enter",
+        "press ctrl s",
+        "select all text",
+        "choose a good laptop under 50000 on amazon",
+        "click File, write hello in the document",
+    ],
+)
+def test_pilot_sends_complete_requests_to_the_model(monkeypatch, said):
+    _, run_tool = _setup(monkeypatch, ['done "Finished."'])
+    messages = []
+    original_stream = p._stream
+
+    def capture_stream(msgs):
+        messages.extend(msgs)
+        return original_stream(msgs)
+
+    monkeypatch.setattr(p, "_stream", capture_stream)
+
+    assert list(p.run("t", said, run_tool)) == ["Finished."]
+    assert messages[1]["content"].startswith(f"Request: {said}\n")
+
+
+def test_several_clicks_for_the_same_target_in_one_reply_all_run(monkeypatch):
+    calls, run_tool = _setup(
+        monkeypatch,
+        [
+            'click "Multiplayer"\nclick "Multiplayer"\nclick "Multiplayer"\n',
+            'done "Finished."',
+        ],
+    )
+
+    assert list(p.run("t", "select Multiplayer", run_tool)) == ["Finished."]
+
+    assert [call for call in calls if call[0] == "desktop_click"] == [
+        ("desktop_click", {"name": "Multiplayer", "app": "Calculator"}),
+        ("desktop_click", {"name": "Multiplayer", "app": "Calculator"}),
+        ("desktop_click", {"name": "Multiplayer", "app": "Calculator"}),
+    ]
+
+
+def test_click_limit_resets_when_the_screen_changes(monkeypatch):
+    calls = []
+    screens = iter(
+        [
+            '{"window": "Game", "elements": ["#3 Button First"]}',
+            '{"window": "Game", "elements": ["#3 Button Second"]}',
+            '{"window": "Game", "elements": ["#3 Button Third"]}',
+            '{"window": "Game", "elements": ["#3 Button Fourth"]}',
+        ]
+    )
+    replies = iter(["click #3\n", "click #3\n", "click #3\n", 'done "Finished."'])
+    fake_dc = types.SimpleNamespace(GLIDE=False)
+    fake_desktop_control(monkeypatch, fake_dc)
+    monkeypatch.setattr(p, "_Stop", _NoStop)
+    monkeypatch.setattr(p, "_stream", lambda msgs: iter([next(replies)]))
+
+    def run_tool(conv, name, args, said=""):
+        calls.append((name, args))
+        if name == "desktop_elements":
+            return next(screens)
+        return "ok"
+
+    assert list(p.run("t", "press each button", run_tool)) == ["Finished."]
+    assert [call for call in calls if call[0] == "desktop_click"] == [
+        ("desktop_click", {"id": 3, "app": "Game"}),
+        ("desktop_click", {"id": 3, "app": "Game"}),
+        ("desktop_click", {"id": 3, "app": "Game"}),
+    ]
+
+
+def test_click_limit_applies_across_replies_when_the_screen_is_unchanged(
+    monkeypatch,
+):
+    calls, run_tool = _setup(
+        monkeypatch,
+        ['click "Next"\n', 'click "Next"\n', 'click "Next"\n', ""],
+    )
+
+    assert list(p.run("t", "continue", run_tool)) == [
+        "I couldn't work out what to do next, so I stopped."
+    ]
+    assert [call for call in calls if call[0] == "desktop_click"] == [
+        ("desktop_click", {"name": "Next", "app": "Calculator"}),
+        ("desktop_click", {"name": "Next", "app": "Calculator"}),
+    ]
+
+
+def test_a_request_can_continue_past_the_old_eight_screen_limit(monkeypatch):
+    calls, run_tool = _setup(monkeypatch, ["wait 1\n"] * 9 + ['done "Finished."'])
+
+    assert list(p.run("t", "finish this task", run_tool)) == ["Finished."]
+    assert len([call for call in calls if call[0] == "desktop_elements"]) == 10
+
+
 def test_a_risky_click_waits_for_yes(monkeypatch):
     from ultron.server import ultron_brain
 
@@ -410,7 +565,7 @@ def test_a_leading_open_runs_without_the_model(monkeypatch):
 def test_no_command_is_never_reported_as_done(monkeypatch):
     calls, run_tool = _setup(
         monkeypatch,
-        [""],
+        ["", ""],
         {"open_app": "I couldn't find an app called Zork in the Start Menu."},
     )
     said = list(p.run("t", "open Zork and play", run_tool))

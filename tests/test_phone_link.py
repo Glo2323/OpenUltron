@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +13,10 @@ from ultron import phone_link
 
 LOCAL = {"origin": "http://localhost:5173", "host": "localhost"}
 PHONE = {"origin": "http://tauri.localhost", "host": "pc.tail1234.ts.net"}
+# The web app, opened at the PC's Tailscale address. `tailscale serve` keeps that
+# Host, or relays with a local one plus forwarding headers.
+WEB = {"origin": "https://pc.tail1234.ts.net", "host": "pc.tail1234.ts.net"}
+RELAYED = {**WEB, "host": "localhost", "x-forwarded-for": "100.64.0.7"}
 
 
 @pytest.fixture
@@ -27,6 +32,15 @@ def client(tmp_path, monkeypatch):
     @app.get("/v1/models")  # stands in for every non-Ultron route
     def models():
         return {"ok": True}
+
+    @app.post("/v1/chat/completions")
+    @app.post("/v1/speech/transcribe")
+    def for_phones():
+        return {"ok": True}
+
+    @app.get("/{path:path}")  # the web app's files
+    def static(path: str):
+        return {"file": path}
 
     app.add_middleware(phone_link.guard_middleware)
     return TestClient(app)
@@ -45,7 +59,10 @@ def test_phone_needs_key_everywhere(client):
     key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
     good = {**PHONE, "x-ultron-phone": key}
     assert client.get("/v1/ultron/history", headers=good).status_code == 200
-    assert client.get("/v1/models", headers=good).status_code == 200
+    for path in ("/v1/chat/completions", "/v1/speech/transcribe"):
+        assert client.post(path, headers=good).status_code == 200
+    # The rest of the desktop API stays on the PC, also with the key.
+    assert client.get("/v1/models", headers=good).status_code == 403
     wrong = {**PHONE, "x-ultron-phone": "x"}
     assert client.get("/v1/models", headers=wrong).status_code == 403
     # Still can't pair or unpair from the phone, even with the key.
@@ -53,7 +70,82 @@ def test_phone_needs_key_everywhere(client):
 
     client.delete("/v1/ultron/phone", headers=LOCAL)
     # Unpairing locks the phone out.
-    assert client.get("/v1/models", headers=good).status_code == 403
+    assert client.get("/v1/ultron/history", headers=good).status_code == 403
+
+
+def test_only_the_web_apps_files_are_public(client):
+    for path in (
+        "/",
+        "/ultron",
+        "/index.html",
+        "/assets/app.js",
+        "/manifest.webmanifest",
+        "/sw.js",
+        "/registerSW.js",
+        "/workbox-abc123.js",
+        "/pwa-192x192.png",
+        "/apple-touch-icon.png",
+    ):
+        assert client.get(path, headers=WEB).status_code == 200, path
+    for path in ("/v1/models", "/docs", "/openapi.json", "/health", "/assets/../docs"):
+        # Sent as written: the client would tidy "..", an attacker wouldn't.
+        assert not phone_link._is_shell(
+            {"type": "http", "method": "GET", "path": path}
+        ), path
+    for headers in (WEB, RELAYED):
+        assert client.get("/v1/ultron/history", headers=headers).status_code == 403
+        assert client.get("/docs", headers=headers).status_code == 403
+    assert client.post("/", headers=WEB).status_code == 403
+
+
+def test_every_file_the_service_worker_fetches_is_public():
+    """One refused file stops the service worker, so the app can't be installed."""
+    root = Path(__file__).parent.parent / "frontend" / "public"
+    kinds = {".js", ".css", ".html", ".ico", ".png", ".svg"}  # as in vite.config.ts
+    files = [p for p in root.rglob("*") if p.suffix in kinds]
+    assert files
+    for file in files:
+        path = "/" + file.relative_to(root).as_posix()
+        assert phone_link._is_shell({"type": "http", "method": "GET", "path": path}), (
+            path
+        )
+
+
+def test_the_web_app_needs_its_own_address_and_the_key(client):
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
+
+    def post(headers):
+        body = {"entries": []}
+        return client.post("/v1/ultron/history", json=body, headers=headers).status_code
+
+    for headers in (WEB, RELAYED):
+        assert post(headers) == 403
+        assert post({**headers, "x-ultron-phone": key}) == 200
+        for origin in ("https://evil.example", "http://pc.tail1234.ts.net", "null"):
+            foreign = {**headers, "origin": origin, "x-ultron-phone": key}
+            assert post(foreign) == 403
+    # On the PC itself the key opens nothing for another site.
+    assert post({**LOCAL, "origin": WEB["origin"], "x-ultron-phone": key}) == 403
+
+
+def test_the_phones_key_stands_in_for_the_api_key(client):
+    from ultron.server.auth_middleware import AuthMiddleware
+
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
+    app = FastAPI()
+    app.mount("/", client.app)
+    app.add_middleware(AuthMiddleware, api_key="oj_sk_test")
+    app.add_middleware(phone_link.guard_middleware)
+    c = TestClient(app)
+
+    def get(headers, path="/v1/ultron/history"):
+        return c.get(path, headers=headers).status_code
+
+    assert get({**WEB, "x-ultron-phone": key}) == 200
+    assert get({**WEB, "Authorization": "Bearer oj_sk_test"}) == 403
+    # On the PC the API key is still needed, whatever the phone's key says.
+    assert get({**LOCAL, "x-ultron-phone": key}) == 401
+    assert get({**LOCAL, "Authorization": "Bearer oj_sk_test"}) == 200
 
 
 def test_history_dedups_by_id(client):
@@ -206,3 +298,63 @@ def test_tailscale_wants_a_click_or_is_missing(monkeypatch, tmp_path):
     assert phone_link.serve(8000) == {"state": "manual"}
     phone_link.pair()
     phone_link.unpair()
+
+
+def _post(client, *entries):
+    return client.post(
+        "/v1/ultron/history", json={"entries": list(entries)}, headers=LOCAL
+    )
+
+
+def _texts(client, **q):
+    return [
+        x["text"]
+        for x in client.get("/v1/ultron/history", params=q, headers=LOCAL).json()[
+            "entries"
+        ]
+    ]
+
+
+def _line(i, ts):
+    return {"id": i, "ts": ts, "role": "user", "text": i, "from": "pc"}
+
+
+def test_history_is_newest_last_and_limit_keeps_the_newest(client, tmp_path):
+    _post(client, _line("new", 200))
+    _post(client, _line("old", 100))  # a phone line that waited for the PC
+    f = tmp_path / "ultron_history.jsonl"  # an old file may hold a line with no ts
+    f.write_text(
+        f.read_text(encoding="utf-8") + '{"id": "odd", "text": "odd"}\n',
+        encoding="utf-8",
+    )
+    assert _texts(client) == ["odd", "old", "new"]  # no usable ts sorts first
+    assert _texts(client, limit=1) == ["new"]
+
+
+def test_a_half_written_line_does_not_break_history(client, tmp_path):
+    _post(client, _line("a", 1))
+    f = tmp_path / "ultron_history.jsonl"
+    f.write_text(f.read_text(encoding="utf-8") + '{"id": "torn", "ts', encoding="utf-8")
+    f.write_text(
+        f.read_text(encoding="utf-8") + '\n["not", "a dict"]\n{"id": "t2", "ts',
+        encoding="utf-8",
+    )
+    assert _texts(client) == ["a"]
+    assert _post(client, _line("b", 2)).json() == {"added": 1}
+    assert _texts(client) == ["a", "b"]
+    assert '{"id": "torn", "ts' in f.read_text(encoding="utf-8")  # left alone
+
+
+def test_a_bad_ts_is_replaced_and_the_rest_of_the_batch_is_kept(client):
+    bad = ("soon", None, [1])
+    r = _post(client, *[_line(f"b{i}", t) for i, t in enumerate(bad)], _line("y", 5))
+    assert r.json() == {"added": 4}
+    got = client.get("/v1/ultron/history", headers=LOCAL).json()["entries"]
+    assert [e["id"] for e in got][0] == "y" and all(e["ts"] > 1e9 for e in got[1:])
+
+
+def test_dedup_remembers_the_last_uploads_not_the_newest_by_time(client, tmp_path):
+    rows = [_line(f"n{i}", 100 + i) for i in range(2100)] + [_line("late", 1)]
+    f = tmp_path / "ultron_history.jsonl"
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert _post(client, _line("late", 1)).json() == {"added": 0}

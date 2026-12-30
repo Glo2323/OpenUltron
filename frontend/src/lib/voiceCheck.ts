@@ -9,6 +9,7 @@
  * A broken check fails open: it must never make Ultron deaf.
  */
 import { authHeaders } from './api';
+import { conversation } from './chats';
 import { hub } from './phone';
 
 /** owner: answer it. short: rejected only because it was too short to judge. */
@@ -21,7 +22,7 @@ const CHECK_TIMEOUT_MS = 2000;
 /** Server voice check of raw 16-bit mono PCM at `rate` Hz. */
 export async function checkOwnerPcm(pcm: Int16Array<ArrayBuffer>, rate: number): Promise<Verdict> {
   try {
-    const r = await fetch(`${hub()}/v1/ultron/voice/check?rate=${rate}&conv=voice`, {
+    const r = await fetch(`${hub()}/v1/ultron/voice/check?rate=${rate}&conv=${conversation()}`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
       body: pcm,

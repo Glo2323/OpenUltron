@@ -383,6 +383,13 @@ def test_the_tag_the_model_reads_maps_to_that_controls_exact_spot(monkeypatch):
     assert d._locate(win, "x") is None
 
 
+def test_sight_pointing_does_not_guess_when_no_controls_are_available(monkeypatch):
+    win, sent = _point_setup(monkeypatch, "1", [])
+
+    assert d._locate(win, "Disconnect button") is None
+    assert sent == {}
+
+
 def test_pointing_sends_no_picture_of_a_password_and_risky_targets_still_ask(
     monkeypatch,
 ):

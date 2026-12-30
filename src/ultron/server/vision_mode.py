@@ -74,11 +74,17 @@ DOWN_FOR = (
 
 
 def look(
-    image: str, question: str, prompt: str = "", local: bool = True, prefer: str = ""
+    image: str,
+    question: str,
+    prompt: str = "",
+    local: bool = True,
+    prefer: str = "",
 ) -> str:
-    """What the camera shows, answering the question. Cloud first, then local.
-    *prompt* replaces the webcam prompt (desktop pointing); *local* = False skips
-    the small local model, which can't point; *prefer* tries that model first."""
+    """Answer a question about the image, trying cloud before local.
+
+    *prompt* replaces the webcam prompt; *local* skips the local model when false;
+    *prefer* tries the named cloud model first.
+    """
     from ultron.server.cloud_router import _load_keys
 
     b64 = jpeg_b64(image)

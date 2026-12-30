@@ -112,7 +112,10 @@ class TestBrowserNavigateTool:
         from ultron.tools.browser import BrowserNavigateTool
 
         session = _make_import_error_session()
-        with patch("ultron.tools.browser._session", session):
+        with (
+            patch("ultron.security.ssrf.check_ssrf", return_value=None),
+            patch("ultron.tools.browser._session", session),
+        ):
             tool = BrowserNavigateTool()
             result = tool.execute(url="https://example.com")
         assert result.success is False
@@ -194,7 +197,10 @@ class TestBrowserNavigateTool:
         page.inner_text.return_value = "Example page content"
         session = _make_mock_session(page)
 
-        with patch("ultron.tools.browser._session", session):
+        with (
+            patch("ultron.security.ssrf.check_ssrf", return_value=None),
+            patch("ultron.tools.browser._session", session),
+        ):
             tool = BrowserNavigateTool()
             result = tool.execute(url="https://example.com")
 
@@ -211,7 +217,10 @@ class TestBrowserNavigateTool:
         page = _make_mock_page()
         session = _make_mock_session(page)
 
-        with patch("ultron.tools.browser._session", session):
+        with (
+            patch("ultron.security.ssrf.check_ssrf", return_value=None),
+            patch("ultron.tools.browser._session", session),
+        ):
             tool = BrowserNavigateTool()
             tool.execute(url="https://example.com", wait_for="networkidle")
 
@@ -225,7 +234,10 @@ class TestBrowserNavigateTool:
         page = _make_mock_page()
         session = _make_mock_session(page)
 
-        with patch("ultron.tools.browser._session", session):
+        with (
+            patch("ultron.security.ssrf.check_ssrf", return_value=None),
+            patch("ultron.tools.browser._session", session),
+        ):
             tool = BrowserNavigateTool()
             tool.execute(url="https://example.com", wait_for="invalid")
 
@@ -238,7 +250,10 @@ class TestBrowserNavigateTool:
         page.inner_text.return_value = "x" * 6000
         session = _make_mock_session(page)
 
-        with patch("ultron.tools.browser._session", session):
+        with (
+            patch("ultron.security.ssrf.check_ssrf", return_value=None),
+            patch("ultron.tools.browser._session", session),
+        ):
             tool = BrowserNavigateTool()
             result = tool.execute(url="https://example.com")
 

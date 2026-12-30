@@ -21,7 +21,7 @@ describe('replyIn', () => {
 });
 
 describe('replyLanguage (the language chosen in Settings)', () => {
-  it.each([['es-ES', 'Spanish'], ['pt-BR', 'Brazilian Portuguese'], ['hi-IN', 'Hindi']])('%s, with Gemma too', (lang, name) => {
+  it.each([['es-ES', 'Spanish'], ['it-IT', 'Italian'], ['pt-BR', 'Brazilian Portuguese'], ['hi-IN', 'Hindi']])('%s, with Gemma too', (lang, name) => {
     expect(replyLanguage(lang)).toContain(name);
     expect(replyLanguage(lang, true)).toBe(replyLanguage(lang)); // Gemma answered Portuguese in English
     expect(replyIn('¿Qué tiempo hace hoy?', lang)).toBe(''); // nothing pulls it back to English

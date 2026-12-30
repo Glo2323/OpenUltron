@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -115,3 +117,36 @@ def test_open_hud_rechecks_window_before_launching_edge(
 
     assert focus_count == 2
     assert calls == []
+
+
+def test_shortcut_opens_running_hud_on_configured_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys = tmp_path / "cloud-keys.env"
+    keys.write_text("ULTRON_HUD_PORT=5273\n", encoding="utf-8")
+    opened: list[str] = []
+    monkeypatch.setattr(sys, "argv", ["ultron_desktop", "--child", "--open"])
+    monkeypatch.setattr(ultron_desktop, "already_running", lambda: True)
+    monkeypatch.setattr(ultron_desktop, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(ultron_desktop, "KEYS", keys)
+    monkeypatch.setattr(
+        ultron_desktop, "os", SimpleNamespace(environ={"PATH": ""}, pathsep=os.pathsep)
+    )
+    monkeypatch.setattr(ultron_desktop, "_focus_hud", lambda: False)
+    monkeypatch.setattr(ultron_desktop, "_hud_window", lambda: 1)
+    monkeypatch.setattr(ultron_desktop, "_acquire_hud_launch_guard", object)
+    monkeypatch.setattr(
+        ultron_desktop, "_release_hud_launch_guard", lambda _guard: None
+    )
+    monkeypatch.setattr(ultron_desktop, "_is_hud", lambda port: port == 5273)
+    monkeypatch.setattr(ultron_desktop, "EDGE", None)
+    monkeypatch.setattr(
+        ultron_desktop, "webbrowser", SimpleNamespace(open=opened.append)
+    )
+    own_clock(monkeypatch, ultron_desktop, sleep=lambda _seconds: None)
+
+    try:
+        ultron_desktop.main()
+        assert opened == ["http://localhost:5273/ultron?app=1"]
+    finally:
+        _join_hud_threads()

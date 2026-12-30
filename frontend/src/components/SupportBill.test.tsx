@@ -1,21 +1,29 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
+import { PilotAbout, PilotButton } from './PhoneHud';
 import { SupportBill, WAYS } from './SupportBill';
 
 afterEach(() => vi.restoreAllMocks());
 
-const smallest = (timeZone: string) => {
+const banner = (timeZone: string) => {
   vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions);
-  const html = renderToStaticMarkup(<SupportBill bill={{ rows: [], total: 0 }} onClose={() => undefined}>{null}</SupportBill>);
-  return /<small>([^<]*)<\/small>/.exec(html)?.[1];
+  return renderToStaticMarkup(<SupportBill onClose={() => undefined}>{null}</SupportBill>);
 };
 
-it('calls the smallest tip a coffee abroad and a chai in India', () => {
-  expect(smallest('America/New_York')).toBe('a coffee');
-  expect(smallest('Asia/Kolkata')).toBe('a chai');
+it('asks for a chai in India and a coffee abroad, and never names an amount', () => {
+  expect(banner('Asia/Kolkata')).toContain('<b>chai</b>');
+  expect(banner('America/New_York')).toContain('<b>coffee</b>');
+  expect(WAYS.usdt.treats).not.toContain('chai');
+  for (const zone of ['Asia/Kolkata', 'America/New_York']) expect(banner(zone)).not.toMatch(/[₹$]|amount/);
 });
 
-it('never shows a chai next to crypto, and shows both in India', () => {
-  expect(WAYS.usdt.cups.join(' ')).not.toMatch(/chai|चाय/);
-  expect(WAYS.upi.cups).toEqual(expect.arrayContaining(['a chai', 'a coffee', 'चाय']));
+it('opens at every tap on Pilot, with the treat, the QR code and the button to start', () => {
+  const pilot = (state: 'off' | 'ready') =>
+    renderToStaticMarkup(
+      <SupportBill title="Pilot is a premium feature. You get it free." onClose={() => undefined} foot={<PilotButton state={state} onStart={() => undefined} />}>
+        <PilotAbout state={state} onRun={() => undefined} />
+      </SupportBill>,
+    );
+  expect(pilot('ready')).toMatch(/premium feature.*jv-treat.*support\/.*\.png.*Start Pilot/s);
+  expect(pilot('off')).toContain('Open Android settings');
 });

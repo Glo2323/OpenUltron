@@ -99,8 +99,18 @@ def test_asking_about_tests_lists_them_and_system_check_routes():
         "I'd like you to run a regression test, but first I would like to know "
         "what regression test you would be running upon you.",
         "Give me a list of the regression tests you run on yourself",
+        "what does your self test check?",
+        "what tests do you run?",
     ):
         assert _route(said) == ("self_dev", {"action": "list"}), said
+    # User-project questions about tests/checks must not trigger self_dev list
+    for said in (
+        "explain what check failed in my JSON file",
+        "which tests are failing in my project?",
+        "what checks does this file need to accept JSON requests?",
+        "list the tests in tests/tools/test_browser.py",
+    ):
+        assert _route(said) is None, said
     for said in ("System check please", "check my PC's health", "run a system scan"):
         assert _route(said) == ("self_dev", {"action": "syscheck"}), said
     assert _route("check the system volume") is None
@@ -205,3 +215,47 @@ def test_a_waiting_job_survives_a_restart(tmp_path, monkeypatch):
     self_dev._job.clear()
     self_dev._load()
     assert not self_dev._job
+
+
+def test_other_apps_and_sentences_do_not_start_self_dev():
+    for said in (
+        "I want to change the app icon on my phone",
+        "Please add a button to the ui of my website",
+        "I want to change the interface of the app I am building",
+    ):
+        assert _route(said) is None, said
+    for said in (
+        "I want to change your app icon",
+        "please add a button to Ultron's ui",
+        "I want to change the desktop app",
+    ):
+        assert _route(said)[0] == "self_dev", said
+
+
+def test_sentinel_look_needs_a_request_for_the_look():
+    for said in (
+        "I need a human version of this email",
+        "send the sentinel report",
+        "show me a human version of this email",
+        "Rewrite this paragraph as a human version",
+        "what is sentinel mode",
+    ):
+        assert _route(said) is None, said
+    for said, on in (
+        ("humanoid mode", True),
+        ("Humanoid mode please", True),
+        ("orb mode", False),
+        ("sentinel mode", True),
+        ("humanoid", True),
+        ("the orb", False),
+        ("back to the orb", False),
+        ("change to humanoid", True),
+        ("switch to humanoid", True),
+        ("change to your human form", True),
+        ("humanoid version please", True),
+        ("turn off sentinel", False),
+        ("show the hologram", True),
+        ("switch to the human version", True),
+        ("human mode", True),
+    ):
+        assert _route(said) == ("sentinel_mode", {"on": on}), said

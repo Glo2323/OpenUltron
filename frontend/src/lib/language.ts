@@ -13,6 +13,7 @@ export function isHindi(text: string): boolean {
 export function replyLanguage(lang: string, brief = false): string {
   if (lang === 'pt-BR') return 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".';
   if (lang === 'es-ES') return 'Always reply in Spanish, whatever language the request is in. Say titles like "sir" in Spanish too.';
+  if (lang === 'it-IT') return 'Always reply in Italian, whatever language the request is in. Say titles like "sir" in Italian too.';
   if (lang === 'hi-IN') return 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).';
   if (brief) return 'Reply in English, or in Devanagari if the user speaks Hindi.';
   // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.

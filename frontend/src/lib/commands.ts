@@ -10,7 +10,7 @@ export type Command = { action: string; text?: string; number?: number; hour?: n
 
 /** "7", "7:30 am", "19:05", "noon": the next time the clock shows that. */
 export function nextClock(text: string, now: Date, morning = false): Date | null {
-  const t = text.trim().toLowerCase().replace(/\./g, '').replace(/\s*o'?clock/, '');
+  const t = text.trim().toLowerCase().replace(/(\d)\.(\d)/g, '$1:$2').replace(/\./g, '').replace(/\s*o'?clock/, '');
   let h: number, mi = 0, half = '';
   if (t === 'noon' || t === 'midnight') h = t === 'noon' ? 12 : 0;
   else {
@@ -22,12 +22,16 @@ export function nextClock(text: string, now: Date, morning = false): Date | null
     if (h > 23 || mi > 59 || (half && (h < 1 || h > 12))) return null;
     if (half) h = (h % 12) + (half === 'pm' ? 12 : 0);
   }
-  const at = new Date(now);
-  at.setHours(h, mi, 0, 0);
   // A bare "7" may mean the evening, whichever comes first; "wake me at 7" never does.
   const vague = !half && h >= 1 && h <= 12 && t !== 'noon' && !morning;
-  while (at <= now) at.setTime(at.getTime() + (vague ? 12 : 24) * 3600_000);
-  return at;
+  // Step by calendar day, never by 24 real hours: across a clock change that moves the time by an hour.
+  // Each candidate is built fresh from h:mi, so a skipped spring-forward hour does not drift.
+  for (let day = 0; day < 3; day++)
+    for (const hh of vague ? [h, h + 12] : [h]) {
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hh, mi, 0, 0);
+      if (at > now) return at;
+    }
+  return null;
 }
 
 const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600 };

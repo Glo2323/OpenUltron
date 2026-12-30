@@ -127,3 +127,19 @@ class TestSessionStore:
         assert reloaded.messages[0].channel == "telegram"
         assert reloaded.messages[1].channel == "discord"
         store.close()
+
+    def test_consolidation_preserves_recent_messages_with_equal_timestamps(
+        self, tmp_path, monkeypatch
+    ):
+        store = self._make_store(tmp_path, consolidation_threshold=5)
+        session = store.get_or_create("user1")
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+        for i in range(6):
+            store.save_message(session.session_id, "user", f"msg {i}")
+
+        messages = store.get_or_create("user1").messages
+        assert [msg.content for msg in messages[1:]] == ["msg 3", "msg 4", "msg 5"]
+        assert messages[0].role == "system"
+        assert messages[0].content.endswith("[user] msg 2")
+        store.close()

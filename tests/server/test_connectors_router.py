@@ -561,10 +561,17 @@ def test_connect_granola_invalid_key_returns_400_keeps_existing(
     from unittest.mock import patch
 
     from ultron.connectors.granola import GranolaConnector, GranolaKeyError
-    from ultron.server.connectors_router import _instances
+    from ultron.server.connectors_router import (
+        _ensure_connectors_registered,
+        _instances,
+    )
 
     creds = tmp_path / "granola.json"
     creds.write_text(json.dumps({"token": "grl_real_existing_key"}))
+    # Populate ConnectorRegistry before patching: _ensure_connectors_registered()
+    # reloads connector modules when the registry is empty, which would overwrite
+    # the mock on _granola_api_validate_key.
+    _ensure_connectors_registered()
     _instances["granola"] = GranolaConnector(credentials_path=str(creds))
     try:
         with patch(
@@ -711,19 +718,32 @@ def test_connect_weather_requires_location(app, tmp_path: Path) -> None:
 
 def test_connect_news_rss_requires_and_persists_feeds(app, tmp_path: Path) -> None:
     """A local connector with required setup cannot claim success for ``{}``."""
+    from unittest.mock import patch
+
     from ultron.connectors.news_rss import NewsRSSConnector
-    from ultron.server.connectors_router import _instances
+    from ultron.server.connectors_router import (
+        _ensure_connectors_registered,
+        _instances,
+    )
 
     path = tmp_path / "news_rss.json"
+    _ensure_connectors_registered()
     instance = NewsRSSConnector(config_path=str(path))
     instance.sync = lambda **_kwargs: iter(())
     _instances["news_rss"] = instance
     try:
         assert app.post("/v1/connectors/news_rss/connect", json={}).status_code == 400
-        resp = app.post(
-            "/v1/connectors/news_rss/connect",
-            json={"config": {"feeds": [{"url": "https://example.com/feed.xml"}]}},
-        )
+        with (
+            patch("ultron.security.ssrf.check_ssrf", return_value=None),
+            patch(
+                "ultron.connectors.news_rss._resolve_host_addresses",
+                return_value=("93.184.216.34",),
+            ),
+        ):
+            resp = app.post(
+                "/v1/connectors/news_rss/connect",
+                json={"config": {"feeds": [{"url": "https://example.com/feed.xml"}]}},
+            )
         assert resp.status_code == 200, resp.text
         assert resp.json()["connected"] is True
         assert json.loads(path.read_text())["feeds"] == [

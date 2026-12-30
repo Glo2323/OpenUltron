@@ -92,7 +92,7 @@
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zvariant",
-      "version": "5.12.0",
+      "version": "5.15.2",
       "advisories": [
         "RUSTSEC-2026-0370"
       ],
@@ -103,7 +103,7 @@
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zbus_names",
-      "version": "4.3.2",
+      "version": "4.3.5",
       "advisories": [
         "RUSTSEC-2026-0371"
       ],
@@ -114,7 +114,7 @@
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zvariant_derive",
-      "version": "5.12.0",
+      "version": "5.15.1",
       "advisories": [
         "RUSTSEC-2026-0372"
       ],
@@ -123,15 +123,15 @@
       "expires": "2027-03-10"
     },
     {
-      "lockfile": "frontend/src-tauri/Cargo.lock",
-      "package": "zbus",
-      "version": "5.16.0",
+      "lockfile": "rust/Cargo.lock",
+      "package": "eventsource-stream",
+      "version": "0.2.3",
       "advisories": [
-        "RUSTSEC-2026-0724"
+        "RUSTSEC-2026-0733"
       ],
-      "reason": "A local program on the same Linux session bus can cut the desktop app off from D-Bus (notifications and the single-instance check); no data is exposed, and Windows and macOS builds don't use this zbus. Fixed only in zbus 6.9, while the latest tauri-plugin-notification 2.8.1 and tauri-plugin-single-instance 2.5.5 require zbus 5. Remove this once those plugins move to zbus 6.9 or later.",
-      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0724.html",
-      "expires": "2027-01-27"
+      "reason": "A server that starts an event stream with a UTF-8 byte order mark can crash the task reading it; no data is exposed. No fixed release exists (0.2.3 is affected, the upstream fix is an unmerged pull request). Its only locked parent is rig-core 0.31, which uses it in its own provider clients. Ultron uses none of those: it calls models through RigModelAdapter, whose stream() always returns an error, so this parser never runs. Remove this once a fixed release is out or rig-core is updated (0.44 no longer depends on it); it is invalid if Ultron starts using a rig-core provider client.",
+      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0733.html",
+      "expires": "2027-01-28"
     }
   ]
 }

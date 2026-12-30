@@ -60,3 +60,38 @@ it('hands back what the phone cannot do', async () => {
   expect(await runCommand({ action: 'open', text: 'door' })).toBeNull();
   expect(await runCommand({ action: 'toofar' })).toMatch(/24 hours/);
 });
+
+// Runs a check in a given time zone; vi.unstubAllEnvs puts TZ back afterwards.
+function inZone(zone: string, run: () => void) {
+  vi.stubEnv('TZ', zone);
+  try {
+    run();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+
+it('keeps the wall-clock hour across a spring-forward change (US, 13 March 2027)', () => {
+  inZone('America/New_York', () => {
+    const now = new Date(2027, 2, 13, 20, 0); // Sat 8 pm, the clocks jump on Sunday at 2 am
+    expect(parseCommand('set an alarm for 7 am', false, now)).toMatchObject({ action: 'alarm', hour: 7, minute: 0 });
+    expect(parseCommand('remind me at 7 am to call mum', false, now)).toMatchObject({ action: 'remindat', hour: 7, minute: 0, text: 'call mum' });
+    expect(nextClock('7', now, true)!.getHours()).toBe(7);
+  });
+});
+
+it('keeps the wall-clock hour across a fall-back change (US, 6 November 2027)', () => {
+  inZone('America/New_York', () => {
+    const now = new Date(2027, 10, 6, 20, 0); // Sat 8 pm, the clocks go back on Sunday
+    expect(parseCommand('set an alarm for 7 am', false, now)).toMatchObject({ action: 'alarm', hour: 7, minute: 0 });
+    expect(parseCommand('remind me at 7 am to call mum', false, now)).toMatchObject({ action: 'remindat', hour: 7, minute: 0, text: 'call mum' });
+    expect(nextClock('7', now, true)!.getHours()).toBe(7);
+  });
+});
+
+it('reads a dot between the hour and the minutes as a colon', () => {
+  expect(nextClock('5.30 pm', NOW)?.toString()).toBe(new Date(2026, 2, 1, 17, 30).toString());
+  expect(parseCommand('set an alarm for 5.30 pm', false, NOW)).toEqual({ action: 'alarm', hour: 17, minute: 30, text: '' });
+  expect(parseCommand('remind me at 5.30 pm to stretch', false, NOW)).toEqual({ action: 'remindat', hour: 17, minute: 30, text: 'stretch' });
+  expect(parseCommand('set alarm at 5 p.m.', false, NOW)).toEqual({ action: 'alarm', hour: 17, minute: 0, text: '' });
+});

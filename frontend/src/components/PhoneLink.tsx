@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, X } from 'lucide-react';
 import { cloudNames, pcKeys } from '../lib/brain';
-import { readQr, type PhoneLink } from '../lib/phone';
+import { readQr, setupLink, type PhoneLink } from '../lib/phone';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
 import { CAM_CSS, openCam } from './PhoneVision';
 
-/** On the PC: the code the phone scans. Dark on white, with the quiet border readers need. */
-export function LinkQr({ address, pairKey }: { address: string; pairKey: string }) {
+/** On the PC: the code the phone scans. Dark on white, with the quiet border readers need.
+ * web: the setup link, for the phone's own camera app; else the code the Android app reads. */
+export function LinkQr({ address, pairKey, web = false }: { address: string; pairKey: string; web?: boolean }) {
   const path = useMemo(() => {
     try {
-      return qr(linkCode(address, pairKey)).flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join('');
+      return qr((web ? setupLink : linkCode)(address, pairKey)).flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join('');
     } catch {
       return ''; // a very long PC name: type it in instead
     }
-  }, [address, pairKey]);
+  }, [address, pairKey, web]);
   if (!path) return null;
   return (
     <svg viewBox="0 0 45 45" role="img" aria-label="QR code that links your phone" shapeRendering="crispEdges" style={{ width: 220, maxWidth: '100%', borderRadius: 12, background: '#fff' }}>
@@ -29,6 +30,34 @@ export function validateManualLink(addressRaw: string, keyRaw: string): { addres
   const key = keyRaw.trim();
   if (!key) return { error: 'Enter the pairing key shown on your PC.' };
   return { address, key };
+}
+
+/** In the web app: only the key. The page itself comes from the PC, so it knows the address. */
+export function WebLinkSettings({ link, linked, onChange, onSave, onForget }: {
+  link: PhoneLink;
+  linked: boolean;
+  onChange: (l: PhoneLink) => void;
+  onSave: (l: PhoneLink) => void;
+  onForget: () => void;
+}) {
+  const [tried, setTried] = useState(false);
+  return (
+    <form onSubmit={(e) => (e.preventDefault(), setTried(true), onSave({ ...link, key: link.key.trim() }))}>
+      <p className="jv-hint" role="status">
+        {linked
+          ? 'Linked. Same brain, tools and chat as your PC.'
+          : tried && link.key
+            ? 'Not linked yet. Check that Tailscale is on, Ultron runs on your PC, and the key is the one it shows now.'
+            : 'On your PC, open Ultron, then Settings, Phone, Pair my phone. Paste the pairing key it shows.'}
+      </p>
+      <label>
+        Pairing key (from the PC)
+        <input type="password" value={link.key} onChange={(e) => (setTried(false), onChange({ ...link, key: e.target.value }))} autoComplete="off" />
+      </label>
+      <button className="jv-reset jv-go" disabled={!link.key.trim()}>Save and connect</button>
+      {link.key && <button type="button" className="jv-reset" onClick={onForget}>Forget this PC</button>}
+    </form>
+  );
 }
 
 /** On the phone: run alone, or linked to the PC. */

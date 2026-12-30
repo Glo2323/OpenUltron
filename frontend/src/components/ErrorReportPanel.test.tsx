@@ -19,6 +19,14 @@ describe('ErrorReportPanel', () => {
     expect(html).toContain('GET https://api.example.com/v1/chat?key='); // the cause still reads
   });
 
+  it('hides the GitHub report link when only setup can fix it', () => {
+    const link = 'Report as GitHub issue';
+    expect(show({ cause: 'setup' })).not.toContain(link);
+    expect(show({ cause: 'setup' })).toContain('Copy details');
+    expect(show({ cause: 'no-brain' })).toContain(link);
+    expect(show()).toContain(link);
+  });
+
   // The HUD is always dark; the theme tokens the panel uses are not, so the panel
   // carries the class the page's own colours are scoped to.
   it('wears the HUD colour class', () => {

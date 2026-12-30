@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowLeft, AudioLines, ChevronRight, CircleHelp, ExternalLink, Heart, KeyRound, MessageSquareText, Monitor, Palette, type LucideIcon } from 'lucide-react';
 import { cloudNames, errorText, openKeyPage } from '../lib/brain';
-import type { PhoneLink } from '../lib/phone';
+import { onWebPhone, type PhoneLink } from '../lib/phone';
 import { NOTES, type Notes } from '../lib/releaseNotes';
 import type { License } from '../lib/license';
 import type { Settings } from '../pages/UltronPage';
-import { OtherAi, PhoneLinkSettings } from './PhoneLink';
+import { OtherAi, PhoneLinkSettings, WebLinkSettings } from './PhoneLink';
 import { GemmaStep, KeyStep, SETUP_CSS, useGemma } from './PhoneSetup';
 import { UpdateRow, type UpdateState } from './PhoneUpdate';
 
@@ -39,6 +39,7 @@ const LANGS: Record<Settings['lang'], string> = {
   'hi-IN': 'Hindi',
   'pt-BR': 'Português (Brasil)',
   'es-ES': 'Español',
+  'it-IT': 'Italiano',
 };
 type LookId = Settings['orb'] | 'humanoid';
 const LOOKS: [LookId, string, string][] = [
@@ -56,6 +57,8 @@ const HELP: [title: string, text: string, say?: string][] = [
   ['Change the look', 'Tap the figure at the top, or say it.', 'Humanoid mode'],
   ['With your PC', 'When it’s linked, your PC gets the commands. Add “on my phone” to do them here.', 'Set an alarm for 7 on my phone'],
 ];
+
+const WEB_HELP = ['Talk to it', 'Show it something']; // the rest needs the Android app
 
 type Props = {
   page: SettingsPage;
@@ -83,6 +86,7 @@ type Props = {
 
 export function PhoneSettings(p: Props) {
   const { page, onPage: go, settings: s, update, link } = p;
+  const web = onWebPhone(); // the PC has the AI and its keys
   const gemma = useGemma();
   const title = useRef<HTMLHeadingElement>(null);
   const body = useRef<HTMLElement>(null);
@@ -108,8 +112,8 @@ export function PhoneSettings(p: Props) {
         {page === 'menu' && (
           <>
             <Card>
-              <Row icon={KeyRound} name="AI and keys" now={clouds.join(', ') || (gemma?.state === 'ready' ? 'Gemma on this phone' : 'Add a free key')} onClick={() => go('ai')} />
-              <Row icon={Monitor} name="Your PC" now={link.standalone ? 'Not used' : p.linked ? 'Linked' : link.address && link.key ? 'Not answering' : 'Not linked yet'} onClick={() => go('pc')} />
+              {!web && <Row icon={KeyRound} name="AI and keys" now={clouds.join(', ') || (gemma?.state === 'ready' ? 'Gemma on this phone' : 'Add a free key')} onClick={() => go('ai')} />}
+              <Row icon={Monitor} name="Your PC" now={!web && link.standalone ? 'Not used' : p.linked ? 'Linked' : (web || link.address) && link.key ? 'Not answering' : 'Not linked yet'} onClick={() => go('pc')} />
             </Card>
             <Card>
               <Row icon={AudioLines} name="Voice and language" now={`${voiceName}, ${LANGS[s.lang]}`} onClick={() => go('voice')} />
@@ -118,7 +122,7 @@ export function PhoneSettings(p: Props) {
             </Card>
             <Card>
               <Row icon={Heart} name="Support Ultron" now={p.supporter ? `Thank you, ${p.supporter.who}` : 'Ultron is free. Help keep it going'} onClick={() => go('support')} />
-              <Row icon={CircleHelp} name="About and help" now={found ? `Version ${found} is ready for you` : `Version ${version}`} dot={!!found} onClick={() => go('about')} />
+              <Row icon={CircleHelp} name="About and help" now={web ? 'What you can say, privacy, source code' : found ? `Version ${found} is ready for you` : `Version ${version}`} dot={!!found} onClick={() => go('about')} />
             </Card>
           </>
         )}
@@ -137,7 +141,11 @@ export function PhoneSettings(p: Props) {
 
         {page === 'pc' && (
           <>
-            <PhoneLinkSettings link={link} linked={p.linked} onChange={p.onLink} onSave={p.onSave} onScan={p.onScan} onForget={p.onForget} />
+            {web ? (
+              <WebLinkSettings link={link} linked={p.linked} onChange={p.onLink} onSave={p.onSave} onForget={p.onForget} />
+            ) : (
+              <PhoneLinkSettings link={link} linked={p.linked} onChange={p.onLink} onSave={p.onSave} onScan={p.onScan} onForget={p.onForget} />
+            )}
             {p.linked && (
               <label>
                 Your PC answers with
@@ -168,7 +176,7 @@ export function PhoneSettings(p: Props) {
                 </select>
               </label>
             )}
-            {!p.linked ? (
+            {!p.linked && !web ? (
               <Pick name="Voice" now={male ? 'bm_george' : 'bf_emma'} from={[['bm_george', 'Male'], ['bf_emma', 'Female']]} onPick={(v) => update({ kokoroVoice: v })} />
             ) : s.engine === 'browser' ? (
               <label>
@@ -221,7 +229,7 @@ export function PhoneSettings(p: Props) {
             <fieldset>
               <legend>Your default look</legend>
               <Card>
-                {LOOKS.map(([l, name, about]) => (
+                {LOOKS.filter(([l]) => !web || l !== 'humanoid').map(([l, name, about]) => (
                   <label key={l} className="ps-row">
                     <span><b>{name}</b><small>{about}</small></span>
                     <input type="radio" name="look" checked={lookOf(s) === l} onChange={() => p.onLook(l === 'humanoid' ? 'humanoid' : 'orb', l === 'humanoid' ? s.orb : l)} />
@@ -229,7 +237,7 @@ export function PhoneSettings(p: Props) {
                 ))}
               </Card>
             </fieldset>
-            <p className="jv-hint">Ultron opens with this one. Say “humanoid mode” or “orb mode”, or tap the figure at the top, to change it for now.</p>
+            {!web && <p className="jv-hint">Ultron opens with this one. Say “humanoid mode” or “orb mode”, or tap the figure at the top, to change it for now.</p>}
             <fieldset>
               <legend>Colour <output>{p.accents[s.accent].label}</output></legend>
               <div className="jv-swatches">
@@ -245,20 +253,20 @@ export function PhoneSettings(p: Props) {
 
         {page === 'about' && (
           <>
-            <UpdateRow s={p.updates} />
+            {!web && <UpdateRow s={p.updates} />}
             <Card>
-              <Row name="What’s new" now="What changed in each version" onClick={() => go('notes')} />
+              {!web && <Row name="What’s new" now="What changed in each version" onClick={() => go('notes')} />}
               <Row name="What you can say" now="Examples for everything Ultron does" onClick={() => go('help')} />
             </Card>
             <Links from={[['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'], ['privacy', 'Privacy', 'What leaves your phone, and where it goes'], ['star', 'Source code', 'Open source, by Nitish and contributors']]} />
             <h3>Credits</h3>
-            <Links from={[['instagram', 'Made by Nitish', '@mrashwathama on Instagram'], ['credits', 'Open projects', 'What Pilot builds on']]} />
+            <Links from={[['instagram', 'Made by Nitish', '@mrashwathama on Instagram'], ...(web ? [] : [['credits', 'Open projects', 'What Pilot builds on'] as ['credits', string, string]])]} />
             <Reset onReset={p.onReset} />
           </>
         )}
         {page === 'help' && (
           <Card>
-            {HELP.map(([name, text, say]) => (
+            {HELP.filter(([name]) => !web || WEB_HELP.includes(name)).map(([name, text, say]) => (
               <div key={name} className="ps-text">
                 <b>{name}</b>
                 <p>{text}</p>

@@ -48,6 +48,17 @@ fn command<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// Your notifications, once you allow it: read when you ask, answered after your yes.
+fn notice<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronnotice")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "NoticePlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
 /// Ultron's own updates: download a new version from this project's releases, open Android's installer.
 fn update<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultronupdate")
@@ -66,6 +77,7 @@ pub fn run() {
         .plugin(brain())
         .plugin(pilot())
         .plugin(command())
+        .plugin(notice())
         .plugin(update())
         .run(tauri::generate_context!())
         .expect("error while running Ultron");

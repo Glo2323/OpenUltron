@@ -33,7 +33,7 @@ def test_explain_auth_error_from_the_status(
 ) -> None:
     monkeypatch.setenv("ULTRON_PROVIDER", "custom")
     detail = b._explain_brain_error(_status_error(401, "Unauthorized"))
-    assert detail["cause"] == "auth"
+    assert detail["cause"] == "setup"
     assert "didn't accept the key" in detail["message"]
     assert "cloud-keys.env" in detail["message"]
     assert "uv run ultron doctor" in detail["steps"]
@@ -92,12 +92,51 @@ def test_explain_nobrain_keeps_its_message() -> None:
     assert detail["message"] == "No cloud brain: ULTRON_API_KEY is not set."
 
 
+_BEARER = {"Authorization": "Bearer"}
+_KEY = {"Authorization": "Bearer sk-x"}
+
+
+def _wrapped(exc: Exception, headers: dict[str, str]) -> b._NoBrain:
+    return b._no_brain(exc, headers)
+
+
+def test_setup_only_failures_are_not_reportable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing key, refused key, no OmniRoute AI, no offline model: setup fixes them."""
+    monkeypatch.setenv("ULTRON_PROVIDER", "custom")
+    refused = _wrapped(_status_error(401, "Unauthorized"), _KEY)
+    missing = _wrapped(httpx.ConnectError("x"), _BEARER)
+    monkeypatch.delenv("ULTRON_PROVIDER")
+    fresh = _wrapped(_status_error(400, "unknown model"), {})
+    down = _wrapped(httpx.ConnectError("refused"), {})
+    for exc in (refused, missing, fresh, down, b._NoLocalModel("ollama pull x")):
+        assert b._explain_brain_error(exc)["cause"] == "setup"
+
+
+def test_timeouts_and_overload_keep_the_report_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ULTRON_PROVIDER", "custom")
+    for exc in (
+        _wrapped(_status_error(503, "busy"), _KEY),
+        _wrapped(_status_error(400, "bad request"), _KEY),
+        _wrapped(httpx.ReadTimeout("slow"), _KEY),
+        b._local_too_slow(),
+        b._NoBrain("offline model can't answer"),
+    ):
+        assert b._explain_brain_error(exc)["cause"] == "no-brain"
+    monkeypatch.delenv("ULTRON_PROVIDER")
+    slow = _wrapped(httpx.ReadTimeout("slow"), {})
+    assert b._explain_brain_error(slow)["cause"] == "no-brain"
+
+
 def test_a_wrapped_status_error_is_read_through_its_cause() -> None:
     """A 401 re-raised as another exception still reports as a key problem."""
     outer = RuntimeError("brain unavailable")
     outer.__cause__ = _status_error(403, "Forbidden")
     assert b._error_status(outer) == 403
-    assert b._explain_brain_error(outer)["cause"] == "auth"
+    assert b._explain_brain_error(outer)["cause"] == "setup"
 
 
 def test_an_unexpected_error_is_not_shown_or_spoken() -> None:
@@ -164,7 +203,7 @@ def test_reply_stream_error_frame_carries_detail(
     errors = [f for f in frames if f.get("type") == "error"]
     assert len(errors) == 1
     detail = errors[0]["detail"]
-    assert detail["cause"] == "auth"
+    assert detail["cause"] == "setup"
     assert "Invalid api key" not in r.text
     assert "HTTPStatusError" in detail["error"]
 

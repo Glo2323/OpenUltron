@@ -145,6 +145,124 @@ def test_nothing_is_typed_where_a_password_label_is_read(screen):
     assert "password" in d.run("desktop_type", {"text": "x"}, "")
 
 
+def test_custom_drawn_menu_text_is_added_and_ocr_is_cached_for_same_picture(
+    screen, monkeypatch
+):
+    from contextlib import nullcontext
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uiautomation",
+        NS(UIAutomationInitializerInThread=nullcontext),
+    )
+    monkeypatch.setattr(d, "_window", lambda app: screen.win)
+    monkeypatch.setattr(d, "_elements", lambda win: [])
+    monkeypatch.setattr(d, "_texts", lambda win: [])
+    image = NS(size=(2, 2), tobytes=lambda: b"same game screen")
+    monkeypatch.setattr(d, "_picture", lambda win: (image, (0, 0, 2, 2)))
+    ocr_calls = []
+    monkeypatch.setattr(
+        screen_text,
+        "ocr",
+        lambda img: (
+            ocr_calls.append(img) or [_line("Singleplayer"), _line("Multiplayer", y=40)]
+        ),
+    )
+    d._OCR_TEXT_CACHE.pop(screen.win.NativeWindowHandle, None)
+
+    first = d.run("desktop_elements", {"app": "Minecraft"}, "")
+    second = d.run("desktop_elements", {"app": "Minecraft"}, "")
+
+    assert first["page"]["text"] == ["Singleplayer", "Multiplayer"]
+    assert second["page"]["text"] == first["page"]["text"]
+    assert len(ocr_calls) == 1
+
+
+def test_custom_drawn_menu_text_is_added_with_only_title_bar_controls(
+    screen, monkeypatch
+):
+    from contextlib import nullcontext
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uiautomation",
+        NS(UIAutomationInitializerInThread=nullcontext),
+    )
+    monkeypatch.setattr(d, "_window", lambda app: screen.win)
+    title_bar = [
+        d._El(name, "Button", 10 + index, 10, False)
+        for index, name in enumerate(("System", "Minimize", "Maximize", "Close"))
+    ]
+    monkeypatch.setattr(d, "_elements", lambda win: title_bar)
+    monkeypatch.setattr(d, "_texts", lambda win: [])
+    image = NS(size=(2, 2), tobytes=lambda: b"windowed game menu")
+    monkeypatch.setattr(d, "_picture", lambda win: (image, (0, 0, 2, 2)))
+    monkeypatch.setattr(
+        screen_text,
+        "ocr",
+        lambda img: [
+            _line("Singleplayer"),
+            _line("Multiplayer", y=40),
+            _line("Options", y=80),
+        ],
+    )
+    d._OCR_TEXT_CACHE.pop(screen.win.NativeWindowHandle, None)
+
+    result = d.run("desktop_elements", {"app": "Game"}, "")
+
+    assert result["page"]["elements"] == [
+        "#1 Button System",
+        "#2 Button Minimize",
+        "#3 Button Maximize",
+        "#4 Button Close",
+    ]
+    assert result["page"]["text"] == ["Singleplayer", "Multiplayer", "Options"]
+
+
+def test_custom_drawn_ocr_does_not_expose_a_secret_label(screen, monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uiautomation",
+        NS(UIAutomationInitializerInThread=nullcontext),
+    )
+    monkeypatch.setattr(d, "_window", lambda app: screen.win)
+    monkeypatch.setattr(d, "_elements", lambda win: [])
+    monkeypatch.setattr(d, "_texts", lambda win: [])
+    image = NS(size=(2, 2), tobytes=lambda: b"secret screen")
+    monkeypatch.setattr(d, "_picture", lambda win: (image, (0, 0, 2, 2)))
+    monkeypatch.setattr(screen_text, "ocr", lambda img: [_line("Enter", "password")])
+    d._OCR_TEXT_CACHE.pop(screen.win.NativeWindowHandle, None)
+
+    result = d.run("desktop_elements", {"app": "Minecraft"}, "")
+
+    assert "text" not in result["page"]
+
+
+def test_ocr_is_not_used_when_controls_exist_or_pilot_is_off(screen, monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uiautomation",
+        NS(UIAutomationInitializerInThread=nullcontext),
+    )
+    monkeypatch.setattr(d, "_window", lambda app: screen.win)
+    monkeypatch.setattr(d, "_texts", lambda win: [])
+    monkeypatch.setattr(d, "_picture", lambda win: pytest.fail("unexpected screenshot"))
+    control = d._El("Play", "Button", 10, 10, False)
+    monkeypatch.setattr(d, "_elements", lambda win: [control])
+
+    with_controls = d.run("desktop_elements", {"app": "Minecraft"}, "")
+    assert with_controls["page"]["elements"] == ["#1 Button Play"]
+
+    monkeypatch.setattr(d, "_elements", lambda win: [])
+    monkeypatch.setattr(d, "GLIDE", False)
+    without_pilot = d.run("desktop_elements", {"app": "Minecraft"}, "")
+    assert "text" not in without_pilot["page"]
+
+
 def test_drag_and_a_drop_on_the_bin_asks(screen):
     screen.lines = [_line("Report"), _line("Archive", y=100), _line("Bin", y=200)]
     d.run("desktop_drag", {"source": "Report", "target": "Archive"}, "")

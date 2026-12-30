@@ -1378,12 +1378,14 @@ addEventListener('resize', fit);
 fit();
 
 const FRAME_MS = /Android/.test(navigator.userAgent) ? 31 : 15.5;  // phones: 30, to spare the battery
+// Reduced motion (the Windows setting): the body moves at 0.3x.
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
 let last = performance.now(), drawn = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   if (now - drawn < FRAME_MS) return;                              // 60 FPS is enough behind the Ultron window
   drawn = now;
-  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;   // never negative: the first frame can be older than `last`
+  const dt = (REDUCED.matches ? 0.3 : 1) * Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;   // never negative: the first frame can be older than `last`
   clock.t += dt; U.uTime.value = clock.t;
   update(dt);
   composer.render();

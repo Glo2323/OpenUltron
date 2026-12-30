@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The Ultron HUD: core APIs and the phone own plugins",
   "windows": ["main"],
-  "permissions": ["core:default", "ultronvoice:default", "ultronbrain:default", "ultronpilot:default", "ultroncommand:default", "ultronupdate:default"]
+  "permissions": ["core:default", "ultronvoice:default", "ultronbrain:default", "ultronpilot:default", "ultroncommand:default", "ultronnotice:default", "ultronupdate:default"]
 }

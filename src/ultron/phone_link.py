@@ -1,14 +1,18 @@
 """Phone link: lets the owner's paired phone reach this Ultron from off the PC.
 
-Ultron only answers requests addressed to this PC (localhost). The Android app
-reaches it through Tailscale (`tailscale serve`), so its requests name another
-host. Those are refused unless they carry the pairing key from
+Ultron only answers requests addressed to this PC (localhost). A phone (the
+Android app, or the web app) reaches it through Tailscale (`tailscale serve`), so
+its requests name another host. Those are refused unless they carry the key from
 ~/.openjarvis/phone.key in the X-Ultron-Phone header. The key is made on the PC
 (Settings > Phone), shown once to type into the phone, and never committed.
 Unpairing deletes it, which locks every phone out at once.
 
 Ultron's port can differ on every PC and change when another app takes it, so
 Ultron points Tailscale at its own port: when you press Pair, and at each start.
+
+The web app has to load before it can ask for the key, so its static files are
+served without one. No API route is public, and a paired phone reaches only the
+assistant, speech and plain chat, not the rest of the desktop API.
 """
 
 from __future__ import annotations
@@ -20,12 +24,30 @@ import shutil
 import socket
 import subprocess
 from typing import Any
+from urllib.parse import urlsplit
 
 from ultron.core.paths import get_config_dir
 
 KEY = get_config_dir() / "phone.key"
 HEADER = "x-ultron-phone"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+# The web app's static files. The service worker fetches all of them without the
+# key, and one refusal stops it from installing. Never add an API route here.
+_SHELL_PATHS = {
+    "/",
+    "/index.html",
+    "/ultron",
+    "/ultron/",
+    "/manifest.webmanifest",
+    "/sw.js",
+    "/registerSW.js",
+    "/favicon.ico",
+    "/apple-touch-icon.png",
+}
+_SHELL_PREFIXES = ("/assets/", "/sentinel/", "/support/", "/vision-tracker/")
+_PHONE_PREFIXES = ("/v1/ultron/", "/v1/speech/")
+_PHONE_PATHS = {"/v1/chat/completions"}
 
 
 def paired() -> bool:
@@ -164,26 +186,71 @@ def is_local(headers) -> bool:  # noqa: ANN001  (any mapping with lowercase .get
     )
 
 
+def phone_origin_allowed(
+    origin: str | None, host: str | None, *, relayed: bool = False
+) -> bool:
+    """Whether *origin* is the web app this PC serves at its own ts.net address.
+
+    `tailscale serve` may forward with a local Host; then (*relayed*) any https
+    ts.net origin counts, and the caller still needs the pairing key.
+    """
+    try:
+        url = urlsplit(origin or "")
+    except ValueError:
+        return False
+    if url.scheme != "https" or not url.hostname:
+        return False
+    return url.hostname == host_of(host) or (
+        relayed and url.hostname.endswith(".ts.net")
+    )
+
+
+def _is_shell(scope) -> bool:  # noqa: ANN001
+    """A read of one of the web app's static files."""
+    if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD"):
+        return False
+    path = scope["path"]
+    if ".." in path:
+        return False
+    return (
+        path in _SHELL_PATHS
+        or path.startswith(_SHELL_PREFIXES)
+        or (path.startswith("/pwa-") and path.endswith(".png"))
+        or (path.startswith("/workbox-") and path.endswith(".js"))
+    )
+
+
+def phone_route_allowed(path: str) -> bool:
+    """Whether a paired phone may call this route."""
+    return path in _PHONE_PATHS or path.startswith(_PHONE_PREFIXES)
+
+
 def guard_middleware(app):  # noqa: ANN001, ANN201
     """ASGI guard: a request addressed to another host needs the pairing key.
 
-    Covers every route (not only /v1/ultron), so `tailscale serve` exposes
-    nothing to the tailnet without the key. CORS preflights never reach here:
-    CORSMiddleware sits outside and answers them itself.
+    Covers every route (not only /v1/ultron), so `tailscale serve` exposes only
+    the web app's static files to the tailnet without the key. CORS preflights
+    never reach here: CORSMiddleware sits outside and answers them itself.
     """
 
     async def guarded(scope, receive, send):  # noqa: ANN001
         if scope["type"] in ("http", "websocket"):
             raw = scope["headers"]
             headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in raw}
-            if not is_local(headers) and not verify(headers.get(HEADER)):
+            refused = ""
+            if not is_local(headers) and not _is_shell(scope):
+                if not verify(headers.get(HEADER)):
+                    refused = "Phone not paired"
+                elif not phone_route_allowed(scope["path"]):
+                    refused = "This route is not available to a paired phone"
+            if refused:
                 if scope["type"] == "websocket":
                     await receive()  # the connect message
                     await send({"type": "websocket.close", "code": 1008})
                     return
                 from starlette.responses import JSONResponse
 
-                await JSONResponse({"detail": "Phone not paired"}, status_code=403)(
+                await JSONResponse({"detail": refused}, status_code=403)(
                     scope, receive, send
                 )
                 return
