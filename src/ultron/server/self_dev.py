@@ -25,6 +25,7 @@ from typing import Any
 
 import psutil
 
+from ultron.autonomy import processes
 from ultron.core.paths import get_config_dir
 from ultron.core.utils import open_path
 
@@ -95,7 +96,9 @@ SKILLS = Path.home() / ".claude" / "skills"  # the user's ponytail / Karpathy sk
 
 def _rules(*skills: str) -> str:
     """AGENTS.md plus the named skills, when this machine has them."""
-    parts = [(REPO / "AGENTS.md").read_text(encoding="utf-8")]
+    parts = []
+    if (REPO / "AGENTS.md").is_file():
+        parts.append((REPO / "AGENTS.md").read_text(encoding="utf-8"))
     for name in skills:
         f = SKILLS / name / "SKILL.md"
         if f.exists():
@@ -151,9 +154,10 @@ def _git(*args: str, cwd: Path = REPO) -> str:
 def _kill(proc: subprocess.Popen) -> None:
     """End the agent and everything it started (a test run it left behind, say)."""
     if proc.poll() is None:
-        subprocess.run(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True
-        )
+        try:
+            processes.stop_tree(*processes.identity(proc.pid))
+        except psutil.Error:
+            proc.kill()
 
 
 def _claude(
@@ -663,14 +667,7 @@ def active_project() -> dict[str, Any] | None:
         and _thread is not None
         and _thread.is_alive()
     ):
-        try:
-            process = psutil.Process(int(pid))
-            worker_alive = (
-                process.is_running()
-                and abs(process.create_time() - float(started_at)) < 1.0
-            )
-        except (psutil.Error, OSError, TypeError, ValueError):
-            worker_alive = False
+        worker_alive = processes.alive(pid, started_at)
     title = " ".join(str(_job.get("request") or "Self-dev change").split())
     if len(title) > 160:
         title = title[:157].rstrip() + "..."

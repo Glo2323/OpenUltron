@@ -2173,7 +2173,10 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         re.compile(
             r"(?!.*\b(progress|status|result|done|report|percent)\b)"
             r"(?=.*\b(what|which|list|explain|describe)\b)"
-            r"(?=.*\b(regression|tests?|checks?)\b).{5,300}",
+            r"(?=.*\b(regression|tests?|checks?)\b)"
+            # about Ultron's own checks, not "check what Claude is working on"
+            r"(?=.*\b(you|yourself|your|self.?tests?|regression)\b)"
+            r"(?!.*\b(claude|opencode|projects?|apps?|applications?)\b).{5,300}",
             re.I | re.S,
         ),
         lambda m: ("self_dev", {"action": "list"}),

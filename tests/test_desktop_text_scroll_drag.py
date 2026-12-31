@@ -73,6 +73,7 @@ class Screen:
         monkeypatch.setattr(d, "drag", lambda a, b: self.done.append((a, b)))
         monkeypatch.setattr(d, "scroll", lambda *a: self.done.append(a))
         monkeypatch.setattr(d, "GLIDE", True)
+        monkeypatch.setattr(d, "_open_list", lambda win: None)
 
 
 @pytest.fixture

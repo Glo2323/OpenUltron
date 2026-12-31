@@ -93,7 +93,8 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "desktop_scroll",
-            "description": "Turn the mouse wheel over a window, or over some text in it (e.g. a side list).",
+            "description": "Turn the mouse wheel over a window, or over some text in it (e.g. a side list), to "
+            "reveal more of a long list, menu, time picker or page.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -158,32 +159,6 @@ TOOLS = [
                     "app": {"type": "string"},
                 },
                 "required": ["text"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "desktop_scroll",
-            "description": "Scroll a desktop app window with the mouse wheel to reveal items "
-            "further down or up a long list, menu, time picker or page.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "app": {
-                        "type": "string",
-                        "description": "App name, e.g. Outlook, New event, Excel",
-                    },
-                    "direction": {
-                        "type": "string",
-                        "enum": ["down", "up"],
-                        "description": "Direction to scroll (default down)",
-                    },
-                    "amount": {
-                        "type": "integer",
-                        "description": "Wheel steps, 1-20 (default 5)",
-                    },
-                },
             },
         },
     },
@@ -1092,12 +1067,25 @@ def _drag(win: Any, app: str, args: dict[str, Any]) -> Any:
     return f"Dragged “{source}” onto “{target}” in {win.Name}."
 
 
+def _open_list(win: Any) -> Any:
+    """The focused control's place, when it lies inside the window: an open list or
+    menu gets the wheel, not the page behind it."""
+    import uiautomation as auto
+
+    try:
+        r, w = auto.GetFocusedControl().BoundingRectangle, win.BoundingRectangle
+        inside = w.left <= r.left < r.right <= w.right
+        return r if inside and w.top <= r.top < r.bottom <= w.bottom else None
+    except Exception:
+        return None
+
+
 def _scroll(win: Any, args: dict[str, Any]) -> Any:
     direction = str(args.get("direction", "")).lower()
     if direction not in ("up", "down", "left", "right"):
         return "Say which way: up, down, left or right."
     try:
-        steps = max(1, min(int(args.get("steps") or 3), 20))
+        steps = max(1, min(int(args.get("steps") or args.get("amount") or 3), 20))
     except (TypeError, ValueError):
         steps = 3
     over = str(args.get("over", "") or "").strip()[:200]
@@ -1109,7 +1097,7 @@ def _scroll(win: Any, args: dict[str, Any]) -> Any:
     else:
         if not focus(win.NativeWindowHandle):
             return f"Windows wouldn't let me focus {win.Name}."
-        r = win.BoundingRectangle
+        r = _open_list(win) or win.BoundingRectangle
         x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
     scroll(x, y, direction, steps)
     return f"Scrolled {direction} in {win.Name}."
@@ -1194,38 +1182,6 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     with auto.UIAutomationInitializerInThread():
         app = str(args.get("app", "") or "")
-        if name == "desktop_scroll":
-            win = _window(app)
-            if win is None:
-                return f"I can't see a window for {app}. Is it open?"
-            direction = str(args.get("direction", "down")).lower()
-            try:
-                amount = max(1, min(int(args.get("amount") or 5), 20))
-            except (TypeError, ValueError):
-                amount = 5
-            focus(win.NativeWindowHandle)
-            # Wheel at the focused control (an open list/menu) or window centre.
-            rect = win.BoundingRectangle
-            try:
-                ctrl = auto.GetFocusedControl()
-                if ctrl is not None:
-                    cr = ctrl.BoundingRectangle
-                    if cr.right > cr.left and cr.bottom > cr.top:
-                        rect = cr
-            except Exception:
-                pass
-            _user32.SetCursorPos(
-                int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2)
-            )
-            time.sleep(0.05)
-            delta = 120 if direction == "up" else -120
-            for _ in range(amount):
-                _user32.mouse_event(
-                    0x0800, 0, 0, ctypes.c_uint32(delta & 0xFFFFFFFF), 0
-                )
-                time.sleep(0.04)
-            return f"Scrolled {direction} in {win.Name}."
-
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
             if _risky_combo(combo):

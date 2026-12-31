@@ -29,6 +29,7 @@ from typing import Any, Callable
 import psutil
 from filelock import FileLock, Timeout
 
+from ultron.autonomy import processes
 from ultron.autonomy.autonomy_engine import AutonomyEngine, EngineResult
 from ultron.autonomy.progress_reporter import ProgressReporter
 from ultron.autonomy.task_manager import TaskManager
@@ -477,6 +478,8 @@ class ProjectWorkerController:
                 project_id=project.id,
                 message=f"Could not start a project worker: {exc}",
             )
+        if isinstance(proc, subprocess.Popen):
+            processes.reap(proc)
         status = self._status(project.id)
         return self._result(
             "start",

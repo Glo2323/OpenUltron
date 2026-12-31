@@ -25,7 +25,7 @@ DESKTOP_METHOD = """Desktop navigation method:
    they cover the controls. Never type passwords/OTP/card numbers; ask the user to sign in.
 5. Prefer built-in search and keyboard shortcuts (Ctrl+E/F, Ctrl+L, enter, esc, tab) over
    hunting through sidebars. Confirm before sending, deleting, closing or other risky clicks.
-6. For a long list, menu or time picker, use desktop_scroll (direction up/down, amount) until
+6. For a long list, menu or time picker, use desktop_scroll (direction up/down, steps) until
    the item is visible, then click it by its fresh id.
 7. Only state a result a tool result shows; read the window again to verify before saying done."""
 

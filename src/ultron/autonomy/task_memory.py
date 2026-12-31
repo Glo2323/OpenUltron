@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ultron.autonomy import processes
 from ultron.autonomy.models import (
     Project,
     Task,
@@ -907,13 +908,7 @@ class TaskMemory:
         import psutil
 
         try:
-            process = psutil.Process(int(process_id))
-            return (
-                process.is_running()
-                and abs(process.create_time() - float(process_started_at)) < 1.0
-            )
-        except psutil.NoSuchProcess:
-            return False
+            return processes.matches(process_id, process_started_at)
         except (psutil.Error, OSError):
             # An uninspectable worker must not be treated as a confirmed exit.
             raise RuntimeError(

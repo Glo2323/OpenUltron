@@ -7,8 +7,7 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
-import psutil
-
+from ultron.autonomy import processes
 from ultron.autonomy.models import ExecutionState, Project, Task, TaskState
 from ultron.autonomy.task_memory import TaskMemory
 from ultron.core.paths import get_data_dir
@@ -424,30 +423,12 @@ class ProgressReporter:
     @staticmethod
     def _worker_is_alive(task: Task) -> bool:
         """Reject stale RUNNING records and PID reuse before reporting activity."""
-        if task.worker_pid is None or task.worker_started_at is None:
-            return False
-        try:
-            process = psutil.Process(task.worker_pid)
-            return (
-                process.is_running()
-                and abs(process.create_time() - task.worker_started_at) < 1.0
-            )
-        except (psutil.Error, OSError):
-            return False
+        return processes.alive(task.worker_pid, task.worker_started_at)
 
     @staticmethod
     def _project_worker_is_alive(project: Project) -> bool:
         """Only a recorded live process identity counts as an active project worker."""
-        if project.worker_pid is None or project.worker_started_at is None:
-            return False
-        try:
-            process = psutil.Process(project.worker_pid)
-            return (
-                process.is_running()
-                and abs(process.create_time() - project.worker_started_at) < 1.0
-            )
-        except (psutil.Error, OSError):
-            return False
+        return processes.alive(project.worker_pid, project.worker_started_at)
 
     def _execution_state(
         self,

@@ -27,11 +27,13 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 import psutil
 
+from ultron.autonomy import processes
 from ultron.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,7 @@ MAX_PROMPT = 8000
 MAX_ANSWER = 6000
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE: dict[str, dict[str, Any]] = {}
+_CALL: ContextVar[str] = ContextVar("opencode_call", default="")
 
 TOOLS = [
     {
@@ -259,14 +262,7 @@ def active_work_items() -> list[dict[str, Any]]:
         started = record.get("worker_started_at")
         alive = False
         if pid is not None and started is not None:
-            try:
-                process = psutil.Process(int(pid))
-                alive = (
-                    process.is_running()
-                    and abs(process.create_time() - float(started)) < 1.0
-                )
-            except (psutil.Error, OSError, TypeError, ValueError):
-                alive = False
+            alive = processes.alive(pid, started)
         if not alive:
             with _ACTIVE_LOCK:
                 _ACTIVE.pop(call_id, None)
@@ -387,18 +383,33 @@ def _extract_reply(stdout: str) -> tuple[str, str]:
 
 def _run_cli(args: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
     """Run the OpenCode CLI in this project (no shell). Patchable in tests."""
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.run(
+    proc = subprocess.Popen(
         args,
         cwd=str(_workspace()),
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
-        creationflags=creationflags,
-        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    # Status reports show OpenCode's own process, not Ultron's.
+    try:
+        pid, started = processes.identity(proc.pid)
+        with _ACTIVE_LOCK:
+            if (record := _ACTIVE.get(_CALL.get())) is not None:
+                record.update(worker_pid=pid, worker_started_at=started)
+    except psutil.Error:
+        pid = started = None  # it already ended; communicate() has its answer
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        processes.stop_tree(pid, started)
+        proc.kill()
+        out, _err = proc.communicate()
+        raise subprocess.TimeoutExpired(args, timeout, output=out) from exc
+    return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
 def _interrupt_session(session_id: str) -> bool:
@@ -517,6 +528,7 @@ def ask(
             "mode": mode,
             "session_id": session_id,
         }
+    _CALL.set(call_id)
     try:
         try:
             text, new_session, proc = _invoke(session_id)
