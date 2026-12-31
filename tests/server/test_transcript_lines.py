@@ -110,6 +110,41 @@ def test_what_is_said_to_the_desktop_app_is_shown(pc, monkeypatch):
     assert len(_events(pc)["lines"]) == 2
 
 
+def test_typed_words_are_never_taken_for_his_own_voice(pc, monkeypatch):
+    from ultron.projects import registry
+    from ultron.server import project_tools
+
+    heard = []
+
+    def answer(conv, last):
+        heard.append(last)
+        return "Fine."
+
+    monkeypatch.setattr(ultron_brain, "_instant", answer)
+    said = "The most important thing to improve in calc is the tests."
+    question = "whats the most important thing to improve in calc"
+
+    def ask(text, spoken):
+        assistant_tools._SAID.clear()
+        assistant_tools.remember_said(said)
+        return pc.post(
+            "/v1/ultron/reply/stream",
+            json={
+                "conversation_id": "voice",
+                "messages": [{"role": "user", "content": text}],
+                "spoken": spoken,
+            },
+        ).text
+
+    assert ask(question, spoken=True) == ""  # the microphone caught him
+    assert ask(question, spoken=False) == "Fine." and heard == [question]
+    # The words he tells the user to say are the user's, also when spoken.
+    said = "Say go on in a moment, or say give it to Claude."
+    monkeypatch.setattr(registry, "projects", lambda *a: [])
+    assert project_tools.TO_CLAUDE.fullmatch("give it to claude")
+    assert ask("give it to claude", spoken=True) == "Fine."
+
+
 def test_the_status_never_breaks_the_events(pc, monkeypatch):
     from ultron.projects import working
 

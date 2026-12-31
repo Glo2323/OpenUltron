@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -3119,6 +3120,10 @@ def _thought_out(text: str) -> str:
     return text.split("</think>")[-1].lstrip()
 
 
+# Whether this request was typed. A microphone hears Ultron himself, a keyboard doesn't.
+_TYPED: ContextVar[bool] = ContextVar("typed", default=False)
+
+
 # A HUD page with its mic on says so every 4 s (see ultron_events). Twice that is
 # "still listening": one missed poll must not make the desktop orb answer as well.
 HUD_LISTENING_S = 8.0
@@ -3212,9 +3217,11 @@ def _reply_events(
 
     # Ultron tells the user what to say ("say release the emergency stop"), so those
     # words coming back are the user. The risky ones still wait for a yes.
-    asked_for = project_tools.phrase(_FILLER.sub("", last.strip()), last)
-    if not asked_for and assistant_tools.is_own_echo(
-        last
+    asked_for = project_tools.TO_CLAUDE.fullmatch(last) or project_tools.phrase(
+        _FILLER.sub("", last.strip()), last
+    )
+    if (
+        not asked_for and not _TYPED.get() and assistant_tools.is_own_echo(last)
     ):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         meta["skip_learn"] = True
@@ -3974,6 +3981,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         nonlocal broke
         from ultron.server import assistant_tools
 
+        _TYPED.set(not req.spoken)
         said = ""  # each sentence is remembered as soon as it's complete
         whole = ""
         if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
