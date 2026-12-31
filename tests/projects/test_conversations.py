@@ -124,7 +124,8 @@ def task(project, tmp_path, monkeypatch):  # noqa: F811
         kind="build", title="Add mul", request="Add mul to calc", workspace=copy,
         created=1.0, updated=2.0, autonomy_id="a",
     )  # fmt: skip
-    folder = conversations.folder_of(conversations.Path(copy))
+    # Found by the id, so a short name will do: the real one is too long for Windows.
+    folder = tmp_path / "me" / ".claude" / "projects" / "add-mul"
     folder.mkdir(parents=True)
 
     def write(attempt, *lines):

@@ -10,7 +10,7 @@ import psutil
 import pytest
 
 from tests.projects.conftest import git, until
-from ultron.autonomy import processes
+from ultron.autonomy import processes, project_worker
 from ultron.autonomy.project_worker import default_controller
 from ultron.projects import agents, commands, delegate, policy, registry
 
@@ -330,3 +330,24 @@ def test_the_worker_may_register_before_whoever_started_it(project, db, claude):
     finally:
         child.kill()
         child.wait()
+
+
+def test_work_in_ultrons_real_folder_counts(project, db, claude, tmp_path, monkeypatch):
+    """Its name is on the list of private places, and the copies are in it."""
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / ".openjarvis"))
+    monkeypatch.setattr(project_worker, "_DEFAULT_CONTROLLER", None)
+    policy.approve_folder(tmp_path / "work")
+    own = registry.register(tmp_path / "work" / "calc")
+    registry.set_command(own, "test", [sys.executable, "-m", "pytest", "-q"])
+    claude({"say": "Added mul.", "files": {"calc.py": MUL, "secret.pem": "x"}})
+    d = delegate.start(registry.find("calc"), "claude", "build", "Add mul")
+    done = until(lambda: delegate.settle(d))
+    assert done["outcome"] == delegate.VERIFIED, done["result"]
+    assert done["result"]["files"] == ["calc.py"]  # and a key stays out
+
+
+def test_a_long_step_of_a_plan_is_not_cut_off():
+    """A plan's steps are findings, and each is the whole instruction for one."""
+    long = "Do this. " * 200 + "The end."
+    found = delegate.parse_review(review({"file": "a", "problem": long}))
+    assert found["findings"][0]["problem"] == long
