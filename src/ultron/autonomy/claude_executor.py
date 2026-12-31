@@ -31,8 +31,8 @@ from ultron.autonomy.task_executor import (
 AGENTS = ("claude_code/plan", "claude_code/build")
 SIGN_IN = (
     "Claude Code isn't signed in on this PC. To sign in, run "
-    f"“{'claude.cmd' if os.name == 'nt' else 'claude'} auth login” in a terminal, then retry this "
-    "task."
+    f"“{'claude.cmd' if os.name == 'nt' else 'claude'} auth login” in a "
+    "terminal, then retry this task."
 )
 _MODEL = re.compile(r"claude/(default|[a-z0-9][a-z0-9.\-]{0,80})")
 _READ_TOOLS = "Read,Grep,Glob"
