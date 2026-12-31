@@ -5,10 +5,9 @@ Ultron can keep track of your projects, run their tests, give work to coding age
 do all of it by talking, by typing, on the **Projects** page or in a terminal.
 
 !!! note "What has been tried"
-    This was built and tested on Linux with a stand-in for Claude Code. Run the
-    [live check](#check-it-on-your-pc) once to see it work with your own Claude and
-    Windows. The [report](../development/projects-report.md) lists what is and isn't
-    tested.
+    Tested on Linux and on one Windows 11 PC, there with the real Claude Code. Run the
+    [live check](#check-it-on-your-pc) to see it work on yours. The
+    [report](../development/projects-report.md) lists what is and isn't tested.
 
 ## Set it up
 

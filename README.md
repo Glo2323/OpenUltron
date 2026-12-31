@@ -91,7 +91,7 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 - **Your day.** Reminders, a morning brief, Google Calendar, and Gmail that reads and drafts but never sends.
 - **Vision mode.** Show your webcam a meal or a product and ask about it. Hold up an open palm to make Ultron stop talking.
 - **"What's on my screen?"** A model on your own PC looks and explains. The screenshot stays there.
-- **Your projects.** It runs their tests, gives work to Claude Code or OpenCode on a separate copy, and checks the result itself. New, and not yet tried with a real Claude account or on Windows: [guide](docs/user-guide/projects.md).
+- **Your projects.** It runs their tests, gives work to Claude Code or OpenCode on a separate copy, and checks the result itself. [Guide](docs/user-guide/projects.md).
 - **PC care.** System status, app usage, start-up apps, closing apps and clearing temporary files.
 - **Browser, files and clipboard.** It opens web pages, reads them, clicks and types in them, opens your files, and reads your clipboard when you ask.
 - **Telegram.** Send a text or a voice note from anywhere and get a voice reply.

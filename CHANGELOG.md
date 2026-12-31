@@ -13,8 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 **Projects and coding agents.** Ultron keeps track of your projects, runs their tests,
 gives work to Claude Code, OpenCode or a local model on separate copies, and checks the
 outcome itself. There is a Projects page, voice and chat commands, alerts, one place for
-permissions and an emergency stop. See `docs/user-guide/projects.md`. Not yet tried with a
-real Claude account or on Windows: run `scripts/live_check.py` there.
+permissions and an emergency stop. See `docs/user-guide/projects.md`. Tested with the real
+Claude Code on Windows 11; `scripts/live_check.py` repeats that on your PC.
 
 ### Fixed
 

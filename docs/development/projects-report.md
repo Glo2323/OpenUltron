@@ -4,20 +4,22 @@ What was built for the autonomy and computer control upgrade, how each part was 
 what remains untested. State of 2026-12-31. See the [guide](../user-guide/projects.md) for
 use and setup, and the [architecture](projects-architecture.md) for how it works.
 
-**Not proven yet:** real Claude answers, and anything on Windows. Both need one run of
-`scripts/live_check.py` on a Windows PC that is signed in to Claude Code.
+**Proven on a real Windows 11 PC:** the real Claude Code found a bug in a small sample
+project, repaired it, and Ultron tested and merged the repair. Ultron also controlled a real
+Notepad window. **Not proven yet:** the microphone, alerts that leave the PC, and OpenCode
+or a local model through the new path.
 
 ## Test results
 
-All on Linux with Python 3.12.
-
 | Check | Result |
 |---|---|
-| Backend tests, last full run | 11,167 passed, 324 skipped, 12 failed |
+| Windows 11: `scripts/live_check.py` with the real Claude Code 2.1.358 | 7 of 7 steps passed |
+| Windows 11: the same script's window step | Passed |
+| Windows 11: tests for projects, agents and tasks | 241 passed, 3 skipped, 0 failed |
+| Linux: all backend tests, last full run. Later fixes were tested with the affected tests | 11,167 passed, 324 skipped, 12 failed |
 | Of those 12 | 11 failed before this work too: blocked websites and a missing Rust extension. The other was a fault in a new test. Its cause was reproduced and fixed, and it passes since |
 | Page tests | 621 passed, type check clean, build works |
-| `scripts/live_check.py` with a stand-in Claude | 7 of 7 steps passed |
-| The same with the real Claude Code, not signed in | Stopped at the sign-in step and said so |
+| Real Claude Code, not signed in | Ultron stopped there and said so |
 
 The four end-to-end tests from the request are in `tests/projects/test_end_to_end.py`:
 building a small app from nothing, a Claude review, watching a program to its end, and a
@@ -31,6 +33,10 @@ tests, except the wording fixes.
 - “Release the emergency stop” got no answer, because Ultron took its own words for an echo.
 - In a project without a `.gitignore`, Python's cache files counted as an agent's work and
   blocked the merge.
+- On Windows no task for an agent ever started. Python in a virtual environment runs behind
+  a launcher, so Ultron's worker took itself for a second one. This was there before.
+- Stopping a program could fail when it ended at the same moment.
+- A Claude Code that crashes on start was called ready.
 - A passed test run read its whole log aloud, and a missing file opener gave a raw error.
 
 ## Feature by feature
@@ -51,7 +57,7 @@ tests, except the wording fixes.
 - **Files:** `projects/files.py`
 - **Tested by:** `test_files.py`, incl. links leading out, secrets, undo.
 - **Result:** Passed.
-- **Limits:** Not run on Windows.
+- **Limits:** None found.
 
 ### Commands
 
@@ -68,8 +74,8 @@ tests, except the wording fixes.
 - **What it does:** List, switch, minimize, maximize, restore, close; close never forces.
 - **Files:** `server/window_control.py`
 - **Tested by:** Tests against a stand-in for Windows.
-- **Result:** Passed against the stand-in only.
-- **Limits:** **Never run on real Windows**.
+- **Result:** Passed, also on real Windows 11.
+- **Limits:** Tried with Notepad only.
 
 ### Clicks, typing, keys
 
@@ -85,9 +91,8 @@ tests, except the wording fixes.
 - **Files:** `autonomy/claude_executor.py`, `projects/agents.py`, `delegate.py`
 - **Tested by:** `test_delegate.py`, end-to-end tests and a browser run, with a stand-in
   Claude that speaks the same format.
-- **Result:** Passed against the stand-in only.
-- **Limits:** **No real Claude answer has been received yet.** The test machine isn't signed
-  in; there, Ultron correctly said so.
+- **Result:** Passed, also with the real Claude Code on Windows 11.
+- **Limits:** The real run was one review and one repair of a tiny project.
 
 ### OpenCode and local model
 
@@ -171,6 +176,8 @@ tests, except the wording fixes.
   store any password or key.
 - An agent's copy starts from the last commit, so it doesn't see uncommitted changes.
 - For Claude sessions you opened yourself, Ultron can only say that they are open.
+- On the Windows PC a project's status takes about 2 seconds, 5 the first time. Most of it
+  is asking Claude Code for its open sessions.
 - Verified is only as good as the project's own tests.
 - An agent's build and test run have your user rights. They aren't in a sandbox.
 
