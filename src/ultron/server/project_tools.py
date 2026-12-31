@@ -922,7 +922,72 @@ def phrase(text: str) -> tuple[str, dict[str, Any]] | None:
         if fixed["action"] == "approve_findings" and not _something_to_approve():
             return None
         return tool, args
-    return None
+    return _status_question(text)
+
+
+# "cloud" is how speech recognition often writes "Claude"; "the cloud" is the real one.
+_AGENT_WORD = r"\b(?:claude|open ?code|(?<!the )(?<!my )(?<!a )cloud)\b"
+_ASKS = re.compile(
+    r"\W*(?:check|ask|see|find out|tell me|give me|show me|what|how|is|has|did|any|"
+    r"get|talk to)\b",
+    re.I,
+)
+_ABOUT_WORK = re.compile(
+    r"\b(?:projects?|apps?|working|doing|going|status|progress|update|tasks?|up to|"
+    r"coming along|finished|done)\b",
+    re.I,
+)
+_NOT_STATUS = re.compile(
+    r"\b(?:open|browser|website|page|sign|log ?in|review|fix|build|make|write|add|create|"
+    r"change|implement|run|test|plan|search|cost|price|storage|computing|monet|weather)\b|"
+    r"\.(?:ai|com)\b",
+    re.I,
+)
+_MY_PROJECT = re.compile(
+    r"\W*(?:(?:please |can you )?(?:tell me|check|see) )?(?:on )?(?:how|what)(?:'s|’s| is| are|"
+    r" about)? (?:the status of )?my projects?\b.{0,30}",
+    re.I,
+)
+
+
+def _status_question(text: str) -> tuple[str, dict[str, Any]] | None:
+    """A question about an agent's work or the user's project, in looser words. Left to a
+    model, it can end on Claude's website, which knows nothing of the work here."""
+    if len(text) > 140 or _NOT_STATUS.search(text):
+        return None
+    agent = re.search(_AGENT_WORD, text, re.I)
+    if not (agent and _ASKS.match(text) and _ABOUT_WORK.search(text)):
+        if not _MY_PROJECT.fullmatch(text.strip()):
+            return None
+    args: dict[str, Any] = {"action": "status", "direct": True}
+    if agent:
+        args["agent"] = "opencode" if "code" in agent[0].lower() else "claude"
+    for project in registry.projects():
+        if re.search(rf"\b{re.escape(project['name'])}\b", text, re.I):
+            args["project"] = project["name"]
+            break
+    return "projects", args
+
+
+def wrong_browser(tool: str, args: dict[str, Any], said: str) -> str:
+    """What to do instead of opening an agent's website, or "" when the user wants it."""
+    if tool not in ("browser_open", "open_website"):
+        return ""
+    if not re.search(
+        r"\b(?:claude\.(?:ai|com)|anthropic\.com|opencode\.ai)\b", str(args), re.I
+    ):
+        return ""
+    if re.search(
+        r"\b(?:open|go to|website|site|page|browser|sign|log ?in|chat)\b|\.(?:ai|com)\b",
+        said,
+        re.I,
+    ):
+        return ""
+    return (
+        "Not opened. Claude and OpenCode are connected on this PC without a browser or a "
+        "sign-in there. Call projects with action status to see their work, or agent_task "
+        "to give them some, and answer from what it returns."
+    )
 
 
 def _something_to_merge() -> bool:

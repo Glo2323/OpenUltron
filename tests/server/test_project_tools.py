@@ -72,6 +72,48 @@ def test_other_sentences_are_left_alone(text, home):  # noqa: F811
     assert project_tools.phrase(text) is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["check with claude and tell me how my projects are going",
+     "check with cloud and tell me how my project is going",
+     "check in with Claude about my project", "ask claude how my project is going",
+     "what is cloud working on", "how is claude doing on my project",
+     "Ultron, check Claude's status", "has claude finished",
+     "tell me how my project is going",
+     "what's the status of calc from Claude", "any update from Claude on calc"],
+)  # fmt: skip
+def test_looser_questions_about_work(project, text):
+    name, args = project_tools.phrase(ultron_brain._FILLER.sub("", text))
+    assert (name, args["action"]) == ("projects", "status")
+    assert ("project" in args) == ("calc" in text)
+    assert "calc" in say(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["is my project in the cloud", "what is cloud computing",
+     "ask claude to review my app",
+     "open claude.ai and check my projects", "tell me about claude",
+     "how do I sign in to claude for my project", "what are you doing",
+     "check my cloud storage", "how is my day going"],
+)  # fmt: skip
+def test_what_only_sounds_like_one(project, text):
+    assert project_tools.phrase(ultron_brain._FILLER.sub("", text)) is None
+
+
+def test_claudes_website_is_no_way_to_check_on_work(home, monkeypatch):  # noqa: F811
+    from ultron.server import browser_control
+
+    opened = []
+    monkeypatch.setattr(browser_control, "run", lambda *a: opened.append(a) or "Opened")
+    for said, count in (("is claude happy with it", 0), ("open claude.ai", 1)):
+        answer = ultron_brain._run_tool(
+            "t", "browser_open", {"url": "https://claude.ai/code"}, said
+        )
+        assert len(opened) == count, answer
+        assert ("action status" in answer) == (count == 0)
+
+
 def test_the_named_project_is_found(project):
     assert project_tools.phrase("what is claude doing in calc")[1]["project"] == "calc"
     assert "I see no program of calc" in say("check whether my calc app is running")
