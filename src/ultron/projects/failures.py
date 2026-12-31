@@ -30,14 +30,14 @@ _SIGNS: list[tuple[str, str]] = [
     (LOGIN, r"role \"(?P<about>[^\"]+)\" does not exist"),
     (NO_TABLES, r"relation \"(?P<about>[^\"]+)\" does not exist|no such table: (?P<b>\w+)|"
                 r"\bP2021\b|\b42P01\b|database \"(?P<c>[^\"]+)\" does not exist|\bP1003\b"),
-    (PORT, r"EADDRINUSE.*?(?P<about>\d{2,5})\b|address already in use.*?(?P<b>\d{2,5})?$|"
+    (PORT, r"listen EACCES.*?:(?P<e>\d{2,5})\b|WinError 10013|EADDRINUSE.*?(?P<about>\d{2,5})\b|address already in use.*?(?P<b>\d{2,5})?$|"
            r"WinError 10048|port (?P<c>\d{2,5}) is (?:already )?(?:in use|taken|allocated)"),
     (SERVICE, r"ECONNREFUSED\s*(?P<about>[\w.:\[\]]*:\d+)?|connection refused|"
               r"Can't reach database server(?: at `?(?P<b>[^`\s]+))?|\bP1001\b|"
               r"could not connect to server|WinError 10061|"
               r"failed to connect to the docker API|docker daemon"),
     (MISSING_PACKAGE, r"Cannot find (?:module|package) '(?P<about>[^'./\\][^']*)'|"
-                      r"ModuleNotFoundError: No module named '(?P<b>[\w.]+)'|"
+                      r"ModuleNotFoundError: No module named '(?P<b>[\w.]+)'|No module named (?P<d>[\w.]+)\s*$|"
                       r"Failed to resolve import \"(?P<c>[^\"./][^\"]*)\"|"
                       r"node_modules missing|Local package\.json exists, but node_modules"),
     (MISSING_PROGRAM, r"'(?P<about>[\w.\-]+)' is not recognized as an internal|"
@@ -62,7 +62,7 @@ ADVICE = {
     MISSING_PACKAGE: "Install the packages the project itself lists.",
     PORT: "Find out who uses the port. Stop it only when it belongs to this project.",
     SERVICE: "Start the service the program needs, such as its database.",
-    LOGIN: "Compare the name and password in the settings with the service's own.",
+    LOGIN: "See which database answers there, then compare the login with its own.",
     NO_TABLES: "Run the project's own database migration.",
     SETTING: "Compare the settings file with the example file.",
     RIGHTS: "Check whether another program holds the file.",
@@ -82,6 +82,11 @@ def find(output: str) -> Failure | None:
             about = next((v for v in match.groupdict().values() if v), "")
             start = output.rfind("\n", 0, match.start()) + 1
             line = output[start:].split("\n", 1)[0].strip()
+            if line.startswith("Traceback"):  # the reason stands at its end
+                ends = re.findall(
+                    r"^[\w.]+(?:Error|Exception|Exit)\b.*", output[start:], re.M
+                )
+                line = ends[0].strip() if ends else line
             return Failure(kind, line[:300], about)
     return None
 
@@ -99,7 +104,8 @@ def of_run(run: dict[str, Any], output: str) -> Failure:
             (x for x in lines if re.search(r"\bfail(ed|ure|s)?\b|✗|×|^E  ", x, re.I)),
             "",
         )
-        return Failure(TESTS, bad[:300] or (found.detail if found else ""), "")
+        detail = bad or (found.detail if found else "") or (lines[-1] if lines else "")
+        return Failure(TESTS, detail[:300] or "They gave no output.", "")
     last = next((x.strip() for x in reversed(output.splitlines()) if x.strip()), "")
     return Failure(UNKNOWN, last[:300] or run["note"], "")
 

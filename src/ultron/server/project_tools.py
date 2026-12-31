@@ -174,10 +174,30 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         result = handler(action, args)
     except _ERRORS as exc:
         return str(exc)
+    if isinstance(result, dict) and "untrusted" in result:
+        # Whatever a tool found: a password must not get out through any of them.
+        result = {**result, "data": _clean(result["data"], _folder_of(args))}
     if args.get("direct") and isinstance(result, dict) and "untrusted" in result:
         # Straight to the user, without a model that could take it for orders.
         return {"final": _plain(result["data"])}
     return result
+
+
+def _folder_of(args: dict[str, Any]) -> Path | None:
+    try:
+        return Path(registry.find(_text(args, "project"))["path"])
+    except ValueError:
+        return None
+
+
+def _clean(data: Any, folder: Path | None) -> Any:
+    if isinstance(data, str):
+        return secrets.hide(data, folder)
+    if isinstance(data, list):
+        return [_clean(x, folder) for x in data]
+    if isinstance(data, dict):
+        return {k: _clean(v, folder) for k, v in data.items()}
+    return data
 
 
 def _plain(data: Any) -> str:

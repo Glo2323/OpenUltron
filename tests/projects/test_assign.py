@@ -48,7 +48,10 @@ def port():
 def project(app, db, monkeypatch):
     monkeypatch.setattr(assign, "APP_SETTLES_S", 0.3)
     monkeypatch.setattr(environment, "_MISSING", {})
-    yield registry.register(app)
+    made = registry.register(app)
+    # The Python of these tests: another one on the PATH may have no pytest.
+    registry.set_command(made, "test", [sys.executable, "-m", "pytest", "-q"], db)
+    yield registry.find()
     for run in commands.live_runs(db):
         commands.stop(run, db)
 
@@ -400,6 +403,10 @@ def test_another_database_on_the_port_is_found_and_left_alone(project, app, db, 
         "      POSTGRES_USER: calc_app\n      POSTGRES_PASSWORD: s3cret-word\n"
         f'    ports:\n      - "{taken}:5432"\n  other:\n    image: x\n'
     )
+    (app / "README.md").write_text(f"The database is on port {taken}.\n")
+    (app / ".env.example").write_text(
+        f"DATABASE_URL=postgres://me:change-me@127.0.0.1:{taken}/calc\n"
+    )
     (app / ".gitignore").write_text(".env\n__pycache__/\n.pytest_cache/\n")
     (app / "server.py").write_text(WATCHED_APP)
     git(app, "add", "-A")
@@ -424,7 +431,43 @@ def test_another_database_on_the_port_is_found_and_left_alone(project, app, db, 
     assert services.listening(where)
     everything = json.dumps([a, db.rows("activity"), db.rows("alerts")])
     assert "s3cret-word" not in everything
-    assert ".env" not in git(app, "show", "--name-only", "--format=", "HEAD")
+    kept = git(app, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert kept == [".env.example", "docker-compose.yml"]
+    assert f":{taken}/" not in (app / ".env.example").read_text()
+    assert "README.md still names" in a["data"]["end"]
+
+
+def test_a_moved_service_keeps_off_the_projects_own_ports(app):
+    near = port()
+    (app / ".env").write_text(f"PORT={near + 1}\nAPI_URL=http://localhost:{near + 2}\n")
+    own = services._own_ports(app, f"serve --port {near + 3}")
+    assert {near + 1, near + 2, near + 3} <= own
+    start = near + 10_000 if near < 20_000 else near + 1
+    assert services.free_port(near, {start}) != start
+
+
+def test_no_tool_lets_a_password_out(project, app, db):
+    from ultron.server import project_tools
+
+    (app / "docker-compose.yml").write_text(
+        "      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hunter2-word}\n"
+    )
+    (app / ".env").write_text("SECRET_KEY=zebra-zebra\n")
+    (app / "notes.txt").write_text("the password is in use: zebra-zebra\n")
+    for text in ("password", "POSTGRES", "zebra"):
+        args = {"action": "search", "text": text}
+        got = str(project_tools.run("project_files", args, ""))
+        assert "hunter2" not in got and "zebra-zebra" not in got
+        got = str(project_tools.run("run_command", {
+            "action": "run", "command": f"grep -rn {text} ."}, ""))  # fmt: skip
+        assert "hunter2" not in got and "zebra-zebra" not in got
+
+
+def test_a_python_error_is_told_by_its_reason():
+    log = (
+        "Traceback (most recent call last):\n  File 'x', line 1\nValueError: bad day\n"
+    )
+    assert failures.find(log).detail == "ValueError: bad day"
 
 
 def test_a_living_process_is_no_proof(project, app, db):
@@ -436,7 +479,7 @@ def test_a_living_process_is_no_proof(project, app, db):
     a = assign.start(project, GOAL, db)
     now = until(lambda: (carry_once(db), next(
         (h for h in db.get("assignments", a["id"])["history"]
-         if h["state"] == "failed" and "app failed" in h["text"]), None))[1], 40)  # fmt: skip
+         if h["state"] == "failed" and "didn't come up" in h["text"]), None))[1], 40)  # fmt: skip
     assert "Failed running" in now["text"]
     assign.stop(a, store=db)
 
@@ -526,6 +569,9 @@ def test_changing_one_setting_leaves_the_rest(project, app):
     ("Error: Cannot find module './util'", "code_error", ""),
     ("'vite' is not recognized as an internal or external command", "missing_program", "vite"),
     ('relation "monitors" does not exist', "database_not_set_up", "monitors"),
+    ("Error: listen EACCES: permission denied 0.0.0.0:3000", "port_in_use", "3000"),
+    ("OSError: [WinError 10013] An attempt was made to access a socket", "port_in_use", ""),
+    ("C:/Python/python.exe: No module named pytest", "missing_package", "pytest"),
     ("DATABASE_URL is required", "missing_setting", "DATABASE_URL"),
     ("TypeError: x is not a function", "code_error", ""),
 ])  # fmt: skip

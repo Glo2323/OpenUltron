@@ -212,10 +212,23 @@ def _of_project(process: psutil.Process, folder: Path) -> bool:
         return False
 
 
-def free_port(near: int) -> int:
+def _own_ports(folder: Path, commands_: str = "") -> set[int]:
+    """Ports the project means to use itself, also while nothing listens there."""
+    texts = [commands_, *commands.scripts(folder).values()]
+    for file in secrets.env_files(folder):
+        for name, value in secrets.values(file).items():
+            if "://" in value or "PORT" in name.upper():
+                texts.append(value.rpartition("@")[2])
+    compose = _compose_file(folder)
+    if compose:
+        texts.append(compose.read_text(encoding="utf-8", errors="replace"))
+    return {int(n) for t in texts for n in re.findall(r"(?<!\d)\d{2,5}(?!\d)", t)}
+
+
+def free_port(near: int, avoid: set[int] | None = None) -> int:
     start = near + 10_000 if near < 20_000 else near + 1
     for port in range(start, min(start + 300, 65_000)):
-        if listening(port):
+        if port in (avoid or ()) or listening(port):
             continue
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -226,8 +239,9 @@ def free_port(near: int) -> int:
     raise CantRepair("I found no free port.")
 
 
-def _port(folder: Path, failure: failures.Failure) -> list[Way]:
-    port = int(failure.about) if failure.about.isdigit() else 0
+def _port(folder: Path, failure: failures.Failure, avoid: set[int]) -> list[Way]:
+    named = failure.about or secrets.values(folder / ".env").get("PORT", "")
+    port = int(named) if named.isdigit() else 0
     if not port:
         return []
     held = holders(port)
@@ -246,7 +260,7 @@ def _port(folder: Path, failure: failures.Failure) -> list[Way]:
     if secrets.values(file).get("PORT") == str(port):
 
         def move() -> str:
-            new = free_port(port)
+            new = free_port(port, avoid)
             change_setting(file, "PORT", str(new))
             return (
                 f"moved the app from port {port}, which another program uses, to {new}"
@@ -350,7 +364,27 @@ def _move_service(folder: Path, service: dict[str, Any], new: int) -> None:
         raise CantRepair(f"Changing {path.name} would have changed more than the port.")
 
 
-def _database(folder: Path, failure: failures.Failure) -> list[Way]:
+def _follow_sample(folder: Path, main: dict[str, Any], new: int) -> str:
+    """The example file gets the same port, or a fresh copy would fail again. Says
+    where else the old one is written."""
+    example = secrets.sample(folder)
+    for name, value in secrets.values(example).items() if example else ():
+        try:
+            url = urlsplit(value)
+            if url.scheme.split("+")[0] == main["kind"] and url.port == main["port"]:
+                change_setting(example, name, _with(value, port=new))
+        except ValueError:
+            continue
+    try:
+        readme = (folder / "README.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if re.search(rf"(?<!\d){main['port']}(?!\d)", readme):
+        return f" (README.md still names port {main['port']})"
+    return ""
+
+
+def _database(folder: Path, failure: failures.Failure, avoid: set[int]) -> list[Way]:
     known = _connections(folder)
     fits = [
         c for c in known
@@ -387,14 +421,15 @@ def _database(folder: Path, failure: failures.Failure) -> list[Way]:
         return f"started the project's own {name} service on port {port}"
 
     def move() -> str:
-        new = free_port(port)
+        new = free_port(port, avoid)
         _move_service(folder, service, new)
         follow(new)
+        left = _follow_sample(folder, main, new)
         _up(folder, name, new)
         return (
             f"found that another program uses port {port}, so the app reached the wrong "
             f"database. I moved the project's own {name} to port {new} in "
-            f"{_compose_file(folder).name} and .env, and started it"  # type: ignore[union-attr]
+            f"{_compose_file(folder).name} and .env, and started it{left}"  # type: ignore[union-attr]
         )
 
     def point() -> str:
@@ -466,11 +501,13 @@ def ways(
     failure: failures.Failure,
     run: Callable[[list[str], str], str],
     before: dict[str, str] | None = None,
+    declared: str = "",
 ) -> list[Way]:
     """What could repair this without changing code, best first. *run* runs one of the
     project's commands to its end and raises CantRepair when it fails."""
     found: list[Way] = []
     kind = failure.kind
+    avoid = _own_ports(folder, declared)
     if kind in (failures.MISSING_PACKAGE, failures.MISSING_PROGRAM):
         restore = restore_command(folder)
         if restore and policy.mode("dependencies") != policy.DENY and (
@@ -481,9 +518,9 @@ def ways(
                 lambda: run(restore, "installed the packages the project lists"),
             ))  # fmt: skip
     if kind == failures.PORT:
-        found += _port(folder, failure)
+        found += _port(folder, failure, avoid)
     if kind in (failures.SERVICE, failures.LOGIN):
-        found += _database(folder, failure)
+        found += _database(folder, failure, avoid)
     if kind == failures.NO_TABLES and _connections(folder):
         names = [
             n for n in commands.scripts(folder)

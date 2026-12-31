@@ -458,12 +458,15 @@ def ports_of(run: dict[str, Any]) -> list[int]:
     return sorted(found)
 
 
-def _answers(port: int) -> int:
+_HEALTH = ("/health", "/healthz", "/api/health")
+
+
+def _answers(port: int, page: str = "/") -> int:
     """The HTTP status the app gives, or 0 when it doesn't speak HTTP."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for host in ("127.0.0.1", "[::1]"):
         try:
-            with opener.open(f"http://{host}:{port}/", timeout=5) as reply:
+            with opener.open(f"http://{host}:{port}{page}", timeout=5) as reply:
                 return int(reply.status)
         except urllib.error.HTTPError as exc:
             return int(exc.code)
@@ -513,6 +516,12 @@ def _look_at_app(
         if code >= 500:
             said = f"The app answers on port {port} with error {code}."
             return False, "", trouble or failures.Failure(failures.UNKNOWN, said, "")
+        if code == 404:
+            well = next((h for h in _HEALTH if _answers(port, h) == 200), "")
+            said = f"The server is up on http://localhost:{port}. It has no start page"
+            if well:
+                said += f", and http://localhost:{port}{well} says it is well"
+            return True, said, None
         if code:
             return True, f"It answers on http://localhost:{port} (HTTP {code})", None
         return True, f"It listens on port {port}", None
@@ -566,12 +575,15 @@ def _check_ended(
         commands.stop(run, store)
     how = f"code {run['returncode']}" if run["returncode"] is not None else "no result"
     _set(a, store, data={
-        **data, "run": "", "first": data.get("first") or failure.detail,
+        **data, "run": "", "first": data.get("first")
+        or re.sub(r"^(?:error: ?)+", "", failure.detail, flags=re.I),
     })  # fmt: skip
     _log(
         a,
         "failed",
-        f"{name.capitalize()} failed ({how}): {failure.detail}",
+        f"The app didn't come up: {failure.detail}"
+        if kind == "dev"
+        else f"{name.capitalize()} failed ({how}): {failure.detail}",
         store,
         **evidence,
     )
@@ -601,6 +613,7 @@ _WORDS = {
 }
 _NEEDS = {
     failures.MISSING_PROGRAM: "Install that program, then say go on.",
+    failures.MISSING_PACKAGE: "Install that package for this project, then say go on.",
     failures.PORT: "Close the program that uses that port, then say go on.",
     failures.SERVICE: "Start that service, then say go on.",
     failures.LOGIN: "Put the right login into the project's .env, then say go on.",
@@ -641,7 +654,8 @@ def _repair(
             )
         return done
 
-    ways = services.ways(folder, failure, run, data["scripts"])
+    declared = " ".join(w for c in project["commands"].values() for w in c)
+    ways = services.ways(folder, failure, run, data["scripts"], declared)
     if failure.kind in (failures.TIMEOUT, failures.LOST):
         ways.append(
             services.Way(f"again:{kind}", "try once more", lambda: "tried again")
@@ -668,9 +682,11 @@ def _repair(
         _log(a, "recovered", f"I {done}.", store)
         return True
     _set(a, store, data=data)
-    if failure.kind in _NEEDS and not (
-        failure.kind == failures.MISSING_PROGRAM and log
-    ):  # fmt: skip
+    in_code = failure.kind == failures.MISSING_PROGRAM and log or (
+        failure.kind == failures.MISSING_PACKAGE
+        and failure.about not in project["commands"][kind]  # not the test tool itself
+    )  # fmt: skip
+    if failure.kind in _NEEDS and not in_code:  # fmt: skip
         _block(
             a, f"{_WORDS[failure.kind]}: {failure.detail}", _NEEDS[failure.kind], store
         )
@@ -838,8 +854,13 @@ def _finish(a: dict[str, Any], project: dict[str, Any], store: ProjectStore) -> 
     data, folder = a["data"], Path(project["path"])
     kept = ""
     if data["clean"] and data["repairs"]:
-        names = [n for n in git.changed_files(folder) if not secrets.is_env(folder / n)]
+        names = [
+            n
+            for n in git.changed_files(folder)
+            if not secrets.is_env(folder / n) or secrets.is_sample(folder / n)
+        ]
         mine = {f for p in data["patches"] for f in p["files"]} | set(services.COMPOSE)
+        mine |= set(secrets.SAMPLES)
         names = [n for n in names if n in mine]
         if names:
             try:

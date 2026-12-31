@@ -56,6 +56,47 @@ and its exit code. "It works" is said only after a passed check that ran after t
 change. For an app this means that it answers on its port. The limits are 25 steps, each
 repair once, three tries by a coding agent, and 12 waits of 30 minutes for a limit.
 
+## What has been proven
+
+**The failed job itself, on the Windows 11 PC, with the user's exact words** (commit
+e6bf623). Ultron worked alone for 31 seconds and asked nothing:
+
+| Second | State | What |
+|---|---|---|
+| 1.7 | authorized, planned | The user's sentence. Build, then tests, then the app |
+| 7.0 | verified | The build passed, code 0 |
+| 13.9 | verified | The tests passed, code 0 |
+| 16.2 | failed, diagnosed | The database refuses the app's login |
+| 17.5 | planned | Give the project's own database a port of its own |
+| 24.6 | recovered | Another database used port 5432. The project's own one moved to 15432, in the Docker file and `.env`, and started |
+| 31.1 | verified | The app answers over HTTP |
+| 31.5 | completed | Saved as a local commit |
+
+Checked apart from Ultron: the app's health page answers 200, its tables exist, the other
+databases on the PC run as before, and `.env` isn't in Git. The repair was found by code,
+without a coding agent. `scripts/live_check.py` passed 10 of 10 there with the real Claude
+Code, including a bug in code that Claude repaired and Ultron checked. The real Gemini
+searched the project without asking.
+
+That run also found faults, repaired since: a search could return a password from a
+Docker file, a moved database could take a port the project needs, and three errors were
+taken for another kind.
+
+| Asked for | Automatic test |
+|---|---|
+| A. One approval lasts | `test_the_failed_conversation_now_needs_no_yes`, `test_a_broad_yes_covers_the_rest_of_the_task` |
+| B. A missing command | `test_reading_and_searching_never_ask_and_work_without_unix_tools`, `test_a_missing_program_is_replaced` |
+| C. A file tool that fails | `test_a_file_the_first_way_cannot_read_is_read_another_way` |
+| D. Several steps | `test_a_bug_is_found_fixed_and_checked`, `test_another_database_on_the_port_is_found_and_left_alone` |
+| E. Going on after a failure | `test_one_yes_goes_on_with_the_request`, `test_a_failed_change_leads_to_another_try` |
+| F. An honest end | `test_what_cannot_be_repaired_is_told_whole`, `test_out_of_rounds_it_tells_what_happened`, `test_a_living_process_is_no_proof` |
+| G. Limits | `test_an_authorized_task_covers_ordinary_work_only`, `test_no_tool_lets_a_password_out`, `test_a_voice_nobody_checked_authorizes_nothing` |
+| H. A restart | `test_an_assignment_survives_a_restart_at_any_moment` |
+
+Built and tested with stand-ins only: waiting for Claude's limit, starting Docker itself,
+running a migration script, moving an app to another port, and OpenCode or a local model
+as the second choice.
+
 ## What is still limited
 
 - Ultron repairs databases only when the project's own Docker file describes them. For

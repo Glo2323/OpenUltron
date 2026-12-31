@@ -14,7 +14,7 @@ from urllib.parse import unquote, urlsplit
 
 HIDDEN = "[hidden]"
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][\w.\-]*)\s*=\s*(.*?)\s*$")
-_SAMPLES = (".env.example", ".env.sample", ".env.template", "env.example")
+SAMPLES = (".env.example", ".env.sample", ".env.template", "env.example")
 _URL_LOGIN = re.compile(r"(?<=://)[^\s/@:'\"]*:[^\s@'\"]+(?=@)")
 # "POSTGRES_PASSWORD: x" in a Docker file. "${NAME}" only says where it comes from.
 _NAMED = re.compile(
@@ -30,7 +30,7 @@ def is_env(path: Path) -> bool:
 
 
 def is_sample(path: Path) -> bool:
-    return path.name.lower() in _SAMPLES
+    return path.name.lower() in SAMPLES
 
 
 def values(path: Path) -> dict[str, str]:
@@ -113,7 +113,7 @@ def describe(path: Path) -> str:
 
 
 def sample(folder: Path) -> Path | None:
-    return next((folder / n for n in _SAMPLES if (folder / n).is_file()), None)
+    return next((folder / n for n in SAMPLES if (folder / n).is_file()), None)
 
 
 def missing_names(folder: Path) -> list[str]:
@@ -165,6 +165,7 @@ def facts(folder: Path) -> dict[str, Any]:
 
 
 __all__ = [
+    "SAMPLES",
     "describe",
     "env_files",
     "facts",
