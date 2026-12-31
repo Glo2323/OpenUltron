@@ -187,6 +187,10 @@ def _step(part: dict[str, Any], workspace: str) -> str:
     )
     if about.lower().startswith(workspace.lower()):
         about = about[len(workspace) :].lstrip("\\/") or "the project folder"
+    # A command can write a whole file: its first line says enough.
+    first = about.strip().split("\n")[0].strip()
+    if first != about.strip() or len(first) > 200:
+        about = f"{first[:200].rstrip()} …"
     return f"{_DOES.get(name, f'Uses {name}')} {about}".strip()
 
 
