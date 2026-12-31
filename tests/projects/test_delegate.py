@@ -2,6 +2,9 @@
 Only the Claude Code program itself is a stand-in."""
 
 import json
+import os
+import subprocess
+import sys
 
 import psutil
 import pytest
@@ -260,3 +263,44 @@ def test_a_claude_code_that_crashes_is_not_ready(claude):
     found = agents.check("claude")
     assert found["installed"] and not found["ready"]
     assert "doesn't start" in found["why"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has the real launcher")
+def test_a_worker_behind_a_launcher(project, db, claude, monkeypatch, tmp_path):
+    """Python in a Windows virtual environment runs as a child of ``python.exe``."""
+    launcher = tmp_path / "python"
+    launcher.write_text(f'#!/bin/sh\n"{sys.executable}" "$@"\nexit $?\n')
+    launcher.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(launcher))
+    claude({"say": "ok", "files": {"calc.py": MUL}}, {"say": "x", "sleep": 60})
+    done = finished(delegate.start(project, "claude", "build", "Add mul"), db)
+    assert done["outcome"] == "Verified"
+
+    second = delegate.start(project, "claude", "build", "Add more")
+    until(lambda: len(claude.calls()) == 2)
+    worker = psutil.Process(
+        default_controller().memory.get_project(second["autonomy_id"]).worker_pid
+    )
+    shell = worker.parent()
+    assert "project_worker" in " ".join(shell.cmdline())
+    delegate.cancel(second)
+    until(lambda: not worker.is_running() and not shell.is_running())
+    assert delegate.state(second)["state"] == "Cancelled"
+
+
+def test_the_worker_may_register_before_whoever_started_it(project, db, claude):
+    memory = default_controller().memory
+    d = delegate.start(project, "claude", "review", "Look")
+    finished(d, db)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        for pid in (child.pid, None):  # first the child, then the one that started it
+            pid, started = processes.identity(pid)
+            memory.acquire_project_worker(
+                d["autonomy_id"], worker_pid=pid, worker_started_at=started,
+                through_launcher=True,
+            )  # fmt: skip
+        assert memory.get_project(d["autonomy_id"]).worker_pid == child.pid
+    finally:
+        child.kill()
+        child.wait()

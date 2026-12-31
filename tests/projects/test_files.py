@@ -10,7 +10,8 @@ from ultron.projects import files, policy
 def test_only_approved_folders(work, tmp_path):
     outside = tmp_path / "other.txt"
     outside.write_text("x")
-    for value in (outside, work / ".." / "other.txt", "/etc/passwd"):
+    system = "C:/Windows/win.ini" if os.name == "nt" else "/etc/passwd"
+    for value in (outside, work / ".." / "other.txt", system):
         with pytest.raises(files.FileError, match="approved"):
             files.locate(value)
     with pytest.raises(files.FileError, match="full path"):

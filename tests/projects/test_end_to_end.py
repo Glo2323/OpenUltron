@@ -80,11 +80,13 @@ def test_claude_review_is_real_tracked_and_told(app, db, claude):
     assert git(app, "status", "--porcelain") == ""
 
 
-def test_monitoring_a_running_program_to_its_end(app, db):
+def test_monitoring_a_running_program_to_its_end(app, db, tmp_path):
     project = registry.register(app)
-    registry.set_command(
-        project, "build", [sys.executable, "-c", "import time; time.sleep(3); 1/0"]
+    go = tmp_path / "go"
+    script = (
+        f"import os,time\nwhile not os.path.exists({str(go)!r}): time.sleep(.05)\n1/0"
     )
+    registry.set_command(project, "build", [sys.executable, "-c", script])
     from ultron.projects import commands
     from ultron.server.project_tools import _start_run
 
@@ -93,6 +95,7 @@ def test_monitoring_a_running_program_to_its_end(app, db):
     now = status.report(registry.find())
     assert now["runs"][0]["pid"] in [p["pid"] for p in now["processes"]]
     assert psutil.pid_exists(now["runs"][0]["pid"])
+    go.touch()
     assert commands.wait(run["id"], 20)["state"] == "failed"
     monitor.Monitor(db).tick()
     assert "failed with code 1" in said()[0]

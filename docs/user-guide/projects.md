@@ -18,8 +18,9 @@ do all of it by talking, by typing, on the **Projects** page or in a terminal.
 3. Projects found there are listed under **Add projects**. Choose **Add** for each one
    you want.
 4. For Claude: install [Claude Code](https://code.claude.com/docs/en/setup), run
-   `claude` once in a terminal and sign in. Ultron uses that sign-in and never sees
+   `claude auth login` in a terminal. Ultron uses that sign-in and never sees
    your password. If Claude isn't on your `PATH`, set `ULTRON_CLAUDE_BIN` to it.
+   In PowerShell, type `claude.cmd auth login`: Windows may block the script version.
 5. Git must be installed. Agents work on a separate copy, which needs a project in Git
    with at least one commit. Without that, an agent changes the project directly,
    after a backup, and Ultron asks you first.
@@ -125,7 +126,7 @@ Add `--no-claude`, `--no-desktop` or `--opencode` to choose the parts.
 
 | You see | Do this |
 |---|---|
-| Claude Code isn't signed in | Run `claude` in a terminal and sign in, then retry the task |
+| Claude Code isn't signed in | Run `claude auth login`, then retry the task |
 | Folder isn't approved | Approve it on the Projects page |
 | Uncommitted changes in the same files | Commit them, then merge again |
 | It conflicts with newer changes | Your project was left as it was. Give the agent the task again |

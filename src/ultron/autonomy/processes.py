@@ -44,6 +44,19 @@ def matches(pid: Any, started_at: Any) -> bool:
         return False
 
 
+def launched(launcher: Any, child: Any) -> bool:
+    """Whether *launcher* is the direct parent of *child*.
+
+    On Windows a virtual environment's ``python.exe`` only starts the real Python,
+    so whoever starts a worker sees one PID and the worker itself another.
+    """
+    try:
+        parent = psutil.Process(int(child)).parent()
+    except (psutil.Error, TypeError, ValueError):
+        return False
+    return parent is not None and parent.pid == int(launcher)
+
+
 def alive(pid: Any, started_at: Any) -> bool:
     """`matches`, with "can't tell" reported as not confirmed alive."""
     try:
@@ -102,4 +115,4 @@ def reap(proc: subprocess.Popen[Any]) -> None:
     threading.Thread(target=proc.wait, daemon=True, name="ultron-reap").start()
 
 
-__all__ = ["alive", "identity", "matches", "reap", "stop_tree"]
+__all__ = ["alive", "identity", "launched", "matches", "reap", "stop_tree"]

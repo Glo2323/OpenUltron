@@ -372,8 +372,13 @@ class TaskMemory:
         *,
         worker_pid: int,
         worker_started_at: float,
+        through_launcher: bool = False,
     ) -> Project:
-        """Record the live worker owning a project across task boundaries."""
+        """Record the live worker owning a project across task boundaries.
+
+        *through_launcher*: the caller starts a worker or is one, so a recorded
+        parent or child of it is the same worker, not a second one.
+        """
         now = _now()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -408,7 +413,17 @@ class TaskMemory:
                             "Could not verify the recorded project worker; refusing "
                             "to start another."
                         ) from exc
-                    if alive:
+                    if (
+                        alive
+                        and through_launcher
+                        and processes.launched(worker_pid, existing_pid)
+                    ):  # the worker itself was faster than whoever started it
+                        self._conn.execute("COMMIT")
+                        return self.get_project(project_id)  # type: ignore[return-value]
+                    if alive and not (
+                        through_launcher
+                        and processes.launched(existing_pid, worker_pid)
+                    ):
                         raise RuntimeError(
                             f"Another worker is already active for project "
                             f"{project_id} (PID {existing_pid})."

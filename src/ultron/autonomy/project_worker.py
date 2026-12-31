@@ -92,6 +92,7 @@ class ProjectWorkerLease:
             self.project_id,
             worker_pid=self.pid,
             worker_started_at=self.started_at,
+            through_launcher=True,
         )
         self._thread = threading.Thread(
             target=self._beat,
@@ -219,8 +220,10 @@ def _detached_popen(
             "env": {**os.environ, "PYTHONUNBUFFERED": "1"},
         }
         if os.name == "nt":
+            # Not DETACHED_PROCESS: a virtual environment's launcher would then open
+            # a console window for the real Python.
             kwargs["creationflags"] = getattr(
-                subprocess, "DETACHED_PROCESS", 0
+                subprocess, "CREATE_NO_WINDOW", 0
             ) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             kwargs["start_new_session"] = True
@@ -431,6 +434,7 @@ class ProjectWorkerController:
                 project.id,
                 worker_pid=pid,
                 worker_started_at=started_at,
+                through_launcher=True,
             )
             lease_acquired = True
             deadline = time.monotonic() + self.startup_wait_seconds
@@ -481,6 +485,9 @@ class ProjectWorkerController:
         if isinstance(proc, subprocess.Popen):
             processes.reap(proc)
         status = self._status(project.id)
+        if status.get("worker_pid"):  # the worker's own, when a launcher started it
+            pid = int(status["worker_pid"])
+            started_at = status.get("worker_started_at") or started_at
         return self._result(
             "start",
             ok=True,
