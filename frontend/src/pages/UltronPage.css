@@ -224,6 +224,7 @@
 .jv-idle .jv-rings{opacity:.12}
 .jv-rings{transition:opacity .4s;opacity:.22}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
+.jv-work{max-width:min(560px,80vw);margin:0;text-align:center;font-size:14px;line-height:1.4;color:var(--text);opacity:.85;overflow-wrap:anywhere}
 .jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
 .jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
 .jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}

@@ -41,6 +41,7 @@ def app():
     a = ultron_desktop.UltronApp.__new__(ultron_desktop.UltronApp)
     a.state = "idle"
     a.mode = ""
+    a.working = ""
     a.icon = Icon()
     return a
 
@@ -60,6 +61,15 @@ def test_the_tooltip_names_the_mode_next_to_what_ultron_is_doing(app):
         app.state = "idle"
         app._retitle()
         assert app.icon.title == f"{ultron_desktop.UltronApp.TIPS['idle']} · {words}"
+
+
+def test_the_tooltip_says_that_he_works_in_the_background(app):
+    app.working = "working"
+    app._retitle()
+    assert app.icon.title == "Ultron: working"
+    app.state = "speaking"  # what he does right now comes first
+    app._retitle()
+    assert app.icon.title == "Ultron: speaking"
 
 
 def test_no_mode_claims_nothing_leaves_the_pc(app):

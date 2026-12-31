@@ -27,6 +27,21 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**Ultron knows your work on claude.ai.** He follows a short status note that Claude keeps in
+a private GitHub repository, so "check the status of my projects" covers that as well.
+
+**Changes go to the right agent.** "In my-app, add a version page" reaches Claude in your own
+words and in the right folder. Ultron says what he really started, takes the project you
+named, and never tells an agent that you approved something when you didn't.
+
+**No made-up answers when the AI model stumbles.** In the middle of a task the small offline
+model used to take over, without tools or results, and invent the rest. Ultron now asks the
+cloud model again, and otherwise says what is unfinished. "Give it to Claude" hands it over.
+
+**A live demo.** "Give me a live demo of my project" starts the app if needed, opens it in the
+browser and tells what it answers. Asking your own app for a page no longer needs a yes,
+and a step you said yes to isn't asked about again for the same request.
+
 **Ultron sees a task through.** "Find the error, fix it and rerun" is one request with one
 approval. He checks, finds the kind of failure, tries what fits, checks again, and only
 then says it works. He goes on after a restart, and if he needs you he says exactly why.
@@ -45,6 +60,12 @@ age, from Google News, or the BBC when that doesn't answer. No key needed.
 `ULTRON_NEWS_REGION` (such as `GB:en`) picks the country. The morning brief uses it too.
 
 ### Fixed
+
+**The status and the transcript follow him to the end.** After his answer the window said
+Standby while he was still working. It now says Working, Waiting or Needs you, with what
+on. Results, reminders and briefs always land in the transcript, also when the desktop
+app speaks them or he is busy, and so does what you say to the desktop app. They are still
+there after a reload. What he says on his own isn't sent to an AI model from there.
 
 **Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the
 microphone, so sentences are recorded and written down by the PC instead, or by Google

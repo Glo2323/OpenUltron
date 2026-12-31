@@ -1,0 +1,223 @@
+"""Show a project working: start it, open it, and tell what it really answers.
+
+Only the app on this PC is asked, only by reading (GET), and only pages that take no
+input. Everything told comes from an answer seen just now.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from ultron.projects import assign, commands, environment, files, secrets, status
+from ultron.projects.store import ProjectStore, default_store
+
+STARTS_IN_S = 25.0
+_MOST_ASKED = 24
+_MOST_SHOWN = 6
+_CODE = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py"}
+_JS_ROUTE = re.compile(r"\.get\(\s*['\"`](/[^'\"`\s]*)['\"`]")
+_PY_ROUTE = re.compile(r"@\w+\.(?:get|route)\(\s*['\"](/[^'\"\s]*)['\"]")
+_MOUNT = re.compile(
+    r"\.use\(\s*['\"`](/[^'\"`\s*:]+)['\"`]|prefix\s*=\s*['\"](/[^'\"\s]+)['\"]"
+)
+_NEEDS_A_VALUE = re.compile(r"[:{<*(\[$]")
+_FIRST = ["/", "/health", "/healthz", "/api/health", "/docs"]
+
+
+def pages_of(folder: Path) -> list[str]:
+    """Addresses the project's own code answers, without the ones that need a value."""
+    routes: dict[str, None] = {}
+    mounts: dict[str, None] = {}
+    for path in files.walk(folder, limit=5000):
+        if path.suffix.lower() not in _CODE or re.search(r"test|spec", path.name, re.I):
+            continue
+        try:
+            if path.stat().st_size > 500_000:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        routes |= dict.fromkeys(
+            (_PY_ROUTE if path.suffix == ".py" else _JS_ROUTE).findall(text)
+        )
+        mounts |= dict.fromkeys(a or b for a, b in _MOUNT.findall(text))
+    found = dict.fromkeys(_FIRST)
+    for mount in ["", *mounts]:
+        for route in routes:
+            page = (mount.rstrip("/") + route).rstrip("/") or "/"
+            if not (_NEEDS_A_VALUE.search(page) or commands.ACTS.search(page)):
+                found[page] = None
+    return list(found)[:_MOST_ASKED]
+
+
+class _StayHere(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN201
+        if urlsplit(newurl).netloc != urlsplit(req.full_url).netloc:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _get(url: str) -> tuple[int, str, str]:
+    """(HTTP status, kind of answer, text); status 0 when nothing answers."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _StayHere)
+    try:
+        with opener.open(url, timeout=4) as reply:
+            kind = reply.headers.get_content_type()
+            if kind == "text/event-stream":
+                return reply.status, kind, ""
+            return reply.status, kind, reply.read(200_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, "", exc.read(20_000).decode("utf-8", "replace")
+    except Exception:  # no answer, half an answer or another protocol
+        return 0, "", ""
+
+
+def _short(value: Any) -> str:
+    if isinstance(value, list):
+        return f"{len(value)} item(s)"
+    if isinstance(value, dict):
+        return "details"
+    if isinstance(value, bool) or value is None:
+        return {True: "yes", False: "no", None: "nothing"}[value]
+    text = " ".join(str(value).split())
+    return text if len(text) <= 40 else f"{text[:40]}…"
+
+
+def _says(kind: str, text: str) -> str:
+    """What an answer holds, in a few words."""
+    if kind == "text/html":
+        title = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+        name = " ".join(html.unescape(title[1]).split())[:80] if title else ""
+        return f"a page called “{name}”" if name else "a page"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return " ".join(text.split())[:80] or "an empty answer"
+    if isinstance(data, dict):
+        return (
+            ", ".join(f"{k}: {_short(v)}" for k, v in list(data.items())[:5])
+            or "an empty answer"
+        )
+    return _short(data)
+
+
+def _why(text: str) -> str:
+    """The reason an error answer gives, when it gives one."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return ""
+    while isinstance(data, dict):
+        data = next(
+            (data[k] for k in ("message", "error", "detail") if data.get(k)), ""
+        )
+    return " ".join(data.split())[:120].rstrip(".") if isinstance(data, str) else ""
+
+
+def _ports(project: dict[str, Any], store: ProjectStore) -> list[int]:
+    found = {p for x in status.processes_in(Path(project["path"])) for p in x["ports"]}
+    for run in commands.live_runs(store, project["id"]):
+        if run["kind"] == "dev":
+            found |= set(assign.ports_of(run))
+    return sorted(found)
+
+
+def _speaks(ports: list[int]) -> list[int]:
+    return [p for p in ports if _get(f"http://localhost:{p}/")[0]]
+
+
+def _start(project: dict[str, Any], store: ProjectStore) -> tuple[list[int], str]:
+    """(ports that answer, why there are none)."""
+    argv = project["commands"].get("dev")
+    if not argv:
+        return [], "It isn't running, and I found no command that starts it."
+    argv, _ = environment.runnable(argv, Path(project["path"]))
+    run = commands.start(
+        argv, Path(project["path"]), project_id=project["id"], kind="dev", timeout=0
+    )
+    end = time.time() + STARTS_IN_S
+    while time.time() < end:
+        time.sleep(0.5)
+        run = commands.refresh(run, store)
+        if run["state"] not in commands.LIVE:
+            break
+        if ports := _speaks(_ports(project, store)):
+            return ports, ""
+    last = [x for x in commands.output(run, 2000).splitlines() if x.strip()][-1:]
+    why = f" Its last line: {last[0][:200]}" if last else ""
+    return [], f"I started it, but it doesn't answer.{why}"
+
+
+def show(
+    project: dict[str, Any], store: ProjectStore | None = None, *, look: bool = True
+) -> str:
+    """Give a demo. *look*: open it in the browser on this PC."""
+    store = store or default_store()
+    name, folder = project["name"], Path(project["path"])
+    ports, started = _speaks(_ports(project, store)), False
+    if not ports:
+        ports, why = _start(project, store)
+        started = True
+        if not ports:
+            return (
+                f"I can't show {name} yet. {why} Say find the error in {name} and fix "
+                "it, and I'll get it running first."
+            )
+    seen: list[tuple[str, str, str]] = []  # address, kind, what it says
+    locked: list[str] = []
+    broken: list[str] = []
+    pages = pages_of(folder)
+    for port in ports[:3]:
+        for page in pages:
+            code, kind, text = _get(f"http://localhost:{port}{page}")
+            address = f"http://localhost:{port}{page}"
+            if 200 <= code < 300 and kind:
+                seen.append((address, kind, _says(kind, text)))
+            elif code in (401, 403):
+                locked.append(page)
+            elif code >= 500:
+                why = _why(text)
+                broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
+    said = [f"{name} is live{', I just started it' if started else ''}."]
+    # A page made for people first, then the richest answer.
+    screens = [s for s in seen if s[1] == "text/html"]
+    best = (screens or [s for s in seen if "health" not in s[0]] or seen)[:1]
+    if best and look:
+        opened = False
+        try:
+            opened = webbrowser.open(best[0][0])
+        except webbrowser.Error:
+            pass
+        said.append(
+            f"I opened {best[0][0]} in the browser on this PC."
+            if opened
+            else f"Open {best[0][0]} to see it."
+        )
+    if seen and not screens:
+        said.append(
+            "It has no screens of its own: it answers other programs with data."
+        )
+    if seen:
+        parts = [
+            f"{urlsplit(a).path} gives {what}" for a, _, what in seen[:_MOST_SHOWN]
+        ]
+        said.append(f"What I saw just now: {'; '.join(parts)}.")
+    else:
+        said.append(f"It answers on port {ports[0]}, but I found no page to show.")
+    if locked:
+        said.append(f"These want a sign-in: {', '.join(locked[:4])}.")
+    if broken:
+        said.append(f"These fail: {', '.join(broken[:4])}. I can find out why.")
+    return secrets.hide(" ".join(said))
+
+
+__all__ = ["pages_of", "show"]

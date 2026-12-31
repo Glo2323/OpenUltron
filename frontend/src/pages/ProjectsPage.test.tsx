@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ago, call, checkText, type Card, type Job, type Run, type Task } from '../lib/projects';
-import { AssignmentCard, GitHubNews, JobCard, ProjectCard, TaskCard } from './ProjectsPage';
+import { AssignmentCard, GitHubNews, JobCard, OnClaude, ProjectCard, TaskCard } from './ProjectsPage';
 
 const fetched = vi.hoisted(() => vi.fn());
 vi.mock('../lib/api', () => ({ apiFetch: fetched }));
@@ -45,6 +45,17 @@ describe('Projects page', () => {
   it('marks a finding that points at nothing', () => {
     const html = show({ findings: [{ file: 'x.py', line: 1, severity: 'high', problem: 'p', fix: '', located: false }] });
     expect(html).toContain('that place doesn’t exist');
+  });
+
+  it('shows the note from claude.ai with what waits for the user', () => {
+    const note = {
+      written: Date.now() / 1000, why: '',
+      projects: [{ name: 'OpenUltron', jobs: [{ title: 'Fix it', state: 'needs_you', now: 'Built.', needs: 'Merge it.', updated: 0 }] }],
+    };
+    const html = renderToStaticMarkup(<OnClaude found={{ repo: 'me/status', aloud: true, note }} act={vi.fn()} busy={false} />);
+    expect(html).toContain('Fix it: Waiting for you. Built.');
+    expect(html).toContain('Needs you: Merge it.');
+    expect(renderToStaticMarkup(<OnClaude found={{ repo: '', aloud: false, note: null }} act={vi.fn()} busy={false} />)).toContain('Follow this note');
   });
 
   it('asks for a grade when a job has ended, and not before', () => {

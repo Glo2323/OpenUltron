@@ -1509,6 +1509,11 @@ class UltronApp:
         "cloud": "cloud",
         "none": "no brain (see desktop.log)",
     }
+    WORK = {
+        "working": "Ultron: working",
+        "needs_you": "Ultron: needs you",
+        "waiting": "Ultron: waiting to go on",
+    }
     TIPS = {
         "idle": 'Ultron: say "Ultron"',
         "follow": "Ultron: listening for your follow-up",
@@ -1528,6 +1533,7 @@ class UltronApp:
         self.brain = Brain(self.mouth)
         self.ears = Ears(self)
         self.hud_listening = False
+        self.working = ""  # what he does in the background ("" = nothing)
         self.pilot = ""  # Pilot mode's status while it is on ("" = off)
         self.pilot_info = {"step": 0, "since": 0.0, "took": 0.0}
         self.conversing = False
@@ -1562,6 +1568,8 @@ class UltronApp:
         if self.icon is None:
             return
         tip = self.TIPS.get(self.state or "starting", "Ultron")
+        if self.working and self.state == "idle":
+            tip = self.WORK[self.working]
         word = self.MODES.get(self.mode)
         self.icon.title = f"{tip} · {word}" if word else tip
 
@@ -1586,6 +1594,10 @@ class UltronApp:
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
+                work = (d.get("working") or {}).get("state", "")
+                if work != self.working and (not work or work in self.WORK):
+                    self.working = work
+                    self._retitle()
                 vision = bool(d.get("vision_on"))
                 float_hud(vision and bool(d.get("vision_mini")))
                 self.pilot = (

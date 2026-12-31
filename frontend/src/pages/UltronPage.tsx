@@ -16,6 +16,7 @@ import { SupportBill } from '../components/SupportBill';
 import { billDue, billShown, loadBill, type Bill } from '../lib/supportStats';
 import { finishedPauseMs, firstClause, oneAtATime, onlyEnglish, ringSlice, soundsFinished, sttLanguage, toWav16k, type Ring } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
+import { addLines, statusWord, withPast, type Line, type ServerLine, type Work } from '../lib/transcript';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
 import { NeuralOrb } from '../lib/neuralOrb';
@@ -57,7 +58,6 @@ const INSTAGRAM = 'mrashwathama';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = 'orb' | 'humanoid';
-type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 type Learned = { id: number; kind: 'preference' | 'fact' | 'lesson'; text: string; source: string; ts: number };
 
 const ACCENTS = {
@@ -402,10 +402,10 @@ export function UltronPage() {
     if (onPhone()) setLinkState(ok ? 'synced' : 'standalone');
     // Shared chat: show where you left off (on the PC or the phone), and remember it.
     const past = await fetchHistory();
-    setLog((l) => (l.length ? l : past.map((e) => ({ role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined }))));
+    setLog((l) => withPast(l, past.map((e) => ({ id: e.id, role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined }))));
     const fresh = Number(localStorage.getItem(FRESH_KEY) || 0); // "new conversation"
     if (!historyRef.current.length)
-      historyRef.current = past.filter((e) => e.ts > fresh).slice(-10).map((e) => ({ role: e.role === 'ultron' ? 'assistant' : 'user', content: e.text }));
+      historyRef.current = past.filter((e) => e.ts > fresh && e.kind !== 'event').slice(-10).map((e) => ({ role: e.role === 'ultron' ? 'assistant' : 'user', content: e.text }));
     return ok;
   }, []);
   useEffect(() => {
@@ -793,6 +793,8 @@ export function UltronPage() {
     setPhase(p);
   }, []);
 
+  /** What he does in the background, after his answer. */
+  const [work, setWork] = useState<Work | null>(null);
   const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
 
   // ---------------------------------------------------------------- recording
@@ -1529,13 +1531,14 @@ export function UltronPage() {
     [go, orbBeat, playBrowser, playKokoro, relink, resume, say],
   );
 
-  /** Speak a server event (fired reminder, morning brief) without asking the model. */
+  /** Speak a server event (fired reminder, morning brief) without asking the model.
+   *  *shownAlready*: the transcript has it. */
   const announce = useCallback(
-    async (text: string) => {
+    async (text: string, shownAlready = false) => {
       const runId = ++runIdRef.current;
       const s = settingsRef.current;
       const shown = cleanForSpeech(text, s.creator);
-      say({ role: 'ultron', text: shown });
+      if (!shownAlready) say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
       for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
@@ -1554,6 +1557,8 @@ export function UltronPage() {
     [go, playBrowser, playKokoro, resume, say],
   );
 
+  const linesSince = useRef(0); // the PC's clock at the last poll
+  const toSayRef = useRef<string[]>([]);
   // Reminders and the morning brief. While this page is listening it speaks
   // them and the background desktop app keeps its mic off (no double answers).
   useEffect(() => {
@@ -1563,7 +1568,8 @@ export function UltronPage() {
       const listening = hudListening(!!streamRef.current || tourRef.current !== null);
       // The web app: while it is on screen, the PC sends this phone no notifications.
       const visible = onWebPhone() ? `&visible=${document.hidden ? 0 : 1}` : '';
-      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}${visible}`, { headers: authHeaders(), keepalive: document.hidden })
+      const since = linesSince.current ? `&since=${linesSince.current}` : '';
+      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}${visible}${since}`, { headers: authHeaders(), keepalive: document.hidden })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
@@ -1578,13 +1584,20 @@ export function UltronPage() {
           // (the PC never opens the phone's camera: the phone hears its own commands)
           if (!onPhone() && visionSeen.current >= 0 && va > visionSeen.current) setVision(!!d?.vision_on);
           visionSeen.current = va;
+          setWork(d?.working ?? null);
+          // Whatever he said, here or through the desktop app, belongs in the transcript.
+          const events: ServerLine[] = (d?.events ?? []).map((e: ServerLine) => ({ ...e, role: 'ultron', kind: 'event' }));
+          const lines: ServerLine[] = [...events, ...(d?.lines ?? [])].sort((a, b) => a.ts - b.ts);
+          linesSince.current = d?.now ?? linesSince.current;
+          const creator = settingsRef.current.creator;
+          setLog((l) => addLines(l, lines.map((e) => ({ id: e.id, role: e.role, text: e.role === 'ultron' ? cleanForSpeech(e.text, creator) : e.text })), abortRef.current !== null));
           for (const note of d?.notes ?? []) say({ role: 'system', text: note });
-          for (const ev of d?.events ?? []) {
-            if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
-            else say({ role: 'system', text: ev.text });
-          }
+          // Said as soon as he is free; until then it waits here.
+          toSayRef.current.push(...events.map((e) => e.text));
+          if (toSayRef.current.length && (phaseRef.current === 'idle' || phaseRef.current === 'listening'))
+            void announce(toSayRef.current.splice(0).join(' '), true);
         })
-        .catch(() => undefined);
+        .catch(() => setWork(null)); // no answer, so nothing is known to be going on
     };
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
@@ -2051,17 +2064,15 @@ export function UltronPage() {
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
-  const statusText = {
-    idle: 'Standby',
-    listening:
-      settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
-        : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
-  }[phase];
+  const statusText = statusWord(
+    phase,
+    settings.wakeWord && now.getTime() >= awakeUntil
+      ? 'Listening for “Ultron”'
+      : settings.wakeWord
+        ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
+        : 'Listening',
+    work,
+  );
 
   return (
     <div
@@ -2105,6 +2116,7 @@ export function UltronPage() {
           linked={link === 'synced'}
           local={local}
           log={log}
+          work={link === 'synced' ? work : null}
           heard={heardLive}
           callMe={settings.callMe}
           look={look}
@@ -2304,6 +2316,7 @@ export function UltronPage() {
             <span className="jv-dot" />
             {statusText}
           </div>
+          {work && <p className="jv-work" role="status">{work.text}</p>}
           <div className="jv-mode-pills">
             {!onPhone() && (
               <Tip text="Hands-free mode: start listening automatically without pressing Space.">
@@ -2393,11 +2406,12 @@ export function UltronPage() {
         <aside className={`jv-panel jv-now ${folded.now ? 'jv-folded' : ''}`} aria-label="Voice state and persisted work" aria-live="polite">
           <button className="jv-fold" onClick={() => fold('now')} aria-expanded={!folded.now}>
             <h2>Now</h2>
-            <span className="jv-sum"><span className={`jv-pulse jv-pulse-${phase}`} />Voice · {statusText}</span>
+            <span className="jv-sum"><span className={`jv-pulse jv-pulse-${phase}`} />Voice · {statusText}{work && phase !== 'idle' ? ` · ${statusWord('idle', '', work)}` : ''}</span>
             <ChevronDown className="jv-chev" size={16} aria-hidden />
           </button>
           <div className="jv-body" inert={folded.now}>
           <div>
+            {work && <p className="jv-activity"><b>{statusWord('idle', '', work)}</b> {work.text}</p>}
             {stats?.activity && <p className="jv-activity">{stats.activity}</p>}
             {stats?.active_projects ? (
               stats.active_projects.length ? (
@@ -2420,9 +2434,11 @@ export function UltronPage() {
                   </p>
                 ))
               ) : (
-                <p className="jv-hint">
-                  No active project worker is verified running right now.
-                </p>
+                !work && (
+                  <p className="jv-hint">
+                    No active project worker is verified running right now.
+                  </p>
+                )
               )
             ) : (
               stats?.autonomy?.project && (

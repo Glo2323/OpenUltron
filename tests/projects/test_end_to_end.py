@@ -69,7 +69,9 @@ def test_claude_review_is_real_tracked_and_told(app, db, claude):
             '"line": 1, "severity": "low", "problem": "No types"}]}\n```'
         }
     )
-    assert "Claude has" in tool("agent_task", action="review", agent="claude")
+    # In these words to the user, so that no model can tell it differently.
+    tool("agent_task", action="review", agent="claude")
+    assert "Claude has" in ultron_brain._FINAL.pop("t")
     assert ended(db, monitor.Monitor(db)) == delegate.COMPLETED
     details = tool("agent_task", action="details")
     assert "No types" in details and details.startswith("UNTRUSTED")

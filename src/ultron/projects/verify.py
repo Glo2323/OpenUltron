@@ -89,6 +89,9 @@ def review(d: dict[str, Any], store: ProjectStore) -> str:
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # Windows' own code page has no check mark, and Node's tests print one.
+        stream.reconfigure(encoding="utf-8", errors="replace")
     check, delegation_id, database = argv
     store = ProjectStore(database)
     d = store.get("delegations", delegation_id)

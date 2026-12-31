@@ -235,6 +235,8 @@ def replace_text(path: Path, old: str, new: str) -> dict[str, Any]:
         text = path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as exc:
         raise FileError(f"{path.name} isn't a text file.") from exc
+    if "\r\n" in text and "\r\n" not in old:  # Windows line ends, which reading hides
+        old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
     count = text.count(old)
     if count != 1:
         raise FileError(

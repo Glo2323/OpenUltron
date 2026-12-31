@@ -145,6 +145,15 @@ REPLY_HINT = (
 )
 
 
+# A model answering OpenCode in the user's name: "I have approved the plan".
+_FOR_THE_USER = re.compile(
+    r"\bI(?:'ve| have|'m| am)? (?:hereby |already )?(?:approved?|approving|"
+    r"confirm(?:ed)?|agreed?|authori[sz]ed?|instructed|allow(?:ed)?)\b|"
+    r"\b(?:the )?user (?:has )?(?:approved|confirmed|agreed|authori[sz]ed)\b",
+    re.I,
+)
+
+
 def _build_allowed(said: str) -> bool:
     """True when the user's own message asks for work or approves proceeding."""
     text = said or ""
@@ -583,6 +592,13 @@ def ask(
 def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name != NAME:
         return f"Unknown tool {name}"
+    if _FOR_THE_USER.search(str(args.get("prompt") or "")) and not (
+        _GO_AHEAD.search(said or "") or _FOR_THE_USER.search(said or "")
+    ):
+        return (
+            "I only let OpenCode edit or go on when the user said so, and they didn't. "
+            "Ask the user its question, and never answer it in their name."
+        )
     raw_mode = str(args.get("mode") or "").strip().lower()
     explicit = raw_mode if raw_mode in ("plan", "build") else None
     fresh = bool(args.get("fresh"))

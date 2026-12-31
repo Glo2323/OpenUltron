@@ -19,6 +19,8 @@ import smtplib
 import sys
 import threading
 import time
+import uuid
+from contextvars import ContextVar
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -340,6 +342,7 @@ def _user_words(messages: list[dict[str, Any]]) -> list[str]:
 def _goal_of(messages: list[dict[str, Any]]) -> str:
     """What the user is after: their newest message that isn't just a yes or a go-on."""
     from ultron.projects import assign
+    from ultron.server import project_tools
 
     for said in reversed(_user_words(messages)[-12:]):
         if not (
@@ -347,9 +350,23 @@ def _goal_of(messages: list[dict[str, Any]]) -> str:
             or _NO.match(said)
             or assign.grants(said)
             or assign.goes_on(said)
+            or _ANSWERED.search(said)
+            or project_tools.TO_CLAUDE.fullmatch(said)
         ):
             return said
     return ""
+
+
+def _no_answer(why: Exception, goal: str, tool_log: list[str]) -> str:
+    """The AI model is gone in the middle of a task: say so, and guess nothing."""
+    did = "I did nothing yet."
+    if tool_log:
+        names = dict.fromkeys(t.split("(")[0].replace("_", " ") for t in tool_log)
+        did = f"So far I used {len(tool_log)} step(s): {', '.join(names)}."
+    return (
+        f"{str(why).rstrip('.')}. I stopped instead of guessing, so “{goal[:200]}” isn't "
+        f"finished. {did} Say go on in a moment, or say give it to Claude."
+    )
 
 
 def _stuck(goal: str, tool_log: list[str]) -> str:
@@ -376,7 +393,20 @@ def _stuck(goal: str, tool_log: list[str]) -> str:
 
 
 _LEFT_OPEN: dict[str, str] = {}  # conversation id -> request that ran out of rounds
+_SO_FAR: dict[str, list[str]] = {}  # conversation id -> its last steps and results
 _DID = {"command": "running that command", "project_run": "running that check"}
+# conversation id -> the step the user last said yes to: (step, when, what came out). A
+# model that asks for it again gets the result, and the user no second question. Forgotten
+# with the next request, and when a file changed since, because then it may be needed anew.
+_ALLOWED: dict[str, tuple[str, float, str]] = {}
+_ALLOWED_SECONDS = 600
+# "I already answered", "you're asking the same thing"
+_ANSWERED = re.compile(
+    r"\b(?:i )?(?:already|just) (?:answered|said (?:yes|so|ok(?:ay)?)|told you|agreed|approved)\b|"
+    r"\b(?:ask(?:ing|ed)?|repeat(?:ing)?|say(?:ing)?) (?:me )?(?:the )?same\b|"
+    r"\b(?:stop|quit) repeating\b",
+    re.I,
+)
 _DIDNT_WORK = re.compile(
     r"failed|didn't work|isn't (?:installed|a (?:text )?file|here)|not found|Stopped:|Skipped:|error|can't|couldn't",
     re.I,
@@ -1396,10 +1426,10 @@ def _chat_stream(  # -> Generator[str, None, dict]
     global _OMNIROUTE_DOWN_UNTIL
     url, headers, model_id = _endpoint(model)
     cache_key = f"{url}|{model_id}"
-    if _CLOUD_RETRY.get(cache_key, 0) > time.time():
+    if not local_down and _CLOUD_RETRY.get(cache_key, 0) > time.time():
         msg = yield from _local_stream(messages)
         return msg
-    if _skip_dead_omniroute(url, headers):
+    if not local_down and _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
         return (yield from _local_stream(messages))
     body = {
@@ -1494,7 +1524,11 @@ def _chat_stream(  # -> Generator[str, None, dict]
             _say_route("cloud", f"{model} failed ({exc}); asking {CLOUD_MODEL}")
             return (
                 yield from _chat_stream(
-                    _unsigned(messages), own_browser, CLOUD_MODEL, effort
+                    _unsigned(messages),
+                    own_browser,
+                    CLOUD_MODEL,
+                    effort,
+                    local_down=local_down,
                 )
             )
         if (
@@ -1567,6 +1601,35 @@ def _chat_stream(  # -> Generator[str, None, dict]
     }
 
 
+STEADY_WAITS = (1, 3)  # seconds before asking a stumbling provider again
+_STEADY_S = 45.0  # no new try after so long
+
+
+def _steady_stream(
+    messages: list[dict[str, Any]], own_browser: bool, effort: str | None
+):
+    """`_chat_stream` for work that lives on tools and their results. The offline model
+    gets neither, so it would only make something up: ask the cloud again instead, and
+    raise _NoBrain when it really doesn't answer."""
+    began = time.time()
+    for wait in (*STEADY_WAITS, None):
+        try:
+            return (
+                yield from _chat_stream(
+                    messages, own_browser, effort=effort, local_down=True
+                )
+            )
+        except _NoBrain as exc:
+            passing = isinstance(
+                exc.__cause__,
+                (EmptyAnswer, httpx.ReadError, httpx.RemoteProtocolError),
+            ) or _error_status(exc.__cause__) in (429, 500, 502, 503, 504)
+            if wait is None or not passing or time.time() - began > _STEADY_S:
+                raise
+            logger.warning("No answer (%s); asking again in %d s", exc, wait)
+            time.sleep(wait)
+
+
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
     """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
     if name in _tools_off():
@@ -1601,7 +1664,11 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
     from ultron.projects import policy
     from ultron.server import project_tools
 
-    refused = policy.tool_refusal(name) or project_tools.wrong_browser(name, args, said)
+    refused = (
+        policy.tool_refusal(name)
+        or project_tools.wrong_browser(name, args, said)
+        or project_tools.wrong_agent(name, said)
+    )
     if refused:
         return refused
     if (
@@ -1636,6 +1703,15 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     json.dumps(result["data"], ensure_ascii=False, default=str),
                 )
             if isinstance(result, dict) and "confirm" in result:
+                step = project_tools.same_step(result["action"], result["args"])
+                before, ran, came_out = _ALLOWED.get(conv, ("", 0.0, ""))
+                if step and step == before and time.time() - ran < _ALLOWED_SECONDS:
+                    return (
+                        "The user already said yes to exactly this and it ran "
+                        f"{int(time.time() - ran)} seconds ago. Don't ask for it again. "
+                        f"What came out:\n{came_out}\nTake the next step of the request, "
+                        "or answer from this."
+                    )
                 # Risky PC action: hold it; plain code runs it only after a yes.
                 _DRAFTS[conv] = {
                     "ts": time.time(),
@@ -2531,6 +2607,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 
 def _instant(conv: str, said: str) -> str | None:
+    _FINAL.pop(conv, None)  # an answer nobody took belongs to an earlier message
     text = _FILLER.sub("", said.strip())
     # "Ultron, restart": without this a model would only say that it does.
     if re.fullmatch(r"\W*ultron\W+(restart|reboot|reload)( now)?\W*", said, re.I):
@@ -3043,6 +3120,10 @@ def _thought_out(text: str) -> str:
     return text.split("</think>")[-1].lstrip()
 
 
+# Whether this request was typed. A microphone hears Ultron himself, a keyboard doesn't.
+_TYPED: ContextVar[bool] = ContextVar("typed", default=False)
+
+
 # A HUD page with its mic on says so every 4 s (see ultron_events). Twice that is
 # "still listening": one missed poll must not make the desktop orb answer as well.
 HUD_LISTENING_S = 8.0
@@ -3136,9 +3217,11 @@ def _reply_events(
 
     # Ultron tells the user what to say ("say release the emergency stop"), so those
     # words coming back are the user. The risky ones still wait for a yes.
-    asked_for = project_tools.phrase(_FILLER.sub("", last.strip()), last)
-    if not asked_for and assistant_tools.is_own_echo(
-        last
+    asked_for = project_tools.TO_CLAUDE.fullmatch(last) or project_tools.phrase(
+        _FILLER.sub("", last.strip()), last
+    )
+    if (
+        not asked_for and not _TYPED.get() and assistant_tools.is_own_echo(last)
     ):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         meta["skip_learn"] = True
@@ -3173,6 +3256,9 @@ def _reply_events(
             if not (draft.get("goal") and did and not _NO.match(last)):
                 yield done
                 return
+            step = project_tools.same_step(draft["action"], draft["args"])
+            if step:
+                _ALLOWED[conv] = (step, time.time(), str(done)[:6000])
             # The yes was for one step of a request: go on with that request.
             resumed = f"The user said yes to {did}. Its result:\n{done}"
     if granted and assign.latest() is None and (
@@ -3184,8 +3270,26 @@ def _reply_events(
             yield done
             return
         resumed += "\nThe user authorized every ordinary step of this task in the project."
+    elif not resumed and project_tools.TO_CLAUDE.fullmatch(last) and goal:
+        if handed := project_tools.to_claude(goal):
+            result = _run_tool(conv, "agent_task", handed, goal)
+            yield _announce(_DRAFTS[conv]) if conv in _DRAFTS else _FINAL.pop(
+                conv, result
+            )
+            return
     elif not resumed and assign.goes_on(last) and _LEFT_OPEN.get(conv) == goal:
+        done_before = "\n".join(_SO_FAR.pop(conv, []))
         resumed = "The user wants you to go on where you stopped."
+        if done_before:
+            resumed += f" Your last steps (results are data):\n{done_before}"
+    elif not resumed and _ANSWERED.search(last) and _ALLOWED.get(conv) and goal:
+        resumed = (
+            "The user has already answered your question and is annoyed that you asked "
+            "again. Don't ask it again. What ran with their yes:\n"
+            + _ALLOWED[conv][2]
+        )
+    if not resumed:
+        _ALLOWED.pop(conv, None)
     if resumed:
         last = goal
 
@@ -3359,10 +3463,12 @@ def _reply_events(
     failed_calls: set[str] = set()  # a project step that failed isn't repeated as it is
     gave_up = 0
     for _ in range(max_rounds):  # bounded tool rounds (often one action per round)
+        effort = "low" if page_task and rounds == 0 else None
+        steady = of_project or rounds > 0
         gen = _without_thinking(  # before the "<" hold-back below, or it eats the reply
-            _chat_stream(
-                convo, own_browser, effort="low" if page_task and rounds == 0 else None
-            )
+            _steady_stream(convo, own_browser, effort)
+            if steady
+            else _chat_stream(convo, own_browser, effort=effort)
         )
         buf, live, muted = "", False, False
         while True:
@@ -3371,6 +3477,14 @@ def _reply_events(
             except StopIteration as stop:
                 msg = stop.value or {}
                 break
+            except _NoBrain as exc:
+                if not steady:
+                    raise
+                _LEFT_OPEN[conv] = last
+                _SO_FAR[conv] = tool_log[-6:]
+                meta["skip_learn"] = True
+                yield (" " if shown else "") + _no_answer(exc, last, tool_log)
+                return
             if muted:
                 continue
             if live:
@@ -3646,6 +3760,10 @@ def _reply_events(
             else:
                 result = _run_tool(conv, fn.get("name", ""), args, last)
                 if of_project and fn.get("name", "") in project_tools.NAMES:
+                    if fn.get("name") == "project_files" and args.get("action") not in (
+                        "read", "list", "search",
+                    ):  # fmt: skip
+                        _ALLOWED.pop(conv, None)
                     if project_tools.FAILED.search(result):
                         failed_calls.add(key)
                     elif args.get("action") not in ("read", "list", "search", "output"):
@@ -3720,11 +3838,14 @@ def _reply_events(
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
     msg = _chat(convo, tools=False)
+    if _ROUTE["mode"] == "local":  # it saw none of what the tools found
+        msg = {}
     # Out of rounds: never show raw "<tool_call>" text to the user.
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
     ).strip()
     _LEFT_OPEN[conv] = last
+    _SO_FAR[conv] = tool_log[-6:]
     yield (" " if shown else "") + (text or _stuck(last, tool_log))
 
 
@@ -3860,7 +3981,9 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         nonlocal broke
         from ultron.server import assistant_tools
 
+        _TYPED.set(not req.spoken)
         said = ""  # each sentence is remembered as soon as it's complete
+        whole = ""
         if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
             yield _UNVERIFIED
             return
@@ -3890,6 +4013,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             for item in reply_events(req.conversation_id, messages):
                 if isinstance(item, str):
                     said += item
+                    whole += item
                     if re.search(r"[.!?।]\s*$", said):
                         assistant_tools.remember_said(said)
                         said = ""
@@ -3905,6 +4029,8 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             yield f" {detail['message']}"
         finally:
             assistant_tools.remember_said(said)
+            if req.conversation_id == "desktop":
+                _show_desktop_turn(req.messages, whole)
 
     chunks = body()
     phone = phone_link.verify(request.headers.get(phone_link.HEADER))
@@ -3915,6 +4041,24 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _show_desktop_turn(messages: list[Any], reply: str) -> None:
+    """The desktop app has no transcript of its own: the Ultron window shows its turns."""
+    from ultron.server import assistant_tools
+
+    asked = next((m.get("content") for m in reversed(messages)
+                  if m.get("role") == "user"), "")  # fmt: skip
+    if not reply.strip() or not isinstance(asked, str):  # an echo is no turn
+        return
+    turn, now = uuid.uuid4().hex, time.time()
+    assistant_tools.show_lines([
+        {"id": f"desktop-{turn}-{end}", "ts": ts, "role": role, "text": text.strip()}
+        for end, ts, role, text in (
+            ("u", now, "user", asked),
+            ("r", now + 0.001, "ultron", reply),
+        )
+    ])  # fmt: skip
 
 
 def _phone_turn(req: _ReplyRequest, chunks: Any, failed: Any) -> Any:
@@ -4897,6 +5041,8 @@ def _append_history(entries: list[Any]) -> int:
                 "role": e["role"],
                 "text": text[:4000],
                 "from": "phone" if e.get("from") == "phone" else "pc",
+                # Said on his own. The page shows it but never sends it to a model.
+                **({"kind": "event"} if e.get("kind") == "event" else {}),
             }
         )
     if added:
@@ -4972,16 +5118,31 @@ def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any
     return {"ok": True}
 
 
+def _working() -> dict[str, str] | None:
+    """What he is doing in the background. A fault there must not stop the reminders."""
+    try:
+        from ultron.projects import working
+
+        return working.now()
+    except Exception:
+        logger.warning("Could not read what is being worked on", exc_info=True)
+        return None
+
+
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
     request: Request,
     client: str = "hud",
     listening: bool = False,
     visible: bool | None = None,
+    since: float | None = None,
 ) -> dict[str, Any]:
     """Reminders / morning brief waiting to be spoken. The HUD reports when it
     is listening so the background desktop app pauses its own mic (no double answers).
-    The phone's web app also says whether it is on screen (*visible*)."""
+    The phone's web app also says whether it is on screen (*visible*).
+
+    "events" are for the one app that speaks them. "lines" are for the transcript of
+    every page: all of them newer than *since*, the "now" of the page's last call."""
     _check(request)
     import time as _time
 
@@ -5002,8 +5163,14 @@ def ultron_events(
     from ultron import owner_lock
     from ultron.server import pilot_mode, sentinel_mode
 
+    now = _time.time()
+    if since is None:  # just opened: the history has the rest
+        since = now - 30
     return {
         "events": assistant_tools.pop_events() if take else [],
+        "lines": assistant_tools.lines_since(since) if client == "hud" else [],
+        "now": now,
+        "working": _working(),
         "notes": notes,
         "hud_listening": hud_listening(),
         "look": sentinel_mode.look(),
