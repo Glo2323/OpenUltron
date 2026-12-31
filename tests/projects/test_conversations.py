@@ -67,7 +67,34 @@ def test_the_chat_never_carries_the_words(talk):
     assert "t" not in ultron_brain._FINAL
 
 
-def test_a_long_one_is_read_from_its_end(talk, monkeypatch):
-    monkeypatch.setattr(conversations, "TAIL_BYTES", 400)
-    found = conversations.recent(conversations.Path(talk["path"]))
-    assert "Which database" not in json.dumps(found)
+@pytest.mark.parametrize("chunk", [1, 7, 64, 100_000])
+def test_a_long_one_is_read_from_its_end(talk, monkeypatch, chunk):
+    folder = conversations.Path(talk["path"])
+    whole = conversations.recent(folder)
+    monkeypatch.setattr(conversations, "CHUNK_BYTES", chunk)
+    assert conversations.recent(folder) == whole
+    path = conversations._files(folder)[0]
+    lines = list(conversations._lines_from_end(path))
+    assert lines == path.read_bytes().split(b"\n")[::-1]
+    assert [s["who"] for s in conversations.recent(folder, 1)["said"]] == ["claude"]
+
+
+def test_words_after_a_huge_line_and_passed_on_from_a_chat(talk):
+    path = conversations._files(conversations.Path(talk["path"]))[0]
+    wake = (
+        '<wake reason="mention"><message from="human" trust="principal" id="1">Is it '
+        'done &amp; tested?</message><message from="agent" trust="relay">no</message>'
+        "</wake>"
+    )
+    records = [
+        wake,
+        "<relay>another program</relay>",
+        '<pasted_content id="x">my error</pasted_content>',
+        [{"type": "image", "source": "A" * 4_000_000}],
+    ]
+    with path.open("a", encoding="utf-8") as f:
+        for content in records:
+            item = {"type": "user", "message": {"content": content}}
+            f.write("\n" + json.dumps(item))
+    said = conversations.recent(conversations.Path(talk["path"]))["said"]
+    assert [s["text"] for s in said[-2:]] == ["Is it done & tested?", "my error"]

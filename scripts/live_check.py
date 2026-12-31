@@ -290,6 +290,8 @@ def main() -> int:
         print(f"\nThe logs are in {ROOT}")
     else:
         shutil.rmtree(ROOT, ignore_errors=True)
+        if ROOT.exists():  # Windows keeps files that are still open
+            print(f"\nSome test files are left. You can delete {ROOT}")
     print(f"\n{len(RESULTS) - failed} passed, {failed} failed.")
     return 1 if failed else 0
 

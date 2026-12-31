@@ -11,15 +11,19 @@ PC, so they can't be read here.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from ultron.projects import policy
 
-TAIL_BYTES = 3_000_000  # a long conversation can be tens of megabytes
+# Read from the end, in pieces. One pasted picture is a line of megabytes, so the last
+# words can be far from the end of the file.
+CHUNK_BYTES = 1_000_000
+MOST_BYTES = 150_000_000
 _NOT_WORDS = re.compile(
     r"<(system-reminder|command-\w+|local-command-\w+|task-notification|ide_\w+)\b"
     r".*?</\1>",
@@ -47,12 +51,24 @@ def _files(project: Path) -> list[Path]:
     return [path for _, path in sorted(found, reverse=True)]
 
 
-def _tail(path: Path) -> list[str]:
+def _lines_from_end(path: Path) -> Iterator[bytes]:
+    """The whole lines of a file, the last one first."""
     with path.open("rb") as f:
-        size = f.seek(0, 2)
-        f.seek(max(0, size - TAIL_BYTES))
-        lines = f.read().decode("utf-8", errors="replace").splitlines()
-    return lines[1:] if size > TAIL_BYTES else lines  # the first may be cut
+        at = f.seek(0, 2)
+        stop = max(0, at - MOST_BYTES)
+        pieces: list[bytes] = []  # of the line whose start isn't read yet, last first
+        while at > stop:
+            size = min(CHUNK_BYTES, at - stop)
+            at -= size
+            f.seek(at)
+            first, *rest = f.read(size).split(b"\n")
+            if rest:
+                yield b"".join([rest.pop(), *reversed(pieces)])
+                yield from reversed(rest)
+                pieces = []
+            pieces.append(first)
+        if at == 0:
+            yield b"".join(reversed(pieces))
 
 
 def _words(content: Any) -> str:
@@ -67,6 +83,22 @@ def _words(content: Any) -> str:
     )
 
 
+_CHAT = re.compile(r"<message\b(?P<about>[^>]*)>(?P<text>.*?)</message>", re.S)
+
+
+def _own_words(text: str) -> str:
+    """What the user wrote, out of what was put around it, or ""."""
+    if text.startswith("<wake"):  # a chat elsewhere, passed on to Claude Code here
+        text = "\n".join(
+            html.unescape(m["text"])
+            for m in _CHAT.finditer(text)
+            if 'from="human"' in m["about"] and 'trust="principal"' in m["about"]
+        ).strip()
+        return text
+    text = re.sub(r"</?pasted_content\b[^>]*>", "", text).strip()
+    return "" if _NOT_THE_USER.match(text) else text
+
+
 def _time(value: Any) -> float | None:
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
@@ -78,8 +110,8 @@ def read(path: Path, limit: int = 20) -> list[dict[str, Any]]:
     """The last things said in one conversation, oldest first, without secrets."""
     from ultron.server.ultron_safety import redact
 
-    said: list[dict[str, Any]] = []
-    for line in _tail(path):
+    said: list[dict[str, Any]] = []  # newest first
+    for line in _lines_from_end(path):
         try:
             item = json.loads(line)
         except ValueError:
@@ -96,14 +128,16 @@ def read(path: Path, limit: int = 20) -> list[dict[str, Any]]:
         text = _words(message.get("content") if isinstance(message, dict) else None)
         text = _NOT_WORDS.sub("", text).strip()
         who = "you" if item["type"] == "user" else "claude"
-        if not text or (who == "you" and _NOT_THE_USER.match(text)):
+        text = _own_words(text) if who == "you" else text
+        if not text:
             continue
         if said and said[-1]["who"] == who == "claude":
-            said[-1]["text"] += f"\n{text}"  # one answer, in pieces between tools
-            said[-1]["ts"] = _time(item.get("timestamp")) or said[-1]["ts"]
+            said[-1]["text"] = f"{text}\n{said[-1]['text']}"  # one answer, in pieces
+        elif len(said) == limit:
+            break
         else:
             said.append({"who": who, "text": text, "ts": _time(item.get("timestamp"))})
-    return [{**s, "text": redact(s["text"])[-1500:]} for s in said[-limit:]]
+    return [{**s, "text": redact(s["text"])[-1500:]} for s in reversed(said)]
 
 
 def recent(project: Path, limit: int = 20) -> dict[str, Any]:
