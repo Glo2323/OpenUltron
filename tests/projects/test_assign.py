@@ -502,6 +502,14 @@ def test_settings_are_described_without_values(app):
     assert not any(w in hidden for w in ("ss-word", "abcdef123456", "other"))
 
 
+def test_passwords_in_a_docker_file_are_hidden():
+    text = "  POSTGRES_PASSWORD: s3cret-word\n  API_TOKEN=x1y2\n  DB_PASSWORD: ${DB_PASSWORD}\n"
+    hidden = secrets.hide(text)
+    assert (
+        "s3cret" not in hidden and "x1y2" not in hidden and "${DB_PASSWORD}" in hidden
+    )
+
+
 def test_changing_one_setting_leaves_the_rest(project, app):
     file = app / ".env"
     file.write_bytes(b'# note\r\nA="one"  # why\r\nB=2')

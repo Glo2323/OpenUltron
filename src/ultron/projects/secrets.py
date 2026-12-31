@@ -16,6 +16,11 @@ HIDDEN = "[hidden]"
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][\w.\-]*)\s*=\s*(.*?)\s*$")
 _SAMPLES = (".env.example", ".env.sample", ".env.template", "env.example")
 _URL_LOGIN = re.compile(r"(?<=://)[^\s/@:'\"]*:[^\s@'\"]+(?=@)")
+# "POSTGRES_PASSWORD: x" in a Docker file. "${NAME}" only says where it comes from.
+_NAMED = re.compile(
+    r"(?P<name>\b[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY)[A-Z0-9_]*"
+    r"[\"']?\s*[:=]\s*[\"']?)(?!\$\{\w+\}|\[hidden\])[^\s\"',]+"
+)
 _LOCAL = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
 
 
@@ -146,6 +151,7 @@ def hide(text: str, folder: Path | None = None) -> str:
 
     for value in _secret_values(folder) if folder else []:
         text = text.replace(value, HIDDEN)
+    text = _NAMED.sub(lambda m: m["name"] + HIDDEN, text)
     return redact(_URL_LOGIN.sub(HIDDEN, text))
 
 
