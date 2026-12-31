@@ -336,6 +336,19 @@ def session_of(delegation: dict[str, Any]) -> str:
     return ""
 
 
+def sessions_of(delegation: dict[str, Any]) -> list[str]:
+    """Every conversation this task had: a new try can start a new one."""
+    from dataclasses import replace
+
+    task = task_of(delegation)
+    found = [delegation["result"].get("session", ""), session_of(delegation)]
+    if task is not None and delegation["agent"] == "claude":
+        found = [
+            session_id_for(replace(task, attempts=n)) for n in range(task.attempts + 1)
+        ] + found
+    return list(dict.fromkeys(s for s in found if s))
+
+
 def open_delegations(
     project_id: str = "", store: ProjectStore | None = None
 ) -> list[dict[str, Any]]:
@@ -722,6 +735,7 @@ __all__ = [
     "pump",
     "retry",
     "session_of",
+    "sessions_of",
     "settle",
     "staged",
     "start",

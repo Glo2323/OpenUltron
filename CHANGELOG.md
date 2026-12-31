@@ -27,6 +27,9 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**Read what Ultron and Claude say to each other.** Each agent task on the Projects page has
+a chat that follows along while Claude works. Only your PC shows it.
+
 **Ultron knows your work on claude.ai.** He follows a short status note that Claude keeps in
 a private GitHub repository, so "check the status of my projects" covers that as well.
 

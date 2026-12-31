@@ -437,6 +437,17 @@ def _github(name: str) -> Any:
 def _conversation(project: dict[str, Any]) -> Any:
     policy.require("files_read")
     found = conversations.recent(Path(project["path"]))
+    given = default_store().rows(
+        "delegations", "project_id=?", (project["id"],), "ORDER BY created DESC LIMIT 1"
+    )
+    mine = (
+        f" What {agents.NAMES[given[0]['agent']]} and I say to each other about "
+        f"“{given[0]['title']}” is there too, under Agent tasks: press Show the chat."
+        if given
+        else ""
+    )
+    if not found["said"] and given:
+        return f"Open Projects, then {project['name']}.{mine}"
     if not found["said"]:
         return (
             f"I found no conversation with Claude Code about {project['name']} on this "
@@ -447,7 +458,7 @@ def _conversation(project: dict[str, Any]) -> Any:
         f"You and Claude last talked in {project['name']} "
         f"{status.ago(found['said'][-1]['ts'])}. To keep the words on this PC I don't "
         f"read them out: open Projects, then {project['name']}, and press Show the "
-        "conversation."
+        f"conversation.{mine}"
     )
 
 
@@ -1246,6 +1257,11 @@ _PHRASES += [
      rf"(?: (?:for|of|in|on) {_NAMED})?", "projects", {"action": "github"}),
     (rf"(?:read|show|open)(?: me)? (?:my|our|the)(?: last| latest)? (?:conversation|chat)s? with "
      rf"{_AGENT}(?: (?:in|on|about|for) {_NAMED})?", "projects", {"action": "conversation"}),
+    (rf"(?:show|open)(?: me)? your (?:conversation|chat)s? with {_AGENT}"
+     rf"(?: (?:in|on|about|for) {_NAMED})?", "projects", {"action": "conversation"}),
+    (rf"(?:show me |tell me )?what (?:are )?you and {_AGENT} (?:are )?(?:saying|talking about)"
+     rf"(?: to each other)?(?: (?:in|on|about|for) {_NAMED})?", "projects",
+     {"action": "conversation"}),
     (rf"what did {_AGENT} (?:last )?say(?: last)?(?: (?:in|on|about) {_NAMED})?", "projects",
      {"action": "conversation"}),
     (rf"(?:manage|take over|run|handle) {_NAMED}(?: project)?"

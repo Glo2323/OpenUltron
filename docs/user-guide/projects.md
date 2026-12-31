@@ -134,6 +134,15 @@ this PC shows it, known keys and passwords are blacked out, and it isn't sent to
 model. That is also why Ultron doesn't read it aloud: his usual voice is made online.
 Chats on claude.ai aren't kept on your PC, so he can't show those.
 
+### What Ultron and an agent say to each other
+
+Every task under **Agent tasks** has a **Show the chat** button, and so does a task under
+**Running now**. It shows what Ultron asked, what Claude answered and each thing Claude
+does, such as "Changes app.py", and follows along while Claude works. If a check failed,
+you see how Ultron sent the work back. Only this PC shows it. It is Claude Code's own
+record, so an old chat can be gone; then you see the request and the last answer. For
+OpenCode and a local model you always see only those two.
+
 ## Your projects on claude.ai
 
 Ultron can't open claude.ai. Claude can leave him a short status note instead: one file,
