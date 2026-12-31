@@ -88,15 +88,18 @@ _CHAT = re.compile(r"<message\b(?P<about>[^>]*)>(?P<text>.*?)</message>", re.S)
 
 def _own_words(text: str) -> str:
     """What the user wrote, out of what was put around it, or ""."""
+    bare = re.sub(r'^(?:@"[^"\n]*"\s*)+', "", text)  # files sent along
+    sent = "(sent a file)" if bare != text else ""
+    text = bare
     if text.startswith("<wake"):  # a chat elsewhere, passed on to Claude Code here
         text = "\n".join(
             html.unescape(m["text"])
             for m in _CHAT.finditer(text)
             if 'from="human"' in m["about"] and 'trust="principal"' in m["about"]
         ).strip()
-        return text
+        return text or sent
     text = re.sub(r"</?pasted_content\b[^>]*>", "", text).strip()
-    return "" if _NOT_THE_USER.match(text) else text
+    return "" if _NOT_THE_USER.match(text) else text or sent
 
 
 def _time(value: Any) -> float | None:
