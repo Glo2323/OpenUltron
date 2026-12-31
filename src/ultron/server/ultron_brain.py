@@ -826,7 +826,8 @@ _GUARD_OUTRO = (
     "The user's software projects are in projects: ask it before you say anything about one. "
     "Claude, OpenCode and local models get real work only through agent_task; never say an agent "
     "was asked, is working or has finished unless a tool said so in this turn, and keep what the "
-    "agent claims apart from what was checked. "
+    "agent claims apart from what was checked. They need no browser and no website sign-in: never "
+    "open claude.ai to check on work. "
     "Never say done unless a tool did it in this turn. "
     "Talk like a capable assistant in a spoken conversation: answer the question first, naturally and "
     "directly, in one to three short sentences unless the user asks for detail or a list. If the request "
@@ -1528,8 +1529,9 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
     if not owner_lock.allowed(name):
         return "Owner lock is on: only you can change me. Turn it off in Settings to allow this."
     from ultron.projects import policy
+    from ultron.server import project_tools
 
-    refused = policy.tool_refusal(name)
+    refused = policy.tool_refusal(name) or project_tools.wrong_browser(name, args, said)
     if refused:
         return refused
     if (
