@@ -105,10 +105,9 @@ def test_the_evening_has_facts_only(app, db, monkeypatch):  # noqa: F811
     project = registry.register(app)
     notify.alert("project_completed", "x", "calc works.", project_id=project["id"],
                  dedupe="1")  # fmt: skip
-    db.record(project["id"], "repository", "commit", "On main: abc Add a page")
     found = watchful.day()
     assert found["done_today"] == ["calc works."]
-    assert found["commits_today"] == ["calc: On main: abc Add a page"]
+    assert found["commits_today"] == ["calc: First version"]
     assert watchful.worth_telling(found)
 
 

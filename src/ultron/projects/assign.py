@@ -28,6 +28,7 @@ from typing import Any
 
 import psutil
 
+from ultron.autonomy import processes
 from ultron.core.paths import get_data_dir
 from ultron.projects import (
     agents,
@@ -439,8 +440,12 @@ def _start_check(
 
 def _family(run: dict[str, Any]) -> list[psutil.Process]:
     try:
+        if not processes.alive(run["pid"], run["pid_started"]):
+            return []  # its number may belong to another program by now
         top = psutil.Process(run["pid"])
-        return [top, *top.children(recursive=True)]
+        # Nothing older than the run can be a part of it, whatever its parent says.
+        return [top, *(p for p in top.children(recursive=True)
+                       if p.create_time() >= run["pid_started"] - 1)]  # fmt: skip
     except (psutil.Error, TypeError, ValueError):
         return []
 

@@ -325,7 +325,11 @@ def _details(number: int) -> Any:
         if len(text) > 400:
             return {
                 "untrusted": f"an article on {urlparse(hit['link']).hostname}",
-                "data": {"title": story["title"], "text": text},
+                "data": {
+                    "title": story["title"],
+                    "read_on": urlparse(hit["link"]).hostname,
+                    "text": text,
+                },
             }
     snippets = [h["snippet"] for h in hits if h["snippet"]]
     if snippets:
@@ -429,7 +433,7 @@ HOW_TO_SAY = (
 
 HOW_TO_TELL = (
     "Sum the story up in three or four spoken sentences, only from the text above, and "
-    "name the source. If it is only search results, say that you couldn't read the "
+    "name the site it was read on. If it is only search results, say that you couldn't read the "
     "article itself. Don't fetch it again."
 )
 

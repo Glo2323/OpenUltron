@@ -104,6 +104,8 @@ as the second choice.
 - He knows the failures listed in `failures.py`. Anything else goes to a coding agent with
   the output.
 - One approval doesn't cover several projects at once.
+- A program that watches its files, such as `node --watch`, may restart when Windows notes
+  that a file was read. If two copies run, the other one can take the port.
 - An app that opens no port can only be seen to stay alive, and he says so.
 - The model can still choose badly in a free chat. The limits, the second try and the
   report are code, but how good its plan is depends on the model.

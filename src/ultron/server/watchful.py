@@ -11,11 +11,12 @@ import logging
 import os
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import psutil
 
-from ultron.projects import assign, commands, manage, notify, registry
+from ultron.projects import assign, commands, git, manage, notify, registry
 from ultron.projects.store import ProjectStore, default_store
 
 logger = logging.getLogger(__name__)
@@ -171,12 +172,12 @@ def day(now: datetime | None = None) -> dict[str, Any]:
     since = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     if now.hour < 5:
         since -= 86400  # after midnight it is still the same evening
-    names = {p["id"]: p["name"] for p in registry.projects(store)}
     commits = [
-        f"{names.get(a['project_id'], 'a project')}: {a['text'][:160]}"
-        for a in store.rows(
-            "activity", "source='repository' AND ts>?", (since,), "ORDER BY id"
-        )
+        f"{p['name']}: {line[:160]}"
+        for p in registry.projects(store)[:12]
+        for line in git.try_git(
+            Path(p["path"]), "log", "-5", f"--since=@{int(since)}", "--format=%s"
+        ).splitlines()
     ]
     found: dict[str, Any] = {
         "date": f"{now:%A %d %B}",

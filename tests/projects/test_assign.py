@@ -470,6 +470,18 @@ def test_a_python_error_is_told_by_its_reason():
     assert failures.find(log).detail == "ValueError: bad day"
 
 
+def test_another_programs_port_is_no_proof(project, app, db):
+    run = commands.start([sys.executable, "-c", "import time; time.sleep(30)"], app,
+                         project_id=project["id"], kind="dev", timeout=0)  # fmt: skip
+    run = until(lambda: (r := db.get("runs", run["id"]))["pid"] and r)
+    with socket.create_server(("127.0.0.1", 0)) as mine:
+        # The number of a process that has ended can go to another program: this one.
+        reused = {**run, "pid": os.getpid()}
+        assert mine.getsockname()[1] and assign.ports_of(reused) == []
+        me = {**run, "pid": os.getpid(), "pid_started": processes.identity()[1]}
+        assert mine.getsockname()[1] in assign.ports_of(me)
+
+
 def test_a_living_process_is_no_proof(project, app, db):
     (app / "loop.py").write_text(
         "import time\nprint('Failed running x. Waiting for file changes before "
