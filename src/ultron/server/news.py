@@ -14,8 +14,9 @@ import threading
 import time
 import webbrowser
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 import httpx
 
@@ -190,7 +191,8 @@ TOOLS = [
             "description": "Today's news. Use it for any question about news, "
             "headlines or what is happening, not web_search. Name each story's source "
             "and only say what the titles say. open: the number of a story read out "
-            "before, to open it in the user's browser.",
+            "before, to open it in the user's browser. details: the number of a story "
+            "read out before, to read the article and sum it up.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -201,6 +203,7 @@ TOOLS = [
                     },
                     "count": {"type": "integer", "description": "1 to 10, normally 5."},
                     "open": {"type": "integer", "description": "Story to open."},
+                    "details": {"type": "integer", "description": "Story to read."},
                 },
             },
         },
@@ -230,7 +233,115 @@ def _open(number: int) -> str:
     return f"Opened story {number}, from {story['source'] or 'its publisher'}."
 
 
+class _Paragraphs(HTMLParser):
+    """The running text of an article: paragraphs outside menus and scripts."""
+
+    _LEAVE = {"script", "style", "nav", "header", "footer", "aside", "form", "noscript"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.skip, self.inside, self.now = 0, False, ""
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag in self._LEAVE:
+            self.skip += 1
+        elif tag == "p" and not self.skip:
+            self._end()
+            self.inside = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._LEAVE:
+            self.skip = max(0, self.skip - 1)
+        elif tag == "p":
+            self._end()
+
+    def handle_data(self, data: str) -> None:
+        if self.inside and not self.skip:
+            self.now += data
+
+    def _end(self) -> None:
+        text = " ".join(self.now.split())
+        if len(text) > 60:
+            self.found.append(text)
+        self.inside, self.now = False, ""
+
+
+def _article(url: str) -> str:
+    """The text of a public page, or "". Every step of a redirect is checked, so a
+    page can't send Ultron to something in the user's own network."""
+    from ultron.security.ssrf import check_ssrf
+
+    for _ in range(4):
+        if urlparse(url).scheme != "https" or check_ssrf(url):
+            return ""
+        with httpx.stream(
+            "GET", url, timeout=TIMEOUT_S, headers={"User-Agent": "Mozilla/5.0"}
+        ) as r:
+            if r.is_redirect:
+                url = urljoin(url, r.headers.get("location", ""))
+                continue
+            if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
+                return ""
+            raw = b""
+            for part in r.iter_bytes():
+                raw += part
+                if len(raw) > 2_000_000:
+                    break
+            page = _Paragraphs()
+            page.feed(raw.decode(r.encoding or "utf-8", "replace"))
+            return "\n".join(page.found)[:6000]
+    return ""
+
+
+def _details(number: int) -> Any:
+    from ultron.server import ultron_brain
+
+    with _LOCK:
+        stories = list(_last)
+    if not stories:
+        return "I haven't read any news yet. Ask for the news first."
+    if not 1 <= number <= len(stories):
+        return f"I read {len(stories)} stories. Which of those?"
+    story = stories[number - 1]
+    # Google's links lead through a page of scripts, so the story is found by its title.
+    hits = [{"title": story["title"], "link": story["link"], "snippet": ""}]
+    if "news.google." in story["link"]:
+        try:
+            asked = f"{story['title']} {story['source']}"
+            hits = [
+                h for h in ultron_brain.web_search(asked)
+                if _same_story(h["title"], story["title"])
+            ][:4]  # fmt: skip
+        except Exception as exc:
+            logger.warning("Looking for the article failed: %s", exc)
+            hits = []
+    for hit in hits:
+        try:
+            text = _article(hit["link"])
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No article at %s: %s", urlparse(hit["link"]).hostname, exc)
+            continue
+        if len(text) > 400:
+            return {
+                "untrusted": f"an article on {urlparse(hit['link']).hostname}",
+                "data": {"title": story["title"], "text": text},
+            }
+    snippets = [h["snippet"] for h in hits if h["snippet"]]
+    if snippets:
+        return {
+            "untrusted": "search results about the story, not the article itself",
+            "data": {"title": story["title"], "snippets": snippets},
+        }
+    return (
+        f"I couldn't read that article from {story['source'] or 'its publisher'}. I "
+        "can open it in your browser."
+    )
+
+
 def run(name: str, args: dict[str, Any], said: str) -> Any:
+    if args.get("details"):
+        return _details(_number(args["details"], 0))
     if args.get("open"):
         return _open(_number(args["open"], 0))
     count = min(10, max(1, _number(args.get("count"), 5)))
@@ -300,6 +411,14 @@ _OPEN = re.compile(
     r"(?: (?:one|story|article|headline|link))?(?: please)?",
     re.I,
 )
+_MORE = re.compile(
+    r"(?:(?:tell me |say |read me )?more(?: details?)?|(?:what(?:'s|’s| is)|explain|"
+    r"sum up|summari[sz]e|go deeper (?:on|into)))(?: (?:about|on|from|of))? "
+    r"(?:the )?(?:story |number |#)*"
+    rf"(?:(?P<word>{'|'.join(_ORDINALS)})|(?P<digit>\d{{1,2}})(?:st|nd|rd|th)?)"
+    r"(?: (?:one|story|article|headline))?(?: about)?(?: please)?",
+    re.I,
+)
 _told: dict[str, bool] = {}  # conversations whose last question was about the news
 HOW_TO_SAY = (
     "Tell the stories as a short numbered list with the numbers above, one line and "
@@ -308,23 +427,47 @@ HOW_TO_SAY = (
 )
 
 
+HOW_TO_TELL = (
+    "Sum the story up in three or four spoken sentences, only from the text above, and "
+    "name the source. If it is only search results, say that you couldn't read the "
+    "article itself. Don't fetch it again."
+)
+
+
+def how_to_say(args: dict[str, Any]) -> str:
+    return HOW_TO_TELL if args.get("details") else HOW_TO_SAY
+
+
+def _picked(match: re.Match[str]) -> int:
+    word = (match["word"] or "").lower()
+    return _ORDINALS.index(word) + 1 if word else int(match["digit"])
+
+
 def ask_for(conv: str, ask: str) -> dict[str, Any] | None:
     """The tool call for a question about the news, remembered for `open_asked`."""
+    more = _MORE.fullmatch(ask.strip().rstrip("?!. ")) if _told.get(conv) else None
+    if more:
+        return {"details": _picked(more)}
     args = wanted(ask)
     if args:
         _told[conv] = True
     return args
 
 
+_POLITE = re.compile(r"^(?:(?:can|could) you |please )+", re.I)
+
+
 def open_asked(conv: str, text: str) -> dict[str, Any] | None:
     """ "Open the second one" is a story only right after the news. Anywhere else it
     is something on the user's screen. Called once for every message."""
-    match = _OPEN.fullmatch(text.strip().rstrip("?!. ")) if _told.get(conv) else None
+    said = text.strip().rstrip("?!. ")
+    if _told.get(conv) and _MORE.fullmatch(_POLITE.sub("", said)):
+        return None  # `ask_for` answers that, and the next question may be one as well
+    match = _OPEN.fullmatch(said) if _told.get(conv) else None
     if match is None:
         _told.pop(conv, None)
         return None
-    word = (match["word"] or "").lower()
-    return {"open": _ORDINALS.index(word) + 1 if word else int(match["digit"])}
+    return {"open": _picked(match)}
 
 
 __all__ = [

@@ -445,7 +445,7 @@ def _family(run: dict[str, Any]) -> list[psutil.Process]:
         return []
 
 
-def _ports(run: dict[str, Any]) -> list[int]:
+def ports_of(run: dict[str, Any]) -> list[int]:
     found = set()
     for process in _family(run):
         try:
@@ -501,7 +501,7 @@ def _look_at_app(
             trouble or failures.Failure(failures.UNKNOWN, gave_up[0][:300], ""),
         )
     now = time.time()
-    if ports := _ports(run):
+    if ports := ports_of(run):
         if not a["data"].get("up_since"):
             _set(a, store, data={**a["data"], "up_since": now})
         if now - a["data"]["up_since"] < APP_SETTLES_S:
@@ -962,6 +962,7 @@ __all__ = [
     "goes_on",
     "grants",
     "latest",
+    "ports_of",
     "resume",
     "start",
     "stop",

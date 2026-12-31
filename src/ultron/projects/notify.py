@@ -28,6 +28,7 @@ KINDS = {
     "deployment_completed": "A push or deployment ended",
     "pull_request": "Something changed on GitHub",
     "milestone": "A milestone is reached",
+    "heads_up": "Something needs you soon: a meeting, a full disk, an app that is down",
 }
 CHANNELS = {
     "desktop": "This PC (spoken, and in the tray)",

@@ -2705,7 +2705,7 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
 
     if wanted := news.ask_for(conv, ask):
         told = _run_tool(conv, "latest_news", wanted, said)
-        return f"{told}\n{news.HOW_TO_SAY}"
+        return f"{told}\n{news.how_to_say(wanted)}"
     about_page = _OWN_PAGE.search(ask) or (
         _OWN_PAGE.search(recent) and _PAGE_ACT.search(ask)
     )
