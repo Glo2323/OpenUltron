@@ -85,6 +85,25 @@ def _db() -> sqlite3.Connection:
     return con
 
 
+def idle_seconds() -> float | None:
+    """How long nobody has touched this PC; None where that can't be told."""
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    import ctypes.wintypes as w
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", w.UINT), ("dwTime", w.DWORD)]
+
+    info = LASTINPUTINFO(cbSize=ctypes.sizeof(LASTINPUTINFO))
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        return None
+    ticks = ctypes.windll.kernel32.GetTickCount() - info.dwTime
+    return (ticks & 0xFFFFFFFF) / 1000  # the counter starts again every 49 days
+
+
 def _foreground_app() -> str | None:
     """Friendly name of the foreground app, or None if idle/locked/unknown."""
     import ctypes

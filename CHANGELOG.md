@@ -16,6 +16,11 @@ outcome itself. There is a Projects page, voice and chat commands, alerts, one p
 permissions and an emergency stop. See `docs/user-guide/projects.md`. Tested with the real
 Claude Code on Windows 11; `scripts/live_check.py` repeats that on your PC.
 
+**A morning brief that knows your day.** It says good morning when you sit down at the PC
+after 08:00, and no longer speaks to an empty room. It covers your projects and what the
+agents did since yesterday, and tries again when the network isn't up yet. The news is no
+longer only from India: `ULTRON_NEWS_TOPIC` picks what it covers, `ULTRON_BRIEF_TIME` when.
+
 ### Fixed
 
 **Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the
