@@ -336,6 +336,19 @@ def session_of(delegation: dict[str, Any]) -> str:
     return ""
 
 
+def sessions_of(delegation: dict[str, Any]) -> list[str]:
+    """Every conversation this task had: a new try can start a new one."""
+    from dataclasses import replace
+
+    task = task_of(delegation)
+    found = [delegation["result"].get("session", ""), session_of(delegation)]
+    if task is not None and delegation["agent"] == "claude":
+        found = [
+            session_id_for(replace(task, attempts=n)) for n in range(task.attempts + 1)
+        ] + found
+    return list(dict.fromkeys(s for s in found if s))
+
+
 def open_delegations(
     project_id: str = "", store: ProjectStore | None = None
 ) -> list[dict[str, Any]]:
@@ -351,6 +364,10 @@ def open_delegations(
 # -- finishing --------------------------------------------------------------------
 
 
+# Made to be shared: it shows which settings there are, without their values.
+_TEMPLATE = re.compile(r"(?:^|/)\.env\.(?:example|sample|template|dist)$", re.I)
+
+
 def staged(workspace: Path, base: str) -> list[str]:
     """Stage an agent's work and list its files, without links and secrets."""
     from ultron.security.file_policy import is_sensitive_file
@@ -360,7 +377,12 @@ def staged(workspace: Path, base: str) -> list[str]:
     linked = [f":(exclude,top){name}" for name in LINKED if name not in ignored]
     git.git(workspace, "add", "-A", "--", ".", *linked, *git.NOT_CACHES)
     names = git.git(workspace, "diff", "--cached", "--name-only", base).splitlines()
-    secret = [n for n in names if is_sensitive_file(Path(n))]
+    # Judged by its place in the project: the copy itself is in Ultron's private folder,
+    # so by their full path all files counted as secret, and the work was thrown away.
+    top = Path(workspace.anchor)
+    secret = [
+        n for n in names if is_sensitive_file(top / n) and not _TEMPLATE.search(n)
+    ]
     if secret:
         git.git(workspace, "reset", "-q", "--", *secret)
     return [n for n in names if n not in secret]
@@ -521,8 +543,8 @@ def parse_review(text: str) -> dict[str, Any] | None:
                     "line": line if isinstance(line, int) and line > 0 else None,
                     "severity": severity if severity in ("high", "medium", "low")
                     else "medium",
-                    "problem": str(f["problem"])[:800],
-                    "fix": str(f.get("fix") or "")[:800],
+                    "problem": str(f["problem"])[:3000],
+                    "fix": str(f.get("fix") or "")[:1500],
                 }
             )  # fmt: skip
         return {"summary": str(data.get("summary") or "")[:1000], "findings": findings}
@@ -722,6 +744,7 @@ __all__ = [
     "pump",
     "retry",
     "session_of",
+    "sessions_of",
     "settle",
     "staged",
     "start",

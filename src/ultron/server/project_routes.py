@@ -272,6 +272,16 @@ class _Pick(BaseModel):
     agent: str = ""
 
 
+@project_router.get("/tasks/{task_id}/chat")
+def task_chat(task_id: str, request: Request) -> dict[str, Any]:
+    """What Ultron and the agent say to each other. Only on this PC."""
+    _guard(request, local=True)
+    with _said():
+        policy.require("files_read")
+        d = delegate.find(task_id)
+        return conversations.of_task(d, Path(_project(d["project_id"])["path"]))
+
+
 @project_router.post("/tasks/{task_id}/approve")
 def approve_findings(task_id: str, body: _Pick, request: Request) -> dict[str, Any]:
     _guard(request, body=True)

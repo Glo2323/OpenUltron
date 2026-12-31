@@ -170,20 +170,23 @@ def report(
         task_view(d, store)
         for d in store.rows("delegations", *where, "ORDER BY created DESC LIMIT 30")
     ]
+    given = [
+        assign.view(a, store)
+        for a in store.rows(
+            "assignments",
+            "project_id=? AND state<>?",
+            (project["id"], assign.GRANTED),
+            "ORDER BY created DESC LIMIT 5",
+        )
+    ]
     if not folder.is_dir():
         return {
             "project": project, "missing": True, "state": delegate.UNKNOWN,
             "tasks": tasks, "repository": {"git": False}, "processes": [], "runs": [],
             "checks": {}, "claude": None, "github": None, "jobs": [],
             "blockers": ["Its folder is gone."],
-            "assignments": [
-            assign.view(a, store)
-            for a in store.rows(
-                "assignments", "project_id=? AND state<>?",
-                (project["id"], assign.GRANTED), "ORDER BY created DESC LIMIT 5",
-            )
-        ],
-        "facts": registry.facts(project["id"], store=store),
+            "assignments": given,
+            "facts": registry.facts(project["id"], store=store),
             "activity": store.rows("activity", *where, "ORDER BY id DESC LIMIT 40"),
         }  # fmt: skip
     now = git.fingerprint(folder)
@@ -214,6 +217,7 @@ def report(
             manage.view(j, store)
             for j in store.rows("jobs", *where, "ORDER BY created DESC LIMIT 5")
         ],
+        "assignments": given,
         "facts": registry.facts(project["id"], store=store),
         "activity": store.rows("activity", *where, "ORDER BY id DESC LIMIT 40"),
     }

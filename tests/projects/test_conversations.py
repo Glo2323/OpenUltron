@@ -101,3 +101,123 @@ def test_words_after_a_huge_line_and_passed_on_from_a_chat(talk):
     assert [s["text"] for s in said[-3:]] == [
         "Is it done & tested?", "my error", "(sent a file)",
     ]  # fmt: skip
+
+
+# -- what Ultron and an agent say to each other -----------------------------------
+
+
+@pytest.fixture
+def task(project, tmp_path, monkeypatch):  # noqa: F811
+    """A job for Claude that needed a second try, with the files Claude Code keeps."""
+    from ultron.autonomy.claude_executor import RULES, session_id_for
+    from ultron.autonomy.models import Task
+    from ultron.projects import delegate, store
+
+    monkeypatch.setattr(conversations.Path, "home", lambda: tmp_path / "me")
+    copy = str(tmp_path / "worktrees" / "add-mul")
+    empty = dict.fromkeys(Task.__dataclass_fields__, "")
+    job = Task(**{**empty, "id": "t_1", "attempts": 2})
+    monkeypatch.setattr(delegate, "task_of", lambda d: job)
+    db = store.default_store()
+    db.insert(
+        "delegations", id="d_1", project_id=project["id"], agent="claude",
+        kind="build", title="Add mul", request="Add mul to calc", workspace=copy,
+        created=1.0, updated=2.0, autonomy_id="a",
+    )  # fmt: skip
+    # Found by the id, so a short name will do: the real one is too long for Windows.
+    folder = tmp_path / "me" / ".claude" / "projects" / "add-mul"
+    folder.mkdir(parents=True)
+
+    def write(attempt, *lines):
+        from dataclasses import replace
+
+        name = session_id_for(replace(job, attempts=attempt))
+        (folder / f"{name}.jsonl").write_text(
+            "\n".join(
+                json.dumps({"type": kind, "message": {"content": content}})
+                for kind, content in lines
+            ),
+            encoding="utf-8",
+        )
+
+    def uses(name, **given):
+        return {"type": "tool_use", "name": name, "input": given}
+
+    def fill():
+        write(
+            0,
+            ("user", f"{RULES}\n\nGoal: calc: Add mul\n\nAdd mul to calc"),
+            ("assistant", [
+                {"type": "text", "text": "I look first."},
+                uses("Read", file_path=f"{copy}/calc.py"),
+                uses("Edit", file_path=f"{copy}/calc.py", new_string="SECRET CODE"),
+            ]),
+            ("user", [{"type": "tool_result", "content": "file contents"}]),
+            ("assistant", [{"type": "text", "text": "Done."}]),
+        )  # fmt: skip
+        write(
+            1,
+            ("user", f"{RULES}\n\nThe earlier attempt did not pass: 1 failed"),
+            ("assistant", "Fixed. The key is sk-ant-api03-" + "a1B2" * 12),
+        )
+
+    return db.get("delegations", "d_1"), conversations.Path(project["path"]), fill
+
+
+def test_the_chat_of_a_task_has_both_sides_and_each_step(task):
+    d, folder, fill = task
+    fill()
+    chat = conversations.of_task(d, folder)
+    assert chat["whole"] and chat["agent"] == "Claude"
+    assert [(s["who"], s["text"]) for s in chat["said"][:5]] == [
+        ("ultron", "Goal: calc: Add mul\n\nAdd mul to calc"),
+        ("agent", "I look first."),
+        ("step", "Reads calc.py"),
+        ("step", "Changes calc.py"),
+        ("agent", "Done."),
+    ]
+    assert "did not pass: 1 failed" in chat["said"][5]["text"]
+    shown = json.dumps(chat)
+    for hidden in ("sk-ant-api03", "SECRET CODE", "file contents"):
+        assert hidden not in shown
+
+
+def test_without_a_saved_chat_it_says_so(task):
+    d, folder, _ = task
+    chat = conversations.of_task(d, folder)
+    assert not chat["whole"]
+    assert [s["text"] for s in chat["said"]] == ["Add mul to calc"]
+
+
+def test_the_chat_of_a_task_only_in_approved_folders(task):
+    d, folder, fill = task
+    fill()
+    policy.revoke_folder(policy.folders()[0])
+    with pytest.raises(policy.Refused):
+        conversations.of_task(d, folder)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "show me your chat with claude",
+        "what are you and claude saying to each other",
+        "show me what you and claude are saying in calc",
+    ],
+)
+def test_asking_for_the_chat_tells_where_it_is(task, asked):
+    d, _, fill = task
+    fill()
+    told = ultron_brain._instant("t", asked)
+    assert "Show the chat" in told and "I look first" not in told
+
+
+def test_a_step_never_shows_what_a_command_writes():
+    def step(command):
+        return conversations._step(
+            {"name": "Bash", "input": {"command": command}}, "/w"
+        )
+
+    assert step("npm test") == "Runs npm test"
+    assert step("cat > a.js <<'EOF'\nSECRET CODE\nEOF") == "Runs cat > a.js <<'EOF' …"
+    assert len(step("x" * 900)) < 220

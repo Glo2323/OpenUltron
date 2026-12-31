@@ -330,3 +330,24 @@ def test_the_worker_may_register_before_whoever_started_it(project, db, claude):
     finally:
         child.kill()
         child.wait()
+
+
+def test_only_real_secrets_are_left_out_of_the_work(app, home):
+    """The copy is in Ultron's private folder: that alone makes no file a secret."""
+    copy = delegate._make_copy(app, "add-mul", "ultron/add-mul")
+    assert copy.is_relative_to(home) and home.name == ".openjarvis"
+    (copy / "calc.py").write_text(MUL)
+    (copy / "config").mkdir()
+    (copy / "config" / ".env").write_text("KEY=1")
+    (copy / ".env.example").write_text("KEY=")
+    (copy / ".ssh").mkdir()
+    (copy / ".ssh" / "id_rsa").write_text("x")
+    work = delegate.staged(copy, git(app, "rev-parse", "HEAD"))
+    assert work == [".env.example", "calc.py"]
+
+
+def test_a_long_step_of_a_plan_is_not_cut_off():
+    """A plan's steps are findings, and each is the whole instruction for one."""
+    long = "Do this. " * 200 + "The end."
+    found = delegate.parse_review(review({"file": "a", "problem": long}))
+    assert found["findings"][0]["problem"] == long

@@ -17,8 +17,9 @@ from ultron.projects import policy, store
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     """Ultron's own folder, apart from the projects."""
-    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "ultron-home"))
-    return tmp_path / "ultron-home"
+    # The real name: agents' copies live in it, and it is a private folder.
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / ".openjarvis"))
+    return tmp_path / ".openjarvis"
 
 
 @pytest.fixture

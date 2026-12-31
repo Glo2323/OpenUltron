@@ -45,6 +45,12 @@ export interface Pull {
 
 export interface Conversation { id: string; count: number; said: { who: 'you' | 'claude'; text: string; ts: number | null }[] }
 
+/** What Ultron and an agent say to each other about one task. */
+export interface Chat {
+  agent: string; whole: boolean; left_out: boolean;
+  said: { who: 'ultron' | 'agent' | 'step'; text: string; ts: number | null }[];
+}
+
 export const GRADES = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D+', 'D', 'D-', 'F'];
 
 export interface Alert { id: number; kind: string; title: string; text: string; ts: number; seen: number }

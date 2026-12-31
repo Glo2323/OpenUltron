@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ago, call, checkText, type Card, type Job, type Run, type Task } from '../lib/projects';
-import { AssignmentCard, GitHubNews, JobCard, OnClaude, ProjectCard, TaskCard } from './ProjectsPage';
+import { AssignmentCard, ChatLines, GitHubNews, JobCard, OnClaude, ProjectCard, TaskCard } from './ProjectsPage';
 
 const fetched = vi.hoisted(() => vi.fn());
 vi.mock('../lib/api', () => ({ apiFetch: fetched }));
@@ -24,6 +24,18 @@ describe('Projects page', () => {
     expect(checkText(run)).toBe('Passed just now');
     expect(checkText({ ...run, current: false })).toContain('the code has changed since');
     expect(checkText({ ...run, state: 'lost' })).toContain('Outcome unknown');
+  });
+
+  it('shows who said what in the chat of a task', () => {
+    const said = [
+      { who: 'ultron' as const, text: 'Add mul', ts: null }, { who: 'step' as const, text: 'Reads calc.py', ts: null },
+      { who: 'agent' as const, text: 'Done.', ts: null },
+    ];
+    const html = renderToStaticMarkup(<ChatLines chat={{ agent: 'Claude', whole: true, left_out: false, said }} />);
+    expect(html.replace(/<[^>]+>/g, '|')).toMatch(/Ultron.*Add mul.*Reads calc\.py.*Claude.*Done\./);
+    expect(html).not.toContain('Only the request');
+    expect(renderToStaticMarkup(<ChatLines chat={{ agent: 'OpenCode', whole: false, left_out: false, said }} />)).toContain('OpenCode keeps no chat');
+    expect(show({})).toContain('Show the chat with Claude');
   });
 
   it('keeps the agent’s words apart from what was checked', () => {

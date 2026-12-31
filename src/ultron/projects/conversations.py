@@ -109,11 +109,8 @@ def _time(value: Any) -> float | None:
         return None
 
 
-def read(path: Path, limit: int = 20) -> list[dict[str, Any]]:
-    """The last things said in one conversation, oldest first, without secrets."""
-    from ultron.server.ultron_safety import redact
-
-    said: list[dict[str, Any]] = []  # newest first
+def _records(path: Path) -> Iterator[dict[str, Any]]:
+    """What both sides put into one conversation, the last first."""
     for line in _lines_from_end(path):
         try:
             item = json.loads(line)
@@ -127,6 +124,15 @@ def read(path: Path, limit: int = 20) -> list[dict[str, Any]]:
             or item.get("isCompactSummary")
         ):
             continue
+        yield item
+
+
+def read(path: Path, limit: int = 20) -> list[dict[str, Any]]:
+    """The last things said in one conversation, oldest first, without secrets."""
+    from ultron.server.ultron_safety import redact
+
+    said: list[dict[str, Any]] = []  # newest first
+    for item in _records(path):
         message = item.get("message")
         text = _words(message.get("content") if isinstance(message, dict) else None)
         text = _NOT_WORDS.sub("", text).strip()
@@ -158,4 +164,101 @@ def recent(project: Path, limit: int = 20) -> dict[str, Any]:
     return {"id": "", "said": [], "count": len(files)}
 
 
-__all__ = ["folder_of", "read", "recent"]
+# -- what Ultron and an agent say to each other ------------------------------------
+
+_MOST_SAID, _LONGEST = 200, 8000
+_DOES = {
+    "Read": "Reads", "Edit": "Changes", "MultiEdit": "Changes", "Write": "Writes",
+    "Grep": "Searches for", "Glob": "Looks for", "Bash": "Runs",
+}  # fmt: skip
+
+
+def _step(part: dict[str, Any], workspace: str) -> str:
+    """One thing the agent does, without the contents of files."""
+    name, given = str(part.get("name") or ""), part.get("input")
+    given = given if isinstance(given, dict) else {}
+    about = next(
+        (
+            str(given[k])
+            for k in ("file_path", "command", "pattern", "path")
+            if given.get(k)
+        ),
+        "",
+    )
+    if about.lower().startswith(workspace.lower()):
+        about = about[len(workspace) :].lstrip("\\/") or "the project folder"
+    # A command can write a whole file: its first line says enough.
+    first = about.strip().split("\n")[0].strip()
+    if first != about.strip() or len(first) > 200:
+        about = f"{first[:200].rstrip()} …"
+    return f"{_DOES.get(name, f'Uses {name}')} {about}".strip()
+
+
+def _between(path: Path, workspace: str) -> list[dict[str, Any]]:
+    """One conversation between Ultron and Claude, the last first."""
+    from ultron.autonomy.claude_executor import RULES
+
+    said: list[dict[str, Any]] = []
+    for item in _records(path):
+        message, ts = item.get("message"), _time(item.get("timestamp"))
+        content = message.get("content") if isinstance(message, dict) else None
+        if item["type"] == "user":
+            text = _NOT_WORDS.sub("", _words(content)).strip()
+            if text and not _NOT_THE_USER.match(text):
+                text = text.removeprefix(RULES).strip()
+                said.append({"who": "ultron", "text": text, "ts": ts})
+            continue
+        for part in reversed(content if isinstance(content, list) else [content]):
+            if isinstance(part, dict) and part.get("type") == "tool_use":
+                step = _step(part, workspace)
+                said.append({"who": "step", "text": step, "ts": ts})
+            elif text := _words([part] if isinstance(part, dict) else part).strip():
+                said.append({"who": "agent", "text": text, "ts": ts})
+        if len(said) > _MOST_SAID:
+            break
+    return said
+
+
+def of_task(d: dict[str, Any], project: Path) -> dict[str, Any]:
+    """What Ultron and the agent of a task said to each other so far, oldest first.
+
+    ``whole`` is False when only the request and the last answer are known: OpenCode
+    and the local model keep no file that can be read, and Claude Code deletes old ones.
+    """
+    from ultron.projects import agents, delegate
+    from ultron.server.ultron_safety import redact
+
+    if not policy.is_approved(project):
+        raise policy.Refused(f"{project} isn't in a folder you approved.")
+    said: list[dict[str, Any]] = []
+    if d["agent"] == "claude":
+        kept = Path.home() / ".claude" / "projects"
+        for session in delegate.sessions_of(d):
+            if not re.fullmatch(r"[\w-]+", session):
+                continue
+            for path in kept.glob(f"*/{session}.jsonl"):
+                try:
+                    said += reversed(_between(path, d["workspace"]))
+                except OSError:
+                    pass  # it is being written
+    whole = bool(said)
+    if not said:
+        task = delegate.task_of(d)
+        said = [{"who": "ultron", "text": d["request"], "ts": d["created"]}]
+        answer = d["result"].get("said") or (task.result if task else "")
+        if answer:
+            said.append({"who": "agent", "text": answer, "ts": d["updated"]})
+    left_out = max(0, len(said) - _MOST_SAID)
+    shown = []
+    for s in said[left_out:]:
+        text = redact(s["text"])
+        if len(text) > _LONGEST:
+            text = text[:_LONGEST] + "\n[The rest is left out here.]"
+        shown.append({**s, "text": text})
+    return {
+        "agent": agents.NAMES[d["agent"]], "said": shown, "whole": whole,
+        "left_out": bool(left_out),
+    }  # fmt: skip
+
+
+__all__ = ["folder_of", "of_task", "read", "recent"]

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CircleStop, FolderPlus, GitBranch, Play, RefreshCw } from 'lucide-react';
 import {
   ago, call, checkText, GRADES, ProjectError,
-  type Agent, type Assignment, type Card, type Conversation, type Elsewhere, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
+  type Agent, type Assignment, type Card, type Chat, type Conversation, type Elsewhere, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
 } from '../lib/projects';
 
 const COLOR: Record<State, string> = {
@@ -74,9 +74,69 @@ export function ProjectCard({ card, onOpen }: { card: Card; onOpen: () => void }
   );
 }
 
+const OPEN_TASK = ['Queued', 'Running', 'Blocked', 'Unknown', 'Not started'];
+
+export function ChatLines({ chat }: { chat: Chat }) {
+  return (
+    <>
+      {!chat.whole && <p className="text-xs">Only the request and the answer so far are here. {chat.agent === 'Claude' ? 'Claude Code has no chat saved for this task, or it hasn’t started writing yet.' : `${chat.agent} keeps no chat that Ultron can show.`}</p>}
+      {chat.left_out && <p className="text-xs">The start is left out, because this chat is long.</p>}
+      {chat.said.map((s, i) => (s.who === 'step'
+        ? <p key={i} className="text-xs break-words pl-3" style={{ color: 'var(--color-text-tertiary)' }}>{s.text}</p>
+        : (
+          <p key={i} className="text-xs whitespace-pre-wrap break-words"><b style={{ color: 'var(--color-text)' }}>{s.who === 'ultron' ? 'Ultron' : chat.agent}</b>{s.ts && ` (${ago(s.ts)})`} {s.text}</p>
+        )))}
+    </>
+  );
+}
+
+/** The chat of one task, read again every two seconds while the agent works. */
+export function TaskChat({ task }: { task: Task }) {
+  const [shown, setShown] = useState(false);
+  const [chat, setChat] = useState<Chat | null>(null);
+  const [error, setError] = useState('');
+  const area = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const going = OPEN_TASK.includes(task.state);
+  useEffect(() => {
+    if (!shown) return;
+    let live = true;
+    const read = () => {
+      if (document.hidden) return;
+      call<Chat>(`tasks/${task.id}/chat`)
+        .then((c) => { if (live) { setChat(c); setError(''); } })
+        .catch((e: Error) => { if (live) setError(e.message); });
+    };
+    read();
+    const timer = going ? setInterval(read, 2000) : undefined;
+    return () => { live = false; clearInterval(timer); };
+  }, [shown, going, task.id, task.state]);
+  useEffect(() => {
+    // Follow the newest words, unless the user scrolled up to read.
+    if (atEnd.current && area.current) area.current.scrollTop = area.current.scrollHeight;
+  }, [chat]);
+  return (
+    <>
+      <div><Button onClick={() => { atEnd.current = true; setShown(!shown); }}>{shown ? 'Hide the chat' : `Show the chat with ${task.agent}`}</Button></div>
+      {shown && error && <p role="alert" className="text-xs">{error}</p>}
+      {shown && !chat && !error && <p className="text-xs">Opening the chat…</p>}
+      {shown && chat && (
+        <div
+          ref={area} className="flex flex-col gap-2 max-h-96 overflow-auto rounded-lg p-3" style={{ background: 'var(--color-code-bg)' }}
+          tabIndex={0} role="region" aria-label={`Chat between Ultron and ${task.agent}`}
+          onScroll={(e) => { const a = e.currentTarget; atEnd.current = a.scrollHeight - a.scrollTop - a.clientHeight < 40; }}
+        >
+          <ChatLines chat={chat} />
+          {task.state === 'Running' && <p className="text-xs" style={{ color: 'var(--color-accent)' }}>{task.why || 'Still going on.'}</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function TaskCard({ task, act, busy }: { task: Task; act: Act; busy: boolean }) {
   const [picked, setPicked] = useState<number[]>([]);
-  const open = ['Queued', 'Running', 'Blocked', 'Unknown', 'Not started'].includes(task.state);
+  const open = OPEN_TASK.includes(task.state);
   const stuck = task.state === 'Blocked' || task.state === 'Unknown';
   const send = (action: string, body: unknown = {}) => () => void act(() => call(`tasks/${task.id}/${action}`, body));
   return (
@@ -119,6 +179,7 @@ export function TaskCard({ task, act, busy }: { task: Task; act: Act; busy: bool
           <p className="mt-1 whitespace-pre-wrap break-words">{task.agent_said}</p>
         </details>
       )}
+      <TaskChat task={task} />
       <div className="flex flex-wrap gap-2">
         {stuck && <Button tone="main" disabled={busy} onClick={send('retry')}>Go on</Button>}
         {open && <Button disabled={busy} onClick={send('cancel')}>Cancel</Button>}
@@ -637,7 +698,9 @@ export function ProjectsPage() {
                 </Section>
                 <Section title="Running now">
                   {data.runs.map((r) => <RunRow key={r.id} run={r} act={act} busy={busy} />)}
-                  {data.tasks.filter((t) => t.state === 'Running').map((t) => <p key={t.id}>{t.agent}: {t.title}</p>)}
+                  {data.tasks.filter((t) => t.state === 'Running').map((t) => (
+                    <div key={t.id} className="flex flex-col gap-2 min-w-0"><p className="break-words">{t.agent}: {t.title}</p><TaskChat task={t} /></div>
+                  ))}
                   {data.runs.length + data.tasks.filter((t) => t.state === 'Running').length === 0 && <p>Nothing.</p>}
                 </Section>
                 <Section title="Latest news">

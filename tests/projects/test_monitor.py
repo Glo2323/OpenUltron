@@ -238,3 +238,13 @@ def test_an_alert_nobody_heard_survives_a_restart(db):
     assert [e["text"] for e in assistant_tools.pop_events()] == ["text"]
     notify._QUEUED.clear()
     assert notify.requeue(db) == 0
+
+
+def test_the_page_gets_the_same_fields_with_and_without_the_folder(project):
+    from ultron.projects import assign
+
+    assign.start(project, "Make it start")
+    here = status.report(project)
+    gone = status.report({**project, "path": project["path"] + "-gone"})
+    assert set(here) == set(gone)
+    assert [a["objective"] for a in here["assignments"]] == ["Make it start"]
