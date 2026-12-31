@@ -191,6 +191,16 @@ def windows() -> str:
             window_control.run("windows", {"action": action, "window": name}, "")
         )
 
+    import psutil
+
+    # A new note can open as a tab, and closing the window would close them all.
+    expect(
+        not any(
+            "notepad" in str(p.info["name"]).lower()
+            for p in psutil.process_iter(["name"])
+        ),
+        "Notepad is open. Close it yourself, then run this again.",
+    )
     name = "ultron-live-check"
     note = ROOT / f"{name}.txt"
     note.write_text("Ultron opens and closes this window as a test.\n")
@@ -209,6 +219,7 @@ def windows() -> str:
 
 def main() -> int:
     wants = set(sys.argv[1:])
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(f"Working in {ROOT}\n")
     step("Make and register a project")(make_project)
     step("Run its tests and see them fail")(failing_tests)

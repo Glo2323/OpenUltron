@@ -67,3 +67,31 @@ def test_no_identity_is_never_alive():
     assert not processes.alive(None, None)
     assert not processes.alive(psutil.Process().pid, None)
     assert processes.stop_tree(None, 1.0) == "no_identity"
+
+
+@pytest.mark.parametrize("left_children", [False, True])
+def test_a_process_that_ends_while_being_stopped(monkeypatch, left_children):
+    """Seen on Windows: it was there a moment ago, and gone when asked for its state."""
+    child = subprocess.Popen(SLEEP) if left_children else None
+    process = subprocess.Popen(SLEEP)
+    pid, started = processes.identity(process.pid)
+    kept = [psutil.Process(child.pid)] if child else []
+    real = psutil.Process.status
+
+    def status(self):
+        if self.pid == pid:
+            raise psutil.NoSuchProcess(pid)
+        return real(self)
+
+    monkeypatch.setattr(psutil.Process, "children", lambda self, recursive: kept)
+    monkeypatch.setattr(psutil.Process, "status", status)
+    try:
+        said = processes.stop_tree(pid, started)
+        assert said == ("stopped" if child else "already_exited")
+        if child:
+            assert child.wait(timeout=5) is not None
+    finally:
+        for p in (process, child):
+            if p:
+                p.kill()
+                p.wait()

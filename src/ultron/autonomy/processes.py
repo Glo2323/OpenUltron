@@ -65,7 +65,13 @@ def stop_tree(pid: Any, started_at: Any, *, timeout: float = 3.0) -> str:
         return "already_exited"
     except psutil.AccessDenied:
         return "access_denied"
-    if process.status() == psutil.STATUS_ZOMBIE:
+    try:
+        ended = process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:  # it ended just now; what it started may not have
+        ended = True
+    except psutil.Error:
+        ended = False
+    if ended and len(family) == 1:
         return "already_exited"
     for member in family:
         try:
