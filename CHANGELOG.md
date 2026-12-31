@@ -46,6 +46,12 @@ age, from Google News, or the BBC when that doesn't answer. No key needed.
 
 ### Fixed
 
+**The status and the transcript follow him to the end.** After his answer the window said
+Standby while he was still working. It now says Working, Waiting or Needs you, with what
+on. Results, reminders and briefs always land in the transcript, also when the desktop
+app speaks them or he is busy, and so does what you say to the desktop app. They are still
+there after a reload. What he says on his own isn't sent to an AI model from there.
+
 **Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the
 microphone, so sentences are recorded and written down by the PC instead, or by Google
 with your own key when the PC can't. The microphone button no longer hangs when iOS

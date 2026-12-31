@@ -172,6 +172,8 @@ export type HistoryEntry = {
   role: 'user' | 'ultron';
   text: string;
   from?: string;
+  /** 'event': he said it on his own. Shown, but never sent to a model. */
+  kind?: string;
 };
 
 function readQueue(): HistoryEntry[] {

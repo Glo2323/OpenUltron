@@ -19,6 +19,7 @@ import smtplib
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -3861,6 +3862,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         from ultron.server import assistant_tools
 
         said = ""  # each sentence is remembered as soon as it's complete
+        whole = ""
         if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
             yield _UNVERIFIED
             return
@@ -3890,6 +3892,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             for item in reply_events(req.conversation_id, messages):
                 if isinstance(item, str):
                     said += item
+                    whole += item
                     if re.search(r"[.!?।]\s*$", said):
                         assistant_tools.remember_said(said)
                         said = ""
@@ -3905,6 +3908,8 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             yield f" {detail['message']}"
         finally:
             assistant_tools.remember_said(said)
+            if req.conversation_id == "desktop":
+                _show_desktop_turn(req.messages, whole)
 
     chunks = body()
     phone = phone_link.verify(request.headers.get(phone_link.HEADER))
@@ -3915,6 +3920,24 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _show_desktop_turn(messages: list[Any], reply: str) -> None:
+    """The desktop app has no transcript of its own: the Ultron window shows its turns."""
+    from ultron.server import assistant_tools
+
+    asked = next((m.get("content") for m in reversed(messages)
+                  if m.get("role") == "user"), "")  # fmt: skip
+    if not reply.strip() or not isinstance(asked, str):  # an echo is no turn
+        return
+    turn, now = uuid.uuid4().hex, time.time()
+    assistant_tools.show_lines([
+        {"id": f"desktop-{turn}-{end}", "ts": ts, "role": role, "text": text.strip()}
+        for end, ts, role, text in (
+            ("u", now, "user", asked),
+            ("r", now + 0.001, "ultron", reply),
+        )
+    ])  # fmt: skip
 
 
 def _phone_turn(req: _ReplyRequest, chunks: Any, failed: Any) -> Any:
@@ -4897,6 +4920,8 @@ def _append_history(entries: list[Any]) -> int:
                 "role": e["role"],
                 "text": text[:4000],
                 "from": "phone" if e.get("from") == "phone" else "pc",
+                # Said on his own. The page shows it but never sends it to a model.
+                **({"kind": "event"} if e.get("kind") == "event" else {}),
             }
         )
     if added:
@@ -4972,16 +4997,31 @@ def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any
     return {"ok": True}
 
 
+def _working() -> dict[str, str] | None:
+    """What he is doing in the background. A fault there must not stop the reminders."""
+    try:
+        from ultron.projects import working
+
+        return working.now()
+    except Exception:
+        logger.warning("Could not read what is being worked on", exc_info=True)
+        return None
+
+
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
     request: Request,
     client: str = "hud",
     listening: bool = False,
     visible: bool | None = None,
+    since: float | None = None,
 ) -> dict[str, Any]:
     """Reminders / morning brief waiting to be spoken. The HUD reports when it
     is listening so the background desktop app pauses its own mic (no double answers).
-    The phone's web app also says whether it is on screen (*visible*)."""
+    The phone's web app also says whether it is on screen (*visible*).
+
+    "events" are for the one app that speaks them. "lines" are for the transcript of
+    every page: all of them newer than *since*, the "now" of the page's last call."""
     _check(request)
     import time as _time
 
@@ -5002,8 +5042,14 @@ def ultron_events(
     from ultron import owner_lock
     from ultron.server import pilot_mode, sentinel_mode
 
+    now = _time.time()
+    if since is None:  # just opened: the history has the rest
+        since = now - 30
     return {
         "events": assistant_tools.pop_events() if take else [],
+        "lines": assistant_tools.lines_since(since) if client == "hud" else [],
+        "now": now,
+        "working": _working(),
         "notes": notes,
         "hud_listening": hud_listening(),
         "look": sentinel_mode.look(),

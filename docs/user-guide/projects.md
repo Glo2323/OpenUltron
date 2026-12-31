@@ -171,6 +171,20 @@ own email. Email is off until you turn it on. The same alert isn't repeated for 
 hours. Choose the kinds, the channels and quiet hours on the same page. Critical errors
 come through quiet hours.
 
+Whatever Ultron says on his own is also in the transcript of the Ultron window, whichever
+app spoke it.
+
+## While he works
+
+After his answer the status in the Ultron window says what goes on in the background:
+
+- **Working**: he or a coding agent is at it, for example "calc: running the tests".
+- **Waiting**: he goes on by himself later, for example when Claude's limit is over.
+- **Needs you**: he stopped, and the line says what he needs.
+- **Standby**: nothing is open.
+
+An app he started for you that simply keeps running doesn't count as work.
+
 ## In a terminal
 
 ```bash

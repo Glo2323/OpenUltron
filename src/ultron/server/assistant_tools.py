@@ -30,6 +30,7 @@ import subprocess
 import threading
 import time
 import unicodedata
+import uuid
 import webbrowser
 from collections import deque
 from datetime import date, datetime, timedelta
@@ -282,9 +283,44 @@ _EVENTS: deque[dict[str, Any]] = deque(maxlen=50)
 _HUD_LISTENING = {"at": 0.0}
 
 
+# What the transcript shows, whichever app speaks it. Reading takes nothing away, so
+# every open page gets each line; the id keeps one line from being shown twice.
+_LINES: deque[dict[str, Any]] = deque(maxlen=60)
+
+
 def push_event(kind: str, text: str, **extra: Any) -> None:
-    _EVENTS.append({"kind": kind, "text": text, "ts": time.time(), **extra})
+    """Something Ultron says on his own: one app speaks it, every page shows it."""
+    alert = extra.get("alert_id")  # an alert said again after a restart is one line
+    entry = {
+        "id": f"event-{f'alert-{alert}' if alert is not None else uuid.uuid4().hex}",
+        "ts": time.time(),
+        "role": "ultron",
+        "text": text,
+        "kind": "event",
+    }
+    show_lines([entry])
+    _EVENTS.append(
+        {"kind": kind, "text": text, "ts": entry["ts"], "id": entry["id"], **extra}
+    )
     remember_said(text)
+
+
+def show_lines(entries: list[dict[str, Any]]) -> None:
+    """Put lines in the transcript of every open page, and in the shared history."""
+    known = {line["id"] for line in _LINES}
+    _LINES.extend(e for e in entries if e["id"] not in known)
+    try:
+        from ultron.server import ultron_brain
+
+        ultron_brain._add_history(entries)
+    except Exception:  # a full disk must not silence him
+        logger.warning("Could not save to the chat history", exc_info=True)
+
+
+def lines_since(ts: float) -> list[dict[str, Any]]:
+    """Newer lines, and those of the last moments again: one may have been on its way
+    in when the page asked before. The page knows them by their id."""
+    return [line for line in list(_LINES) if line["ts"] > ts - 5]
 
 
 def waiting_events() -> list[dict[str, Any]]:

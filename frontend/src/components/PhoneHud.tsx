@@ -6,6 +6,7 @@ import { openKeyPage } from '../lib/brain';
 import { onNativePhone } from '../lib/phone';
 import { allowPilot } from '../lib/pilot';
 import { lessons, unlearn, type Lesson } from '../lib/teach';
+import { statusWord, type Work } from '../lib/transcript';
 
 /**
  * The phone's face: one living core, one line of large text, one glass dock in thumb
@@ -64,6 +65,7 @@ export function PhoneHud(p: {
   linked: boolean;
   local: boolean; // Gemma, on this phone, is answering
   log: Line[];
+  work: Work | null; // what the PC does in the background
   heard: string;
   callMe: string;
   look: 'orb' | 'humanoid';
@@ -151,10 +153,11 @@ export function PhoneHud(p: {
         {p.orb}
       </button>
 
-      {(head || note) && (
+      {(head || note || p.work) && (
         <section className="ph-say" aria-live="polite">
           <p className="ph-state">{state}</p>
           {head && <p className={`ph-head ph-${size} ${waiting ? 'ph-wait' : ''}`}>{head}</p>}
+          {p.work && <p className="ph-note" role="status"><b>{statusWord('idle', '', p.work)}</b> {p.work.text}</p>}
           {note && <p className="ph-note" role="status">{note}</p>}
         </section>
       )}
