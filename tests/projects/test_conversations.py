@@ -90,7 +90,7 @@ def test_words_after_a_huge_line_and_passed_on_from_a_chat(talk):
         wake,
         "<relay>another program</relay>",
         '<pasted_content id="x">my error</pasted_content>',
-        '@"C:\\a b\\x.png" <wake><message from="human" trust="principal"></message></wake>',
+        '@"C:\\a b\\x.png" <wake reason="mention"></wake>',
         [{"type": "image", "source": "A" * 4_000_000}],
     ]
     with path.open("a", encoding="utf-8") as f:
