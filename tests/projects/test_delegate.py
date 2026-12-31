@@ -9,7 +9,7 @@ import pytest
 from tests.projects.conftest import git, until
 from ultron.autonomy import processes
 from ultron.autonomy.project_worker import default_controller
-from ultron.projects import commands, delegate, policy, registry
+from ultron.projects import agents, commands, delegate, policy, registry
 
 MUL = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"
 BROKEN = "def add(a, b):\n    return a - b\n"
@@ -252,3 +252,11 @@ def test_caches_are_not_an_agents_work_and_do_not_block_a_merge(
     delegate.merge(done, db)
     assert (app / "calc.py").read_text() == MUL
     assert (app / "__pycache__" / "calc.x.pyc").read_text() == "mine"
+
+
+def test_a_claude_code_that_crashes_is_not_ready(claude):
+    assert agents.check("claude")["ready"]
+    claude.cli.with_name("fake_claude.py").write_text("raise SystemExit('TypeError')")
+    found = agents.check("claude")
+    assert found["installed"] and not found["ready"]
+    assert "doesn't start" in found["why"]

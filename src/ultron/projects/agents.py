@@ -94,6 +94,12 @@ def check(agent: str) -> dict[str, Any]:
             result["why"] = "Claude Code isn't installed on this PC."
             return result
         result.update(installed=True, version=_version(cli))
+        if not result["version"]:
+            result["why"] = (
+                "Claude Code is installed but doesn't start. An old version may not "
+                "work with your Node.js: update Claude Code, then retry this task."
+            )
+            return result
         state = claude_executor.signed_in(cli)
         result["ready"] = state is not False
         if state is False:
