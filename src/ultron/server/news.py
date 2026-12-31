@@ -433,6 +433,7 @@ HOW_TO_SAY = (
 
 HOW_TO_TELL = (
     "Sum the story up in three or four spoken sentences, only from the text above, and "
+    " "
     "name the site it was read on. If it is only search results, say that you couldn't read the "
     "article itself. Don't fetch it again."
 )
