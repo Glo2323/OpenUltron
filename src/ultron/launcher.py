@@ -246,6 +246,27 @@ def desktop_processes() -> list:
     return found
 
 
+def other_folder(procs: list) -> Path | None:
+    """The folder a running copy was installed in, when that isn't this one.
+
+    Opening its window instead of this version would look like an update that did
+    nothing. None when it is this copy, or can't be told."""
+    import psutil
+
+    folders = set()
+    for p in procs:
+        try:
+            exe = Path((p.cmdline() or [""])[0])
+        except (psutil.Error, OSError):
+            continue
+        if len(exe.parents) > 3 and exe.parents[1].name.lower() in (".venv", "venv"):
+            folders.add(exe.parents[2])
+    here = os.path.normcase(os.path.abspath(ROOT))
+    if any(os.path.normcase(os.path.abspath(f)) == here for f in folders):
+        return None
+    return next(iter(folders), None)
+
+
 def listening_ports(ports: list[int], wait_s: float = 0.25) -> list[int]:
     """Which of these local ports something listens on. All are tried at once, and
     within wait_s: on Windows a closed port is refused only after about 2 seconds, so
@@ -686,6 +707,23 @@ def main(argv: list[str] | None = None) -> int:
 
     say("")
     running = desktop_processes()
+    other = other_folder(running)
+    if other:
+        say(f"[!] Another copy of Ultron is running, from {other}.")
+        say(f"    This one, in {ROOT}, can't start until that one has stopped.")
+        if not interactive or not first_run._yes(input, "Stop the other copy?", True):
+            say(
+                "    Quit it from the tray icon (right-click > Quit), then start again."
+            )
+            return 1
+        stop(running)
+        if desktop_processes():
+            say(
+                "[X] It didn't stop. End pythonw.exe in Task Manager, then start again."
+            )
+            return 1
+        say("  Stopped.")
+        running = []
     if running and (server_up() or wait_for_start(running)):
         say("Ultron is already running: opening its window.")
         start_app()  # a second copy only brings the window to the front

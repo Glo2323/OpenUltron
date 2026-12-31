@@ -2188,7 +2188,9 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     (
         re.compile(
-            r"(please )?(restart|reboot|reload) (yourself|ultron)( please)?", re.I
+            r"(please )?(restart|reboot|reload) (yourself|ultron|your systems?)( now)?"
+            r"( please)?",
+            re.I,
         ),
         lambda m: _restart(),
     ),
@@ -2453,6 +2455,9 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 def _instant(conv: str, said: str) -> str | None:
     text = _FILLER.sub("", said.strip())
+    # "Ultron, restart": without this a model would only say that it does.
+    if re.fullmatch(r"\W*ultron\W+(restart|reboot|reload)( now)?\W*", said, re.I):
+        text = "restart yourself"
     from ultron.server import project_tools
 
     wanted = project_tools.phrase(text)
