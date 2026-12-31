@@ -375,3 +375,27 @@ def test_the_report_says_what_the_agent_found():
     said = "**Why:** the build ran twice. ```js\nx()\n``` I made it run once. "
     short = _in_short(said + "z" * 400)
     assert short == "Why: the build ran twice. I made it run once."
+
+
+@pytest.mark.parametrize(
+    ("asked", "meant"),
+    [
+        ("in calc, make the frontend nicer", "calc"),
+        ("in calc, add login to frontend and backend", "calc"),
+        ("in backend, add a version endpoint", "backend"),
+        ("add a version endpoint to the backend project", "backend"),
+        ("add a version endpoint to the backend", ""),
+        ("in frontend 2, add a dark mode", "frontend 2"),
+        ("connect frontend and backend", ""),
+    ],
+)
+def test_projects_with_everyday_names(chat, work, asked, meant):  # noqa: F811
+    from ultron.projects import registry
+    from ultron.server import project_tools
+
+    for name in ("frontend", "backend", "frontend 2"):
+        (work / name).mkdir()
+        (work / name / "a.py").write_text("x = 1\n")
+        registry.register(work / name)
+    found = project_tools.named_in(asked)
+    assert (found["name"] if found else "") == meant

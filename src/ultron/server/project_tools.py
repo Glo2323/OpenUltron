@@ -1307,12 +1307,26 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
 
 def named_in(text: str) -> dict[str, Any] | None:
     """The one project the user named in these words, or None."""
-    found = []
+    found, everyday = [], []
     # "calc" is also in "calc-web": the longest first, and each place counts once.
     for p in sorted(registry.projects(), key=lambda p: -len(p["name"])):
-        text, count = re.subn(_name_of(p), " ", text, flags=re.I)
-        found += [p] if count else []
+        name = _name_of(p)
+        if _EVERYDAY.fullmatch(p["name"]):
+            # "the backend" is a part of some project, "backend" and "the backend
+            # project" are the one with that name.
+            name = rf"(?:(?<!the )(?<!its )(?<!a ){name}|{name}(?= (?:project|repo)\b))"
+        text, count = re.subn(name, " ", text, flags=re.I)
+        if count:
+            (everyday if _EVERYDAY.fullmatch(p["name"]) else found).append(p)
+    found = found or everyday
     return found[0] if len(found) == 1 else None
+
+
+_EVERYDAY = re.compile(
+    r"front[ -]?end|back[ -]?end|server|client|api|apps?|web(?:site)?|site|tests?|docs?|"
+    r"notes|demo|mobile|desktop|dashboard|code|scripts?|database|ui",
+    re.I,
+)
 
 
 def _name_of(project: dict[str, Any]) -> str:
