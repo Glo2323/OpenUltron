@@ -612,8 +612,8 @@ def words(job: dict[str, Any], store: ProjectStore | None = None) -> str:
         now = steps[job["at"]]
         again = ", second try" if now["tries"] else ""
         return (
-            f"{name}: {len(done)} of {len(steps)} step(s) done. Now: {now['title']}"
-            f"{again}."
+            f"{name}: {len(done)} of {len(steps)} step(s) done. "
+            f"Now: {now['title'].rstrip('.')}{again}."
         )
     if job["state"] == CHECKING:
         return (
