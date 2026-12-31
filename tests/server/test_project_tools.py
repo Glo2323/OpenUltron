@@ -365,3 +365,45 @@ def test_settings_routes(client, home, work):  # noqa: F811
     assert page.json()["folders"] == []
     assert json.dumps(client.get("/v1/ultron/permissions").json())
     assert files.history() == []
+
+
+@pytest.mark.parametrize(
+    "words", ["{}", '"{}"', "my projects are in {}", "add the folder {}.", "use {}"]
+)
+def test_answering_with_the_folder_is_enough(app, home, words):  # noqa: F811
+    policy.revoke_folder(app.parent)
+    assert "which folder" in say(
+        "check with claude and tell me how my project is going"
+    )
+    said = words.format(app.parent)
+    assert "I'll approve that folder" in say(said)
+    assert "I added calc" in ultron_brain._approved(
+        "t", ultron_brain._DRAFTS["t"], "yes"
+    )
+    ultron_brain._DRAFTS.clear()
+    assert say("check with claude and tell me how my project is going").startswith(
+        "calc"
+    )
+
+
+def test_a_projects_own_folder_is_added(app, home):  # noqa: F811
+    policy.revoke_folder(app.parent)
+    assert "add it as a project" in say(str(app))
+    assert "Added calc" in ultron_brain._approved("t", ultron_brain._DRAFTS["t"], "yes")
+    assert policy.folders() == [app]
+
+
+def test_other_paths_are_left_alone(home):  # noqa: F811
+    for text in ("/no/such/folder", "open /etc/hosts", "what is in /tmp"):
+        assert project_tools.phrase(text) is None
+
+
+def test_a_folder_named_after_ultron_keeps_its_name(tmp_path, home):  # noqa: F811
+    folder = tmp_path / "OpenUltron"
+    folder.mkdir()
+    (tmp_path / "Open").mkdir()
+    for words in (str(folder), f"Ultron, add {folder} please", f"use {folder}"):
+        ultron_brain._DRAFTS.clear()
+        said = say(words)
+        assert said is None or str(folder) in said, words
+    assert str(folder) in say(str(folder))
