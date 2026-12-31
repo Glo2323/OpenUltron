@@ -124,6 +124,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from ultron.cli.operators_cmd import operators
     from ultron.cli.optimize_cmd import optimize_group
     from ultron.cli.pearl_cmd import pearl
+    from ultron.cli.projects_cmd import projects
     from ultron.cli.quickstart_cmd import quickstart
     from ultron.cli.registry_cmd import registry
     from ultron.cli.scheduler_cmd import scheduler
@@ -149,6 +150,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(channels, "channels")
     cli.add_command(scheduler, "scheduler")
     cli.add_command(autonomy, "autonomy")
+    cli.add_command(projects, "projects")
     cli.add_command(doctor, "doctor")
     cli.add_command(agent, "agents")
     cli.add_command(workflow, "workflow")

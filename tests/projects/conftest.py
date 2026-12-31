@@ -92,6 +92,7 @@ def claude(tmp_path, monkeypatch, home):
         return [json.loads(x) for x in lines]
 
     plan.calls = calls
+    plan.cli = cli
     plan({"say": "Nothing to say."})
     yield plan
     for item in project_worker.default_controller().memory.list_projects():

@@ -80,7 +80,7 @@ _TOOL_PERMISSION = {
 # Still answered during an emergency stop: looking, and stopping things.
 _SAFE_WHILE_STOPPED = {
     "get_weather", "web_search", "recall", "list_reminders", "calendar_events",
-    "system_status", "app_usage", "project_status", "sentinel_mode",
+    "system_status", "app_usage", "sentinel_mode", "projects", "ultron_safety",
 }  # fmt: skip
 
 _LOCK = threading.RLock()

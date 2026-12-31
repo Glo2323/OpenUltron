@@ -252,6 +252,18 @@ def workflow_context() -> str:
     )
 
 
+def stop_all() -> int:
+    """End every OpenCode process the bridge started. Returns how many."""
+    with _ACTIVE_LOCK:
+        records = list(_ACTIVE.values())
+    # Until OpenCode has started, the record names Ultron itself: never end that.
+    return sum(
+        processes.stop_tree(r["worker_pid"], r["worker_started_at"]) == "stopped"
+        for r in records
+        if r["worker_pid"] != os.getpid()
+    )
+
+
 def active_work_items() -> list[dict[str, Any]]:
     """Verified in-flight OpenCode bridge work, or a workflow waiting on a reply."""
     items: list[dict[str, Any]] = []

@@ -126,8 +126,13 @@ def _python_path(cwd: Any) -> dict[str, str]:
     separate copy must test its own code, not the original's."""
     if not any((cwd / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg")):
         return {}
+    # Tests can run twice within a second of an edit: Python would then take its
+    # cached copy of the old file for the new one.
     places = [cwd / "src", cwd] if (cwd / "src").is_dir() else [cwd]
-    return {"PYTHONPATH": os.pathsep.join(str(p) for p in places)}
+    return {
+        "PYTHONPATH": os.pathsep.join(str(p) for p in places),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
 
 
 def main(argv: list[str]) -> int:

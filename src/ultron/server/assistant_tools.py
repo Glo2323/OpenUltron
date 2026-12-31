@@ -275,9 +275,14 @@ _EVENTS: deque[dict[str, Any]] = deque(maxlen=50)
 _HUD_LISTENING = {"at": 0.0}
 
 
-def push_event(kind: str, text: str) -> None:
-    _EVENTS.append({"kind": kind, "text": text, "ts": time.time()})
+def push_event(kind: str, text: str, **extra: Any) -> None:
+    _EVENTS.append({"kind": kind, "text": text, "ts": time.time(), **extra})
     remember_said(text)
+
+
+def waiting_events() -> list[dict[str, Any]]:
+    """Events nobody has picked up yet."""
+    return list(_EVENTS)
 
 
 def _fire_reminder(text: str, reminder_id: int) -> None:
@@ -343,6 +348,11 @@ def pop_events() -> list[dict[str, Any]]:
     out = []
     while _EVENTS:
         out.append(_EVENTS.popleft())
+    alerts = [e["alert_id"] for e in out if "alert_id" in e]
+    if alerts:
+        from ultron.projects import notify
+
+        notify.heard(alerts)
     return out
 
 
@@ -473,6 +483,9 @@ def start() -> None:
     threading.Thread(
         target=_warm_vision, name="ultron-warm-vision", daemon=True
     ).start()
+    from ultron.projects import monitor
+
+    monitor.start()
 
 
 # -- calendar ---------------------------------------------------------------------
