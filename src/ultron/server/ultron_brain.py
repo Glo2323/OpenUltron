@@ -2606,6 +2606,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 
 def _instant(conv: str, said: str) -> str | None:
+    _FINAL.pop(conv, None)  # an answer nobody took belongs to an earlier message
     text = _FILLER.sub("", said.strip())
     # "Ultron, restart": without this a model would only say that it does.
     if re.fullmatch(r"\W*ultron\W+(restart|reboot|reload)( now)?\W*", said, re.I):
