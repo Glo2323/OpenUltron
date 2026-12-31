@@ -378,7 +378,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search the web for current information (news, prices, facts, events). Returns titles, links and snippets.",
+            "description": "Search the web for current information (prices, facts, events; for news use latest_news). Returns titles, links and snippets.",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -877,6 +877,7 @@ def _modules() -> tuple[Any, ...]:
         browser_control,
         game_mode,
         meeting_scheduler,
+        news,
         opencode_bridge,
         pc_control,
         project_control,
@@ -899,6 +900,7 @@ def _modules() -> tuple[Any, ...]:
         game_mode,
         video_learn,
         meeting_scheduler,
+        news,
     ]
     if desktop_control_enabled():
         from ultron.server import desktop_control
@@ -2459,7 +2461,10 @@ def _instant(conv: str, said: str) -> str | None:
     # "Ultron, restart": without this a model would only say that it does.
     if re.fullmatch(r"\W*ultron\W+(restart|reboot|reload)( now)?\W*", said, re.I):
         text = "restart yourself"
-    from ultron.server import project_tools
+    from ultron.server import news, project_tools
+
+    if story := news.open_asked(conv, text):
+        return _run_tool(conv, "latest_news", story, said)
 
     wanted = project_tools.phrase(text, said)
     if wanted:
@@ -2622,6 +2627,11 @@ def _named_app(text: str) -> str | None:
 def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
     """Live data for the user's question (their open web page, weather or web search), or None."""
     ask = _ASK.sub("", said.strip())
+    from ultron.server import news
+
+    if wanted := news.ask_for(conv, ask):
+        told = _run_tool(conv, "latest_news", wanted, said)
+        return f"{told}\n{news.HOW_TO_SAY}"
     about_page = _OWN_PAGE.search(ask) or (
         _OWN_PAGE.search(recent) and _PAGE_ACT.search(ask)
     )

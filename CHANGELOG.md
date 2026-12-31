@@ -27,6 +27,11 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**The latest news.** Ask for the news, sports or tech headlines, or news about anyone
+or anything, and say "open the second one" to read a story. Each comes with its source and
+age, from Google News, or the BBC when that doesn't answer. No key needed.
+`ULTRON_NEWS_REGION` (such as `GB:en`) picks the country. The morning brief uses it too.
+
 ### Fixed
 
 **Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the
