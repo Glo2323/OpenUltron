@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { ago, call, checkText, type Card, type Run, type Task } from '../lib/projects';
-import { ProjectCard, TaskCard } from './ProjectsPage';
+import { ago, call, checkText, type Card, type Job, type Run, type Task } from '../lib/projects';
+import { GitHubNews, JobCard, ProjectCard, TaskCard } from './ProjectsPage';
 
 const fetched = vi.hoisted(() => vi.fn());
 vi.mock('../lib/api', () => ({ apiFetch: fetched }));
@@ -45,6 +45,29 @@ describe('Projects page', () => {
   it('marks a finding that points at nothing', () => {
     const html = show({ findings: [{ file: 'x.py', line: 1, severity: 'high', problem: 'p', fix: '', located: false }] });
     expect(html).toContain('that place doesn’t exist');
+  });
+
+  it('asks for a grade when a job has ended, and not before', () => {
+    const job: Job = {
+      id: 'm', project_id: 'p', goal: 'Multiply', state: 'Done', open: false, at: 1, why: '', files: ['calc.py'], judgement: '',
+      steps: [{ title: 'Add mul', state: 'done', tries: 1, tested: true }], grade: '', comment: '', created: 0, updated: 0,
+      merged: false, merge_task: 'd', say: 'calc: done.',
+    };
+    const showJob = (j: Partial<Job>) => renderToStaticMarkup(<JobCard job={{ ...job, ...j }} act={vi.fn()} busy={false} />);
+    expect(showJob({})).toContain('Give grade');
+    expect(showJob({})).toContain('Merge into my project');
+    expect(showJob({})).toContain('(tests passed)');
+    const open = showJob({ state: 'Working', open: true, merge_task: '' });
+    expect(open).toContain('Stop');
+    expect(open).not.toContain('Give grade');
+    expect(open).not.toContain('Merge');
+  });
+
+  it('links only to GitHub, and marks a stranger’s pull request', () => {
+    const pull = { number: 7, title: 'Hi', author: 'x', claude: false, outside: true, state: 'open', draft: false, url: 'javascript:alert(1)', merged: null };
+    const html = renderToStaticMarkup(<GitHubNews found={{ repo: 'me/calc', ts: 1, pulls: [pull], why: '' }} />);
+    expect(html).not.toContain('href');
+    expect(html).toContain('not one of your branches');
   });
 
   it('says when a project’s folder is gone', () => {

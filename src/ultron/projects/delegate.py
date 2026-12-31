@@ -63,10 +63,13 @@ def _link(source: Path, target: Path) -> None:
         target.symlink_to(source, target_is_directory=True)
 
 
-def _make_copy(folder: Path, name: str, branch: str) -> Path:
+def _make_copy(folder: Path, name: str, branch: str, onto: str = "") -> Path:
     target = get_data_dir() / "worktrees" / name
     target.parent.mkdir(parents=True, exist_ok=True)
-    git.git(folder, "worktree", "add", "-b", branch, str(target), "HEAD", timeout=300)
+    git.git(
+        folder, "worktree", "add", "-b", branch, str(target), onto or "HEAD",
+        timeout=300,
+    )  # fmt: skip
     for item in LINKED:
         if (folder / item).is_dir() and not (target / item).exists():
             try:
@@ -96,9 +99,11 @@ def start(
     next_agent: str = "",
     next_request: str = "",
     parent_id: str = "",
+    onto: str = "",
     store: ProjectStore | None = None,
 ) -> dict[str, Any]:
-    """Create the task and start its worker. *kind* is ``review`` or ``build``."""
+    """Create the task and start its worker. *kind* is ``review`` or ``build``.
+    *onto* is a commit to go on from, instead of what the project has now."""
     store = store or default_store()
     policy.require(agents.PERMISSION[agent])
     if kind not in ("review", "build"):
@@ -119,7 +124,7 @@ def start(
 
     delegation_id = new_id("d")
     title = (title or request.splitlines()[0])[:100]
-    own_copy = isolated(project) and (kind == "build" or agent == "local")
+    own_copy = isolated(project) and (kind == "build" or agent == "local" or bool(onto))
     if agent == "local" and not own_copy:
         # Its file tool can write, so without a copy a "review" could change files.
         raise DelegationError(
@@ -138,12 +143,12 @@ def start(
                 f"{project['name']}, which isn't in Git. One at a time there."
             )
         files.backup(folder)
-    workspace, branch, base = folder, "", git.head(folder)
+    workspace, branch, base = folder, "", onto or git.head(folder)
     if own_copy:
         name = f"{_slug(title)}-{delegation_id[-6:]}"
         branch = f"ultron/{name}"
         try:
-            workspace = _make_copy(folder, name, branch)
+            workspace = _make_copy(folder, name, branch, onto)
         except GitError as exc:
             raise DelegationError(f"I couldn't make a separate copy: {exc}") from exc
 
@@ -581,8 +586,9 @@ def overlaps(d: dict[str, Any], store: ProjectStore | None = None) -> dict[str, 
     mine = set(d["result"].get("files") or [])
     found = {}
     for other in (store or default_store()).rows(
-        "delegations", "project_id=? AND id<>? AND branch<>''",
-        (d["project_id"], d["id"]),
+        "delegations",
+        "project_id=? AND id<>? AND branch<>'' AND (parent_id='' OR parent_id<>?)",
+        (d["project_id"], d["id"], d["parent_id"]),
     ):  # fmt: skip
         shared = mine & set(other["result"].get("files") or [])
         if shared and not other["result"].get("merged") and _has_copy(other):
@@ -594,12 +600,21 @@ def _has_copy(d: dict[str, Any]) -> bool:
     return bool(d["branch"]) and Path(d["workspace"]).is_dir()
 
 
+def is_part(d: dict[str, Any]) -> bool:
+    """One step of a job Ultron manages. Only its last branch holds the whole."""
+    return d["parent_id"].startswith("m_") and not d["result"].get("final")
+
+
 def merge(d: dict[str, Any], store: ProjectStore | None = None) -> str:
     """Bring finished work into the project's current branch, or change nothing."""
     store = store or default_store()
     policy.require("merge")
     if not d["branch"]:
         raise DelegationError("That work was done in the project itself.")
+    if is_part(d):
+        raise DelegationError(
+            "That is one step of a job I'm managing. Wait for the end."
+        )
     if d["outcome"] not in (COMPLETED, VERIFIED):
         raise DelegationError(f"“{d['title']}” isn't finished: {state(d)['state']}.")
     if d["result"].get("merged"):

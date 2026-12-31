@@ -12,7 +12,7 @@ from typing import Any
 
 import psutil
 
-from ultron.projects import agents, commands, delegate, git, registry
+from ultron.projects import agents, commands, delegate, git, github, manage, registry
 from ultron.projects.store import ProjectStore, default_store
 
 # The state that says most about a project, first.
@@ -60,7 +60,7 @@ def task_view(d: dict[str, Any], store: ProjectStore | None = None) -> dict[str,
         "can_merge": bool(
             d["branch"] and d["outcome"] in (delegate.COMPLETED, delegate.VERIFIED)
             and d["kind"] == "build" and not result.get("merged")
-            and not result.get("dropped")
+            and not result.get("dropped") and not delegate.is_part(d)
         ),
     }  # fmt: skip
 
@@ -165,7 +165,8 @@ def report(
         return {
             "project": project, "missing": True, "state": delegate.UNKNOWN,
             "tasks": tasks, "repository": {"git": False}, "processes": [], "runs": [],
-            "checks": {}, "claude": None, "blockers": ["Its folder is gone."],
+            "checks": {}, "claude": None, "github": None, "jobs": [],
+            "blockers": ["Its folder is gone."],
             "facts": registry.facts(project["id"], store=store),
             "activity": store.rows("activity", *where, "ORDER BY id DESC LIMIT 40"),
         }  # fmt: skip
@@ -192,6 +193,11 @@ def report(
         "checks": checks,
         "claude": agents.claude_sessions(folder) if sessions else None,
         "blockers": blockers,
+        "github": github.known(project, store),
+        "jobs": [
+            manage.view(j, store)
+            for j in store.rows("jobs", *where, "ORDER BY created DESC LIMIT 5")
+        ],
         "facts": registry.facts(project["id"], store=store),
         "activity": store.rows("activity", *where, "ORDER BY id DESC LIMIT 40"),
     }
@@ -245,6 +251,8 @@ def words(r: dict[str, Any], *, agent: str = "") -> str:
     if r["missing"]:
         return f"{project['name']}'s folder is gone: {project['path']}."
     lines = [f"{project['name']}."]
+    if r["jobs"] and r["jobs"][0]["open"]:
+        lines.append(f"I'm managing it. {r['jobs'][0]['say']}")
     tasks = [t for t in r["tasks"] if not agent or t["agent"] == agents.NAMES[agent]]
     shown = [t for t in tasks if t["state"] in delegate.OPEN][:4] or tasks[:2]
     for t in shown:
@@ -293,6 +301,8 @@ def words(r: dict[str, Any], *, agent: str = "") -> str:
         lines.append(line + ".")
     else:
         lines.append("It isn't in Git, so I can't see its history.")
+    if r["github"] and r["github"]["pulls"]:
+        lines.append(github.words(r["github"]))
     running = [f"{x['command'][:60]} (process {x['pid']})" for x in r["runs"]]
     ports = [
         f"{p['name']} on port {p['ports'][0]}" for p in r["processes"] if p["ports"]

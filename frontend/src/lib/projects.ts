@@ -24,6 +24,23 @@ export interface Card {
   failed_tasks: number; running: number; test: Run | null;
 }
 
+/** One goal Ultron works on by himself, step by step. */
+export interface Job {
+  id: string; project_id: string; goal: string; state: 'Planning' | 'Working' | 'Checking' | 'Done' | 'Stuck' | 'Stopped';
+  open: boolean; at: number; steps: { title: string; state: 'waiting' | 'done' | 'failed'; tries: number; tested: boolean }[];
+  why: string; files: string[]; judgement: string; grade: string; comment: string; created: number; updated: number;
+  merged: boolean; merge_task: string; say: string;
+}
+
+export interface Pull {
+  number: number; title: string; author: string; claude: boolean; outside: boolean; state: string; draft: boolean;
+  url: string; merged: number | null; checks?: string;
+}
+
+export interface Conversation { id: string; count: number; said: { who: 'you' | 'claude'; text: string; ts: number | null }[] }
+
+export const GRADES = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D+', 'D', 'D-', 'F'];
+
 export interface Alert { id: number; kind: string; title: string; text: string; ts: number; seen: number }
 
 export interface Overview {
@@ -41,6 +58,7 @@ export interface Report {
   processes: { pid: number; name: string; started: number; ports: number[] }[];
   checks: Record<string, Run | null>;
   claude: { asked: boolean; live: { id: string; name: string; status: string }[]; last_seen: { ts: number } | null; why: string } | null;
+  jobs: Job[]; github: { repo: string; ts: number; pulls: Pull[]; why: string } | null;
   facts: { id: number; kind: string; text: string }[];
   activity: { id: number; source: string; kind: string; text: string; ts: number }[];
 }

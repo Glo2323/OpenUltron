@@ -7,7 +7,7 @@ It makes a small project with a bug in a temporary folder, has the real Claude C
 review and repair it, and checks the outcome. Your own Ultron data and projects are
 not touched. It uses a little of your Claude plan. ``--no-claude`` leaves that part
 out, ``--no-desktop`` the part that opens and closes Notepad. ``--opencode`` also
-gives OpenCode a task.
+gives OpenCode a task, and ``--no-manage`` leaves out the goal Ultron manages himself.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from ultron.projects import (  # noqa: E402
     agents,
     commands,
     delegate,
+    manage,
     monitor,
     notify,
     policy,
@@ -177,6 +178,39 @@ def repair(agent: str) -> Callable[[], str]:
     return work
 
 
+def managed() -> str:
+    """Ultron runs a small goal by himself, from the plan to the last review."""
+    project = registry.find()
+    if "test" not in project["commands"]:
+        raise AssertionError("the project has no tests to check with")
+    job = manage.start(
+        project, "Add a function average(prices) to prices.py, with a unittest for it."
+    )
+    watcher, end, shown = monitor.Monitor(), time.time() + 20 * 60, ""
+    while job["state"] in manage.OPEN:
+        if time.time() > end:
+            manage.stop(job)
+            raise AssertionError("It took too long, so I stopped it.")
+        watcher.tick()
+        job = manage.find()
+        said = manage.words(job)
+        if said != shown:
+            shown = said
+            print(f"    {said[:200]}", flush=True)
+        time.sleep(2)
+    expect(job["state"] == manage.DONE, manage.words(job))
+    expect(job["steps"], "Claude gave no steps")
+    code = Path(project["path"]) / "prices.py"
+    expect("def average" not in code.read_text(), "your project changed before a merge")
+    last = delegate.find(job["result"]["last"])
+    delegate.merge(last)
+    expect("def average" in code.read_text(), "the merge didn't bring the work")
+    expect(run_tests()["state"] == commands.PASSED, "tests fail after the merge")
+    manage.grade(job, "A", "This was the live check")
+    delegate.drop_copy(delegate.find(last["id"]))
+    return manage.words(manage.find())[:300]
+
+
 def told() -> str:
     alerts = notify.recent()
     expect(alerts, "no alert was made")
@@ -244,6 +278,8 @@ def main() -> int:
             continue  # there is no bug left to repair
         step(f"{name} repairs the bug")(repair(agent))
         step(f"Ultron told about {name}'s work")(told)
+        if agent == "claude" and "--no-manage" not in wants:
+            step("Ultron manages a goal by himself")(managed)
     if sys.platform == "win32" and "--no-desktop" not in wants:
         step("Control a window")(windows)
     if registry.projects():
@@ -254,6 +290,8 @@ def main() -> int:
         print(f"\nThe logs are in {ROOT}")
     else:
         shutil.rmtree(ROOT, ignore_errors=True)
+        if ROOT.exists():  # Windows keeps files that are still open
+            print(f"\nSome test files are left. You can delete {ROOT}")
     print(f"\n{len(RESULTS) - failed} passed, {failed} failed.")
     return 1 if failed else 0
 

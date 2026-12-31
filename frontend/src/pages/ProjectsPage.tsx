@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, CircleStop, FolderPlus, GitBranch, Play, RefreshCw } from 'lucide-react';
 import {
-  ago, call, checkText, ProjectError,
-  type Agent, type Card, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
+  ago, call, checkText, GRADES, ProjectError,
+  type Agent, type Card, type Conversation, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
 } from '../lib/projects';
 
 const COLOR: Record<State, string> = {
@@ -191,6 +191,112 @@ function NewTask({ report, agents, act, busy }: { report: Report; agents: Agent[
   );
 }
 
+/** Ultron's own job: what he reached, by his checks, and the user's grade for it. */
+export function JobCard({ job, act, busy }: { job: Job; act: Act; busy: boolean }) {
+  const [grade, setGrade] = useState(job.grade);
+  const [comment, setComment] = useState(job.comment);
+  const marks = { waiting: '○', done: '✓', failed: '✕' };
+  return (
+    <article className="rounded-lg p-3 flex flex-col gap-2" style={{ background: 'var(--color-bg-secondary)' }}>
+      <div className="flex items-start justify-between gap-3">
+        <span className="min-w-0 break-words" style={{ color: 'var(--color-text)' }}>{job.goal}</span>
+        <span className="text-xs font-medium shrink-0" style={{ color: job.open ? 'var(--color-accent)' : job.state === 'Done' ? 'var(--color-success)' : 'var(--color-warning)' }}>{job.state}</span>
+      </div>
+      {job.steps.length > 0 && (
+        <ol className="text-xs flex flex-col gap-1">
+          {job.steps.map((s, i) => (
+            <li key={i} className="break-words">
+              <span aria-hidden>{job.state === 'Working' && i === job.at ? '▸' : marks[s.state]}</span> {s.title}
+              {s.state === 'done' && (s.tested ? ' (tests passed)' : ' (no tests to run)')}
+              {s.state === 'failed' && ` (failed after ${s.tries} tries)`}
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="text-xs break-words">{job.say}</p>
+      <div className="flex flex-wrap gap-2 items-center">
+        {job.open && <Button disabled={busy} onClick={() => void act(() => call(`jobs/${job.id}/stop`, {}))}>Stop</Button>}
+        {job.merge_task && <Button tone="main" disabled={busy} onClick={() => void act(() => call(`tasks/${job.merge_task}/merge`, {}))}>Merge into my project</Button>}
+      </div>
+      {!job.open && (
+        <form
+          className="flex flex-wrap gap-2 items-center"
+          onSubmit={(e) => { e.preventDefault(); void act(() => call(`jobs/${job.id}/grade`, { grade, comment })); }}
+        >
+          <select aria-label="Grade" value={grade} onChange={(e) => setGrade(e.target.value)} className="rounded-lg px-2 py-1.5 text-xs" style={field}>
+            <option value="">Grade</option>
+            {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+          </select>
+          <input
+            aria-label="Why this grade" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={500}
+            placeholder="Why? He uses it in the next plan" className="rounded-lg px-3 py-1.5 text-xs flex-1 min-w-40" style={field}
+          />
+          <button type="submit" disabled={busy || !grade || (grade === job.grade && comment === job.comment)} className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-default" style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}>
+            {job.grade ? 'Change grade' : 'Give grade'}
+          </button>
+        </form>
+      )}
+    </article>
+  );
+}
+
+function Manage({ report, act, busy }: { report: Report; act: Act; busy: boolean }) {
+  const [goal, setGoal] = useState('');
+  const open = report.jobs.some((j) => j.open);
+  return (
+    <Section title="Let Ultron manage it" note="He plans it with Claude, tests each step and reports. Nothing goes into your project until you merge it.">
+      {!open && (
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void act(async () => { await call(`projects/${report.project.id}/manage`, { goal }); setGoal(''); }); }}>
+          <input
+            aria-label="Goal" value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={2000}
+            placeholder={report.project.objective || 'The goal. Empty: fix what matters most'} className="rounded-lg px-3 py-1.5 text-sm flex-1 min-w-0" style={field}
+          />
+          <button type="submit" disabled={busy} className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50" style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}>Start</button>
+        </form>
+      )}
+      {report.jobs.map((j) => <JobCard key={j.id} job={j} act={act} busy={busy} />)}
+    </Section>
+  );
+}
+
+function Talk({ projectId, act, busy }: { projectId: string; act: Act; busy: boolean }) {
+  const [talk, setTalk] = useState<Conversation | null>(null);
+  return (
+    <Section title="Your conversation with Claude" note="From Claude Code on this PC. It is shown here only, and never sent to an AI.">
+      <div>
+        <Button disabled={busy} onClick={() => (talk ? setTalk(null) : void act(async () => setTalk(await call<Conversation>(`projects/${projectId}/conversation`))))}>
+          {talk ? 'Hide it' : 'Show the conversation'}
+        </Button>
+      </div>
+      {talk?.said.length === 0 && <p>There is none in this folder. Chats on claude.ai aren’t kept on this PC.</p>}
+      {talk && talk.said.length > 0 && (
+        <div className="flex flex-col gap-2 max-h-96 overflow-auto" tabIndex={0} role="region" aria-label="Conversation">
+          {talk.said.map((s, i) => (
+            <p key={i} className="text-xs whitespace-pre-wrap break-words"><b style={{ color: 'var(--color-text)' }}>{s.who === 'you' ? 'You' : 'Claude'}</b> ({ago(s.ts)}) {s.text}</p>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+export function GitHubNews({ found }: { found: NonNullable<Report['github']> }) {
+  const open = found.pulls.filter((p) => p.state === 'open');
+  const checks: Record<string, string> = { passed: 'checks passed', failed: 'checks failed', running: 'checks running' };
+  return (
+    <Section title="On GitHub" note={found.ts ? `Looked ${ago(found.ts)}.` : undefined}>
+      {found.why && <p>{found.why}</p>}
+      {open.map((p) => (
+        <p key={p.number} className="break-words">
+          {p.url.startsWith('https://github.com/') ? <a href={p.url} target="_blank" rel="noreferrer" className="underline">{p.number} {p.title}</a> : `${p.number} ${p.title}`}
+          {' '}({[p.claude ? 'made with Claude' : `from ${p.author}`, p.outside && 'not one of your branches', p.draft && 'draft', checks[p.checks ?? '']].filter(Boolean).join(', ')})
+        </p>
+      ))}
+      {!open.length && found.ts > 0 && !found.why && <p>No open pull request.</p>}
+    </Section>
+  );
+}
+
 function RunRow({ run, act, busy }: { run: Run; act: Act; busy: boolean }) {
   return (
     <div className="flex items-center justify-between gap-3">
@@ -227,6 +333,7 @@ export function Detail({ report, agents, act, busy, onBack }: { report: Report; 
           <ul className="list-disc pl-5 mt-1">{report.blockers.map((b, i) => <li key={i} className="break-words">{b}</li>)}</ul>
         </div>
       )}
+      <div className="mb-4"><Manage key={project.id} report={report} act={act} busy={busy} /></div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Section title="Checked by Ultron" note="Tests and builds Ultron ran itself, and whether they still fit the code.">
           {(['test', 'build', 'lint'] as const).filter((k) => project.commands[k] || report.checks[k]).map((k) => {
@@ -272,6 +379,8 @@ export function Detail({ report, agents, act, busy, onBack }: { report: Report; 
           {report.tasks.map((t) => <TaskCard key={t.id} task={t} act={act} busy={busy} />)}
         </Section>
         <div className="flex flex-col gap-4 min-w-0">
+          {report.github && <GitHubNews found={report.github} />}
+          <Talk key={project.id} projectId={project.id} act={act} busy={busy} />
           <Section title="Remembered">
             {report.facts.map((f) => (
               <div key={f.id} className="flex items-start justify-between gap-3">

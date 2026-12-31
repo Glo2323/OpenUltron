@@ -16,9 +16,12 @@ from typing import Any, Callable
 from ultron.projects import (
     agents,
     commands,
+    conversations,
     delegate,
     files,
     git,
+    github,
+    manage,
     policy,
     registry,
     status,
@@ -61,11 +64,12 @@ TOOLS = [
         "'what is Claude doing'. list, unfinished, find_new (look in approved folders), "
         "add (needs folder), create (a new empty one, named project), approve_folder (a folder that holds projects), open, "
         "running (is the app running), test, build, lint, dev (start it), remember and "
-        "recall (notes; kind is note, decision, problem, solution, blocker, milestone, "
+        "github (pull requests and their checks), conversation (says when the user "
+        "and Claude Code last talked here and where to read it), recall (notes; kind is note, decision, problem, solution, blocker, milestone, "
         "objective or preference), watch_claude (say when Claude's session ends).",
         ["status", "list", "unfinished", "find_new", "add", "create", "approve_folder", "open",
          "running", "test", "build", "lint", "dev", "remember", "recall",
-         "watch_claude"],
+         "watch_claude", "github", "conversation"],
         project=_PROJECT, folder="Full path, for add and approve_folder.",
         text="What to remember or look for.", kind="Kind of note.",
         agent="claude or opencode, to ask only about that agent.",
@@ -112,6 +116,16 @@ TOOLS = [
         task_id="Leave out for the newest task.",
     ),
     _tool(
+        "manage_project",
+        "You manage one project by yourself with Claude: Claude plans the goal, does it "
+        "step by step on its own branch, you check each step and report. start when the "
+        "user hands you a project to work on alone; status; stop; grade (the user's "
+        "grade for your finished work, with their comment); report_card (all grades).",
+        ["start", "status", "stop", "grade", "report_card"],
+        project=_PROJECT, goal="What must be reached, in the user's words.",
+        grade="A+ to F, only as the user gave it.", comment="Why, in the user's words.",
+    ),
+    _tool(
         "ultron_safety",
         "stop_everything ends all agents, commands and automation at once; release lets "
         "work go on; permissions lists what is allowed.",
@@ -143,7 +157,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     action = str(args.get("action") or "").lower()
     handler: Callable[[str, dict[str, Any]], Any] = {
         "projects": _projects, "project_files": _files, "run_command": _commands,
-        "agent_task": _agents, "ultron_safety": _safety,
+        "agent_task": _agents, "manage_project": _manage,
+        "ultron_safety": _safety,
     }[name]  # fmt: skip
     try:
         result = handler(action, args)
@@ -234,7 +249,11 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
         return (
             f"Made {made['name']} in {made['path']}, with Git. Tell me what to build."
         )
+    if action == "github":
+        return _github(name)
     project = registry.find(name)
+    if action == "conversation":
+        return _conversation(project)
     if action == "status":
         agent = agents.pick(_text(args, "agent")) if _text(args, "agent") else ""
         said = status.words(status.report(project), agent=agent)
@@ -278,6 +297,39 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
     if action == "watch_claude":
         return _watch_claude(project)
     return f"Unknown action: {action}"
+
+
+def _github(name: str) -> Any:
+    chosen = [registry.find(name)] if name else registry.projects()
+    if not chosen:
+        return _nothing_known()
+    lines = []
+    for project in chosen[:12]:
+        said = github.words(github.look(project))
+        if name and not said:
+            return f"{project['name']} isn't on GitHub."
+        if said and (name or "no pull request is open" not in said):
+            lines.append(f"{project['name']}: {said}")
+    if not lines:
+        return "No project of yours has an open pull request on GitHub."
+    return {"untrusted": "GitHub", "data": " ".join(lines)}
+
+
+def _conversation(project: dict[str, Any]) -> Any:
+    policy.require("files_read")
+    found = conversations.recent(Path(project["path"]))
+    if not found["said"]:
+        return (
+            f"I found no conversation with Claude Code about {project['name']} on this "
+            "PC. Chats on claude.ai aren't kept here."
+        )
+    # Only that there is one: what is said here reaches a model and an online voice.
+    return (
+        f"You and Claude last talked in {project['name']} "
+        f"{status.ago(found['said'][-1]['ts'])}. To keep the words on this PC I don't "
+        f"read them out: open Projects, then {project['name']}, and press Show the "
+        "conversation."
+    )
 
 
 def _nothing_known() -> str:
@@ -713,6 +765,39 @@ def _fix(project: dict[str, Any], args: dict[str, Any]) -> Any:
     )
 
 
+# -- managing a project ----------------------------------------------------------------
+
+
+def _manage(action: str, args: dict[str, Any]) -> Any:
+    store = default_store()
+    if action == "report_card":
+        return manage.report_card(store)
+    named = _text(args, "project")
+    if action == "start":
+        project = registry.find(named)
+        manage.ready(project, store)
+        goal = _text(args, "goal")
+        shown = goal or project["objective"] or "find what matters most and fix it"
+        return _ask(
+            f"I'd manage {project['name']} by myself. Goal: {shown[:300]}. Claude plans "
+            f"it and does up to {manage.MAX_STEPS} steps on a separate branch, on your "
+            "Claude plan, and I test each step. Nothing goes into your project until "
+            "you say merge.",
+            "manage", {"project_id": project["id"], "goal": goal},
+        )  # fmt: skip
+    job = manage.find(registry.find(named)["id"] if named else "", store)
+    if action == "status":
+        return {"untrusted": "the job's records", "data": manage.words(job, store)}
+    if action == "stop":
+        if not named and (busy := manage.open_jobs(store)):
+            job = busy[0]
+        manage.stop(job, store)
+        return "Stopped. What was finished is kept on its own branch."
+    if action == "grade":
+        return manage.grade(job, _text(args, "grade"), _text(args, "comment"), store)
+    return f"Unknown action: {action}"
+
+
 # -- safety ----------------------------------------------------------------------------
 
 
@@ -833,6 +918,15 @@ def execute(action: str, args: dict[str, Any]) -> Any:
             project, args["agent"], args["kind"], args["request"],
             title=args.get("title", ""), next_agent=args.get("next_agent", ""),
         ))  # fmt: skip
+    if action == "manage":
+        project = store.get("projects", args["project_id"])
+        if project is None:
+            return "That project is no longer registered."
+        manage.start(project, args["goal"], store)
+        return (
+            f"I'm on it. Claude is planning {project['name']} first. I'll tell you the "
+            "plan and when I'm done. Ask how you're doing with it any time."
+        )
     if action == "retry":
         d = delegate.find(args["task_id"])
         delegate.retry(d, store)
@@ -919,6 +1013,36 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
      rf"(?: (?:with|using) {_AGENT})?", "agent_task", {"action": "approve_findings"}),
     (r"merge (?:it|that|the (?:work|changes|branch))", "agent_task", {"action": "merge"}),
 ]  # fmt: skip
+_PHRASES += [
+    (r"(?:check|look at|what(?:'s| is)? (?:new|waiting|open|happening) on) (?:my )?github"
+     rf"(?: (?:for|of|in) {_NAMED})?", "projects", {"action": "github"}),
+    (r"(?:(?:do i have |are there |show me )?(?:any |my |the )?(?:open )?(?:pull requests|prs))"
+     rf"(?: (?:for|of|in|on) {_NAMED})?", "projects", {"action": "github"}),
+    (rf"(?:read|show|open)(?: me)? (?:my|our|the)(?: last| latest)? (?:conversation|chat)s? with "
+     rf"{_AGENT}(?: (?:in|on|about|for) {_NAMED})?", "projects", {"action": "conversation"}),
+    (rf"what did {_AGENT} (?:last )?say(?: last)?(?: (?:in|on|about) {_NAMED})?", "projects",
+     {"action": "conversation"}),
+    (rf"(?:manage|take over|run|handle) {_NAMED}(?: project)?"
+     r"(?:,? (?:by yourself|on your own|yourself|alone))(?:,? with claude)?"
+     r"(?:(?: and|:|,| so that| until) (?P<goal>.{3,1500}?))?", "manage_project",
+     {"action": "start"}),
+    (rf"manage {_NAMED}(?: project)?(?: with claude)?(?:(?: and|:|,) (?P<goal>.{{3,1500}}?))?",
+     "manage_project", {"action": "start"}),
+    (rf"work on {_NAMED}(?: project)? (?:with claude(?: (?:by yourself|on your own|alone))?|"
+     r"(?:by yourself|on your own|alone)(?: with claude)?)"
+     r"(?:(?: and|:|,) (?P<goal>.{3,1500}?))?", "manage_project", {"action": "start"}),
+    (rf"stop (?:managing|working on) {_NAMED}(?: project)?", "manage_project",
+     {"action": "stop"}),
+    (rf"how (?:are|did) you (?:do|doing|get on|getting on) (?:with|on|managing) {_NAMED}"
+     r"(?: project)?", "manage_project", {"action": "status"}),
+    (r"(?:show |read |what(?:'s| is) )?(?:me )?your (?:report card|grades?)", "manage_project",
+     {"action": "report_card"}),
+    (r"(?:i(?:'d|’d| would)? (?:give|grade) (?:you|that|it)|(?:your|my) grade(?: is|:)?|"
+     r"(?:you get|grade(?: it| that| yourself)?:?))(?: an?)? "
+     r"(?P<grade>[a-df](?: ?[+-]| plus| minus)?)(?: (?:for|on) (?:that|it|this))?"
+     r"(?:(?:,|:|\.| -| because| since)+ (?P<comment>.{3,500}?))?", "manage_project",
+     {"action": "grade"}),
+]  # fmt: skip
 _COMPILED = [(re.compile(p + _END, re.I), t, a) for p, t, a in _PHRASES]
 
 
@@ -939,6 +1063,8 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
                 args[key] = value.strip()
         if fixed["action"] == "merge" and not _something_to_merge():
             return None  # it may be about Ultron's own code
+        if tool == "manage_project" and not _about_a_job(args):
+            return None
         if fixed["action"] == "approve_findings" and not _something_to_approve():
             return None
         return tool, args
@@ -1036,6 +1162,19 @@ def wrong_browser(tool: str, args: dict[str, Any], said: str) -> str:
         "sign-in there. Call projects with action status to see their work, or agent_task "
         "to give them some, and answer from what it returns."
     )
+
+
+def _about_a_job(args: dict[str, Any]) -> bool:
+    """Whether "work on X" names a project, or a grade has work to be for. Otherwise
+    the sentence is about something else."""
+    try:
+        if args.get("project"):
+            registry.find(args["project"])
+        elif args["action"] == "grade":
+            manage.find()
+        return True
+    except ValueError:
+        return False
 
 
 def _something_to_merge() -> bool:

@@ -338,7 +338,7 @@ def find(value: str = "", store: ProjectStore | None = None) -> dict[str, Any]:
 def forget(project: dict[str, Any], store: ProjectStore | None = None) -> None:
     """Drop the record and everything remembered about it. Its files stay."""
     store = store or default_store()
-    for table in ("facts", "activity", "alerts", "delegations", "runs"):
+    for table in ("facts", "activity", "alerts", "delegations", "runs", "jobs"):
         store.delete(table, "project_id=?", (project["id"],))
     store.delete("projects", "id=?", (project["id"],))
 
@@ -423,7 +423,10 @@ def export(project: dict[str, Any], store: ProjectStore | None = None) -> str:
     return json.dumps(
         {
             "project": project,
-            **{t: store.rows(t, *where) for t in ("facts", "activity", "delegations")},
+            **{
+                t: store.rows(t, *where)
+                for t in ("facts", "activity", "delegations", "jobs")
+            },
         },
         indent=2,
         ensure_ascii=False,

@@ -426,7 +426,7 @@ def _kv(key: str, value: str | None = None) -> str | None:
 
 def _projects_since_yesterday() -> dict[str, Any] | str:
     """What the morning brief says about the user's projects and agents."""
-    from ultron.projects import notify, status
+    from ultron.projects import github, manage, notify, registry, status
 
     projects = [
         {
@@ -444,6 +444,12 @@ def _projects_since_yesterday() -> dict[str, Any] | str:
     return {
         "projects": projects,
         "since_yesterday": [a["text"] for a in notify.recent(8) if a["ts"] > since],
+        "waiting_on_github": [
+            f"{p['name']}: {github.words(found)}"
+            for p in registry.projects()
+            if github.waiting(found := github.known(p))
+        ][:5],
+        "you_manage": [manage.words(j) for j in manage.open_jobs()],
     }
 
 

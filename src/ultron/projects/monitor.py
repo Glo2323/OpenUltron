@@ -13,7 +13,16 @@ from pathlib import Path
 from typing import Any
 
 from ultron.autonomy.project_worker import default_controller
-from ultron.projects import agents, commands, delegate, git, notify, registry
+from ultron.projects import (
+    agents,
+    commands,
+    delegate,
+    git,
+    github,
+    manage,
+    notify,
+    registry,
+)
 from ultron.projects.store import ProjectStore, default_store
 
 logger = logging.getLogger(__name__)
@@ -32,10 +41,12 @@ class Monitor:
 
     def tick(self) -> None:
         """One round. A part that fails must not silence the others."""
-        parts = [self.delegations, self.runs, self.plans, notify.requeue]
+        parts = [
+            self.delegations, self.jobs, self.runs, self.plans, notify.requeue,
+        ]  # fmt: skip
         if time.time() - self._repos_at >= REPO_EVERY_S:
             self._repos_at = time.time()
-            parts += [self.repositories, self.sessions]
+            parts += [self.repositories, self.sessions, self.github]
         for part in parts:
             try:
                 part()
@@ -67,6 +78,12 @@ class Monitor:
                 )  # fmt: skip
         delegate.pump(store)
 
+    def jobs(self) -> None:
+        manage.tick(self.store)
+
+    def github(self) -> None:
+        github.look_at_all(self.store)
+
     def _name(self, d: dict[str, Any]) -> str:
         project = self.store.get("projects", d["project_id"])
         return project["name"] if project else "A project"
@@ -76,6 +93,8 @@ class Monitor:
         result, outcome = d["result"], d["outcome"]
         if outcome == delegate.CANCELLED:
             return  # the user did that
+        if d["parent_id"].startswith("m_"):
+            return  # a step of a managed job, which reports as a whole
         kind, title = "task_completed", f"{agent} finished"
         if outcome == delegate.FAILED:
             tested = any(c["check"] == "tests" for c in result.get("checks", []))
