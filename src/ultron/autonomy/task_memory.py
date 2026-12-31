@@ -787,6 +787,16 @@ class TaskMemory:
             updated = self._task_row_locked(task_id)
             return self._task_from_row(updated)
 
+    def save_output(self, task_id: str, result: str, session: str | None) -> None:
+        """Keep a running task's answer while its checks still run."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """UPDATE autonomy_tasks SET result=?,
+                   opencode_session=COALESCE(?, opencode_session), updated_at=?
+                   WHERE id=? AND state=?""",
+                (result, session, _now(), task_id, TaskState.RUNNING.value),
+            )
+
     def set_project_terminal_status(self, project_id: str, status: str) -> None:
         if status not in {"completed", "blocked"}:
             raise ValueError(f"Unsupported terminal project status: {status}")

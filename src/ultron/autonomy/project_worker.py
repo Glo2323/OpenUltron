@@ -632,6 +632,42 @@ class ProjectWorkerController:
             ),
         )
 
+    def cancel(self, project_id: str) -> dict[str, Any]:
+        """Stop now, in the middle of a task: the worker and what it started end.
+
+        The interrupted task is left for review, never counted as done.
+        """
+        project = self.memory.get_project(project_id)
+        if project is None:
+            return self._result(
+                "cancel",
+                ok=False,
+                project_id=project_id,
+                message="That task isn't stored.",
+            )
+        if project.status in ("authorized", "paused"):
+            project = _manager(self.memory).stop(project_id)
+        worker = processes.stop_tree(project.worker_pid, project.worker_started_at)
+        # The executor is a child of the worker, but a dead worker may have left it.
+        try:
+            self.memory.recover_interrupted_tasks(project_id)
+        except RuntimeError as exc:
+            return self._result(
+                "cancel", ok=False, project_id=project_id, message=str(exc)
+            )
+        ok = worker not in ("access_denied", "still_running")
+        return self._result(
+            "cancel",
+            ok=ok,
+            project_id=project_id,
+            worker=worker,
+            message=(
+                "Cancelled. Its worker is no longer running."
+                if ok
+                else "I recorded the cancel, but couldn't end its worker."
+            ),
+        )
+
     def inspect(self, project_id: str | None = None) -> dict[str, Any]:
         try:
             project = self._resolve_project(project_id)

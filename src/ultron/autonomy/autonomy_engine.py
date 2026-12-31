@@ -11,6 +11,8 @@ from typing import Any
 
 import psutil
 
+from ultron.autonomy.claude_executor import AGENTS as CLAUDE_AGENTS
+from ultron.autonomy.claude_executor import ClaudeCodeExecutor
 from ultron.autonomy.models import (
     Project,
     Task,
@@ -26,8 +28,15 @@ from ultron.autonomy.task_executor import (
     VerificationResult,
 )
 from ultron.autonomy.task_manager import TaskManager
+from ultron.projects import policy
 
 logger = logging.getLogger(__name__)
+
+
+def _backend_label(agent: str) -> str:
+    if agent == "native_react":
+        return "Ultron native agent"
+    return "Claude" if agent in CLAUDE_AGENTS else "OpenCode"
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +152,14 @@ class AutonomyEngine:
             current = self.memory.get_project(project_id)
             if current is None:
                 raise KeyError(f"Project not found: {project_id}")
+            if policy.stopped():
+                return self._result(
+                    project_id,
+                    "stopped",
+                    tasks_started,
+                    tasks_completed,
+                    "The emergency stop is on; no further task was started.",
+                )
             if stop_event.is_set():
                 return self._result(
                     project_id,
@@ -238,9 +255,7 @@ class AutonomyEngine:
 
             tasks_dispatched += 1
             self._report(project_id)
-            backend_label = (
-                "Ultron native agent" if project.agent == "native_react" else "OpenCode"
-            )
+            backend_label = _backend_label(project.agent)
             self.memory.record_event(
                 project_id,
                 "task_dispatch",
@@ -287,9 +302,10 @@ class AutonomyEngine:
                 task_result = self._finish_attempt(project, task, execution, executor)
             else:
                 uncertain_start = start_attempted or execution.returncode is not None
-                startup_error = (
-                    "OpenCode started or may have started, but active state could not "
-                    "be persisted; inspect possible partial effects before retrying."
+                startup_error = execution.blocked_reason or (
+                    f"{backend_label} started or may have started, but active state "
+                    "could not be persisted; inspect possible partial effects "
+                    "before retrying."
                     if uncertain_start
                     else execution.error
                     or "Executor returned without verifying an active worker process."
@@ -298,7 +314,7 @@ class AutonomyEngine:
                     task.id,
                     state=(
                         TaskState.WAITING_APPROVAL
-                        if uncertain_start
+                        if uncertain_start or execution.blocked_reason
                         else TaskState.FAILED
                     ),
                     result=execution.output,
@@ -314,7 +330,9 @@ class AutonomyEngine:
             if task_result == TaskState.COMPLETED:
                 tasks_completed += 1
             self._report(project_id)
-            if execution.reported_cost_usd > 0:
+            # Claude Code reports what a task would cost at API prices, also on a
+            # subscription, so its number says nothing unexpected.
+            if execution.reported_cost_usd > 0 and backend_label != "Claude":
                 self.memory.record_event(
                     project_id,
                     "unexpected_reported_cost",
@@ -367,6 +385,9 @@ class AutonomyEngine:
             self.recovery.wait_before_retry(decision)
             return decision.state
 
+        # Kept before the checks run: a worker lost during them must not take the
+        # agent's answer with it, and the checks may read it.
+        self.memory.save_output(task.id, execution.output, execution.session_id)
         try:
             verification = executor.verify(task, project)
         except Exception as exc:
@@ -519,6 +540,8 @@ class AutonomyEngine:
             return self.executor
         if project.agent == "native_react":
             return NativeAgentExecutor()
+        if project.agent in CLAUDE_AGENTS:
+            return ClaudeCodeExecutor()
         return OpenCodeExecutor()
 
     def _result(

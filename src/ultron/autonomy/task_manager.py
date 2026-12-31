@@ -79,6 +79,15 @@ class TaskManager:
                 NativeAgentExecutor.validate_model(model)
             except ValueError as exc:
                 raise PlanValidationError(str(exc)) from exc
+        elif agent.startswith("claude_code/"):
+            from ultron.autonomy.claude_executor import AGENTS, ClaudeCodeExecutor
+
+            if agent not in AGENTS:
+                raise PlanValidationError(f"Use one of: {', '.join(AGENTS)}.")
+            try:
+                ClaudeCodeExecutor.validate_model(model)
+            except ValueError as exc:
+                raise PlanValidationError(str(exc)) from exc
         else:
             from ultron.autonomy.task_executor import OpenCodeExecutor
 
