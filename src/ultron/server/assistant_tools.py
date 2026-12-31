@@ -145,6 +145,12 @@ TOOLS = [
         },
     ),
     _fn(
+        "evening_brief",
+        "The end of the day: what got done, what is still open or waits for the user, and "
+        "what comes first tomorrow. For 'wrap up my day', 'how was my day', 'what did we "
+        "get done'.",
+    ),
+    _fn(
         "read_screen",
         "Look at the user's screen (local vision model, private) and answer a question about it. "
         "Set monitor only when the user names one: 1 = main screen, then 2, 3 for the "
@@ -483,11 +489,31 @@ def _morning_brief() -> str:
     return ultron_brain.persona(text)
 
 
+def _evening_brief() -> str:
+    from ultron.server import ultron_brain
+
+    text, _ = ultron_brain.reply(
+        "evening",
+        [
+            {
+                "role": "user",
+                "content": "Wrap up my day with evening_brief, in at most five short "
+                "sentences: what got done, what waits for me, and what comes first "
+                "tomorrow. Leave out what is empty.",
+            }
+        ],
+    )
+    if not text:
+        raise RuntimeError("The evening brief came back empty.")
+    return ultron_brain.persona(text)
+
+
 def _scheduler() -> None:
-    """Fire due reminders and the daily morning brief (checked every 15 s)."""
-    from ultron.server import app_tracker
+    """Fire due reminders, the briefs and heads-ups (checked every 15 s)."""
+    from ultron.server import app_tracker, watchful
 
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
+    evening_at = os.environ.get("ULTRON_EVENING_TIME", "21:00")
     failed: dict[str, int] = {}
     while True:
         try:
@@ -501,8 +527,15 @@ def _scheduler() -> None:
                 )
             for _id, text in due:
                 _fire_reminder(text, _id)
+            watchful.look()
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
+            if watchful.evening_due(
+                now, evening_at, app_tracker.idle_seconds(), _kv("evening_sent")
+            ):
+                _kv("evening_sent", today)  # one try: late at night it can wait
+                if watchful.worth_telling(watchful.day()):
+                    push_event("brief", _evening_brief())
             if _brief_due(now, brief_at, app_tracker.idle_seconds()):
                 _kv("brief_sent", today)
                 try:
@@ -1251,7 +1284,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"I've opened '{title}' for {_nice(start)} in Google Calendar. Ask the user to click Save there."
 
     if name == "morning_brief":
-        from ultron.server import ultron_brain
+        from ultron.server import news, ultron_brain
 
         brief: dict[str, Any] = {"date": f"{datetime.now():%A %d %B}"}
         city = str(args.get("city") or os.environ.get("ULTRON_HOME_CITY", "")).strip()
@@ -1259,15 +1292,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "weather": (lambda: ultron_brain.get_weather(city)) if city else None,
             "email": lambda: ultron_brain.check_email(3),
             "calendar": lambda: calendar_events("today"),
-            "news": lambda: [
-                {"title": n.get("title"), "source": n.get("source")}
-                for n in __import__("ddgs")
-                .DDGS()
-                .news(
-                    os.environ.get("ULTRON_NEWS_TOPIC", "").strip() or "top news today",
-                    max_results=4,
-                )
-            ],
+            "news": news.for_brief,
             "projects": _projects_since_yesterday,
         }
         for key, fn in parts.items():
@@ -1285,6 +1310,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if r["when"].endswith("today")
         ]
         return _untrusted("weather, inbox, calendar, projects and news", brief)
+
+    if name == "evening_brief":
+        from ultron.server import watchful
+
+        return _untrusted("calendar, projects and reminders", watchful.day())
 
     if name == "read_screen":
         if not _asked(

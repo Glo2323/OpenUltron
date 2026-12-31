@@ -602,7 +602,7 @@ def _has_copy(d: dict[str, Any]) -> bool:
 
 def is_part(d: dict[str, Any]) -> bool:
     """One step of a job Ultron manages. Only its last branch holds the whole."""
-    return d["parent_id"].startswith("m_") and not d["result"].get("final")
+    return d["parent_id"].startswith(("m_", "a_")) and not d["result"].get("final")
 
 
 def merge(d: dict[str, Any], store: ProjectStore | None = None) -> str:

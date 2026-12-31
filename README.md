@@ -89,6 +89,7 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 - **Pilot.** It drives Windows apps and websites with its own red cursor, and reuses the windows and tabs you already have open. Press **Esc twice** or move the mouse to stop it.
 - **Instant commands.** Time, volume, media, brightness, lock and opening apps take about 0.1 s, with no AI call.
 - **Your day.** Reminders, a morning brief, Google Calendar, and Gmail that reads and drafts but never sends.
+- **The latest news.** Headlines by topic or about anything you name, each with its source. No key needed.
 - **Vision mode.** Show your webcam a meal or a product and ask about it. Hold up an open palm to make Ultron stop talking.
 - **"What's on my screen?"** A model on your own PC looks and explains. The screenshot stays there.
 - **Your projects.** It runs their tests, gives work to Claude Code or OpenCode on a separate copy, and checks the result itself. [Guide](docs/user-guide/projects.md).

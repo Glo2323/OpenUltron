@@ -338,7 +338,9 @@ def find(value: str = "", store: ProjectStore | None = None) -> dict[str, Any]:
 def forget(project: dict[str, Any], store: ProjectStore | None = None) -> None:
     """Drop the record and everything remembered about it. Its files stay."""
     store = store or default_store()
-    for table in ("facts", "activity", "alerts", "delegations", "runs", "jobs"):
+    for table in (
+        "facts", "activity", "alerts", "delegations", "runs", "jobs", "assignments",
+    ):  # fmt: skip
         store.delete(table, "project_id=?", (project["id"],))
     store.delete("projects", "id=?", (project["id"],))
 

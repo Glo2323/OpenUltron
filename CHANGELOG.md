@@ -27,6 +27,23 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**Ultron sees a task through.** "Find the error, fix it and rerun" is one request with one
+approval. He checks, finds the kind of failure, tries what fits, checks again, and only
+then says it works. He goes on after a restart, and if he needs you he says exactly why.
+`cat`, `grep` and the like work on Windows without a question, and values from `.env`
+files no longer reach an AI model. See `docs/development/autonomy-fix.md`.
+
+**He speaks up in time.** A meeting ten minutes ahead, a disk that is almost full, a low
+battery, or an app he started for you that went down. It is one switch under alerts, and
+quiet hours apply. In the evening, once, he wraps up your day: what got done, what waits
+for you, what comes first tomorrow. `ULTRON_EVENING_TIME` sets when (21:00), and empty
+switches it off. After the news, "tell me more about number 2" reads the article.
+
+**The latest news.** Ask for the news, sports or tech headlines, or news about anyone
+or anything, and say "open the second one" to read a story. Each comes with its source and
+age, from Google News, or the BBC when that doesn't answer. No key needed.
+`ULTRON_NEWS_REGION` (such as `GB:en`) picks the country. The morning brief uses it too.
+
 ### Fixed
 
 **Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ago, call, checkText, type Card, type Job, type Run, type Task } from '../lib/projects';
-import { GitHubNews, JobCard, ProjectCard, TaskCard } from './ProjectsPage';
+import { AssignmentCard, GitHubNews, JobCard, ProjectCard, TaskCard } from './ProjectsPage';
 
 const fetched = vi.hoisted(() => vi.fn());
 vi.mock('../lib/api', () => ({ apiFetch: fetched }));
@@ -61,6 +61,18 @@ describe('Projects page', () => {
     expect(open).toContain('Stop');
     expect(open).not.toContain('Give grade');
     expect(open).not.toContain('Merge');
+  });
+
+  it('shows what a task did, and asks the user only when it needs them', () => {
+    const task = {
+      id: 'a', objective: 'Find the error and fix it', state: 'Blocked' as const, open: false, say: 'The tests still fail.', created: 0, updated: 0,
+      history: [{ ts: 1, state: 'failed', text: 'The tests failed', code: 1 }],
+    };
+    const html = renderToStaticMarkup(<AssignmentCard task={task} act={vi.fn()} busy={false} />);
+    expect(html).toContain('Needs you');
+    expect(html).toContain('Go on now');
+    expect(html).toContain('The tests failed');
+    expect(html).not.toContain('Stop');
   });
 
   it('links only to GitHub, and marks a stranger’s pull request', () => {

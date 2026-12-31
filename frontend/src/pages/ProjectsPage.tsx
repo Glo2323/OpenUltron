@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, CircleStop, FolderPlus, GitBranch, Play, RefreshCw } from 'lucide-react';
 import {
   ago, call, checkText, GRADES, ProjectError,
-  type Agent, type Card, type Conversation, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
+  type Agent, type Assignment, type Card, type Conversation, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
 } from '../lib/projects';
 
 const COLOR: Record<State, string> = {
@@ -192,6 +192,43 @@ function NewTask({ report, agents, act, busy }: { report: Report; agents: Agent[
 }
 
 /** Ultron's own job: what he reached, by his checks, and the user's grade for it. */
+const MARK: Record<string, string> = { failed: '✕', recovered: '↻', verified: '✓', completed: '✓', authorized: '●', asked: '?', stopped: '■', waiting: '…' };
+
+export function AssignmentCard({ task, act, busy }: { task: Assignment; act: Act; busy: boolean }) {
+  return (
+    <article className="rounded-lg p-3 flex flex-col gap-2" style={{ background: 'var(--color-bg-secondary)' }}>
+      <div className="flex items-start justify-between gap-3">
+        <span className="min-w-0 break-words" style={{ color: 'var(--color-text)' }}>{task.objective}</span>
+        <span className="text-xs font-medium shrink-0" style={{ color: task.open ? 'var(--color-accent)' : task.state === 'Done' ? 'var(--color-success)' : 'var(--color-warning)' }}>{task.state === 'Blocked' ? 'Needs you' : task.state}</span>
+      </div>
+      <p className="text-xs break-words">{task.say}</p>
+      <details className="text-xs" open={task.open}>
+        <summary className="cursor-pointer">What he did ({task.history.length} steps)</summary>
+        <ol className="flex flex-col gap-1 mt-2 max-h-72 overflow-auto" tabIndex={0} aria-label="Steps">
+          {task.history.map((h, i) => (
+            <li key={i} className="break-words"><span aria-hidden>{MARK[h.state] ?? '·'}</span> <b>{h.state}</b> {h.text}</li>
+          ))}
+        </ol>
+      </details>
+      <div className="flex flex-wrap gap-2">
+        {task.open && <Button disabled={busy} onClick={() => void act(() => call(`assignments/${task.id}/stop`, {}))}>Stop</Button>}
+        {(task.state === 'Blocked' || task.state === 'Waiting') && <Button tone="main" disabled={busy} onClick={() => void act(() => call(`assignments/${task.id}/go-on`, {}))}>Go on now</Button>}
+      </div>
+    </article>
+  );
+}
+
+function Repair({ report, act, busy }: { report: Report; act: Act; busy: boolean }) {
+  return (
+    <Section title="Find what is wrong and fix it" note="He checks the build, the tests and the running app, repairs what fails and checks again. One click covers the ordinary steps. He still asks before anything that is published, deleted or leaves this project.">
+      {!report.assignments.some((a) => a.open) && (
+        <div><Button tone="main" disabled={busy} onClick={() => void act(() => call(`projects/${report.project.id}/repair`, {}))}>Find and fix</Button></div>
+      )}
+      {report.assignments.map((a) => <AssignmentCard key={a.id} task={a} act={act} busy={busy} />)}
+    </Section>
+  );
+}
+
 export function JobCard({ job, act, busy }: { job: Job; act: Act; busy: boolean }) {
   const [grade, setGrade] = useState(job.grade);
   const [comment, setComment] = useState(job.comment);
@@ -333,6 +370,7 @@ export function Detail({ report, agents, act, busy, onBack }: { report: Report; 
           <ul className="list-disc pl-5 mt-1">{report.blockers.map((b, i) => <li key={i} className="break-words">{b}</li>)}</ul>
         </div>
       )}
+      <div className="mb-4"><Repair report={report} act={act} busy={busy} /></div>
       <div className="mb-4"><Manage key={project.id} report={report} act={act} busy={busy} /></div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Section title="Checked by Ultron" note="Tests and builds Ultron ran itself, and whether they still fit the code.">

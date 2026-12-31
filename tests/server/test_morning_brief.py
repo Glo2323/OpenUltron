@@ -100,6 +100,8 @@ def test_a_failed_brief_is_tried_again(monkeypatch, own_data, works_on, tries):
 
     monkeypatch.setattr(assistant_tools, "datetime", Clock)
     monkeypatch.setattr(assistant_tools, "_morning_brief", brief)
+    # Whoever runs the tests may have left the PC.
+    monkeypatch.setattr("ultron.server.app_tracker.idle_seconds", lambda: 0.0)
     monkeypatch.setattr(assistant_tools, "_fire_brief", told.append)
     monkeypatch.setattr(assistant_tools.time, "sleep", sleep)
     with pytest.raises(Stop):

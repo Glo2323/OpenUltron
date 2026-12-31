@@ -15,6 +15,7 @@ from typing import Any
 from ultron.autonomy.project_worker import default_controller
 from ultron.projects import (
     agents,
+    assign,
     commands,
     delegate,
     git,
@@ -42,7 +43,8 @@ class Monitor:
     def tick(self) -> None:
         """One round. A part that fails must not silence the others."""
         parts = [
-            self.delegations, self.jobs, self.runs, self.plans, notify.requeue,
+            self.delegations, self.jobs, self.assignments, self.runs, self.plans,
+            notify.requeue,
         ]  # fmt: skip
         if time.time() - self._repos_at >= REPO_EVERY_S:
             self._repos_at = time.time()
@@ -65,6 +67,8 @@ class Monitor:
                 self._ended(done)
                 continue
             now = delegate.state(d)
+            if d["parent_id"].startswith("a_"):
+                continue  # the assignment itself finds another way, or asks
             if now["state"] in (delegate.BLOCKED, delegate.UNKNOWN):
                 lost = now["state"] == delegate.UNKNOWN
                 notify.alert(
@@ -81,6 +85,9 @@ class Monitor:
     def jobs(self) -> None:
         manage.tick(self.store)
 
+    def assignments(self) -> None:
+        assign.tick(self.store)
+
     def github(self) -> None:
         github.look_at_all(self.store)
 
@@ -93,8 +100,8 @@ class Monitor:
         result, outcome = d["result"], d["outcome"]
         if outcome == delegate.CANCELLED:
             return  # the user did that
-        if d["parent_id"].startswith("m_"):
-            return  # a step of a managed job, which reports as a whole
+        if d["parent_id"].startswith(("m_", "a_")):
+            return  # a step of a bigger job, which reports as a whole
         kind, title = "task_completed", f"{agent} finished"
         if outcome == delegate.FAILED:
             tested = any(c["check"] == "tests" for c in result.get("checks", []))
@@ -156,7 +163,10 @@ class Monitor:
                     run["kind"], f"{run['kind']}: {run['state']}",
                     {"run": run["id"], "returncode": run["returncode"]},
                 )  # fmt: skip
-            if run["note"].startswith("for d_") or run["state"] == commands.STOPPED:
+            if (
+                run["note"].startswith(("for d_", "for a_"))
+                or run["state"] == commands.STOPPED
+            ):
                 continue  # part of an agent's task, or ended by the user
             passed = run["state"] == commands.PASSED
             what = " ".join([commands.program(run["argv"]), *run["argv"][1:]])[:80]

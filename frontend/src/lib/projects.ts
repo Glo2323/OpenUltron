@@ -32,6 +32,12 @@ export interface Job {
   merged: boolean; merge_task: string; say: string;
 }
 
+/** One goal Ultron sees through: check, repair, check again. */
+export interface Assignment {
+  id: string; objective: string; state: 'Working' | 'Waiting' | 'Blocked' | 'Done' | 'Stopped'; open: boolean; say: string;
+  created: number; updated: number; history: { ts: number; state: string; text: string; code: number | null }[];
+}
+
 export interface Pull {
   number: number; title: string; author: string; claude: boolean; outside: boolean; state: string; draft: boolean;
   url: string; merged: number | null; checks?: string;
@@ -58,7 +64,7 @@ export interface Report {
   processes: { pid: number; name: string; started: number; ports: number[] }[];
   checks: Record<string, Run | null>;
   claude: { asked: boolean; live: { id: string; name: string; status: string }[]; last_seen: { ts: number } | null; why: string } | null;
-  jobs: Job[]; github: { repo: string; ts: number; pulls: Pull[]; why: string } | null;
+  jobs: Job[]; assignments: Assignment[]; github: { repo: string; ts: number; pulls: Pull[]; why: string } | null;
   facts: { id: number; kind: string; text: string }[];
   activity: { id: number; source: string; kind: string; text: string; ts: number }[];
 }
