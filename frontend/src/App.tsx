@@ -20,6 +20,7 @@ const SettingsPage = lazyPage(() => import('./pages/SettingsPage').then((m) => m
 const GetStartedPage = lazyPage(() => import('./pages/GetStartedPage').then((m) => m.GetStartedPage));
 const AgentsPage = lazyPage(() => import('./pages/AgentsPage').then((m) => m.AgentsPage));
 const DataSourcesPage = lazyPage(() => import('./pages/DataSourcesPage').then((m) => m.DataSourcesPage));
+const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage').then((m) => m.ProjectsPage));
 const LogsPage = lazyPage(() => import('./pages/LogsPage').then((m) => m.LogsPage));
 
 export default function App() {
@@ -203,6 +204,7 @@ export default function App() {
           <Route path="get-started" element={<GetStartedPage />} />
           <Route path="data-sources" element={<DataSourcesPage />} />
           <Route path="agents" element={<AgentsPage />} />
+          <Route path="projects" element={<ProjectsPage />} />
           <Route path="logs" element={<LogsPage />} />
         </Route>
         {/* Full-screen, outside the sidebar layout. */}

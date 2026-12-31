@@ -152,6 +152,20 @@ def test_stop_everything_and_release(project, claude):  # noqa: F811
     assert not policy.stopped()
 
 
+def test_the_words_ultron_asks_for_are_not_taken_for_its_echo(home):  # noqa: F811
+    from ultron.server import assistant_tools
+
+    def reply(text):
+        said = ultron_brain.reply("t", [{"role": "user", "content": text}])
+        assistant_tools.remember_said(said[0])
+        return said[0]
+
+    assert "release the emergency stop" in reply("stop everything")
+    assert "Say yes" in reply("release the emergency stop")
+    assert "work again" in reply("yes")
+    assert not policy.stopped()
+
+
 def test_fix_gives_the_real_failure_to_the_agent(project, app, claude, db):  # noqa: F811
     assert "Nothing to fix" in say("fix the build errors")
     (app / "calc.py").write_text("def add(a, b):\n    return a - b\n")

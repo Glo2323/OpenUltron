@@ -1,0 +1,132 @@
+# Projects and coding agents
+
+Ultron can keep track of your projects, run their tests, give work to coding agents
+(Claude Code, OpenCode or a local model) and tell you what really happened. You can
+do all of it by talking, by typing, on the **Projects** page or in a terminal.
+
+!!! note "What has been tried"
+    This was built and tested on Linux with a stand-in for Claude Code. Run the
+    [live check](#check-it-on-your-pc) once to see it work with your own Claude and
+    Windows. The [report](../development/projects-report.md) lists what is and isn't
+    tested.
+
+## Set it up
+
+1. Start Ultron as usual and open **Projects** in the sidebar.
+2. Approve the folder that holds your projects. Ultron can't read or change files
+   anywhere else. A whole drive, your home folder and system folders are refused.
+3. Projects found there are listed under **Add projects**. Choose **Add** for each one
+   you want.
+4. For Claude: install [Claude Code](https://code.claude.com/docs/en/setup), run
+   `claude` once in a terminal and sign in. Ultron uses that sign-in and never sees
+   your password. If Claude isn't on your `PATH`, set `ULTRON_CLAUDE_BIN` to it.
+5. Git must be installed. Agents work on a separate copy, which needs a project in Git
+   with at least one commit. Without that, an agent changes the project directly,
+   after a backup, and Ultron asks you first.
+
+## What to say
+
+| Say | What happens |
+|---|---|
+| Check with Claude and tell me how my project is going | Real task states, tests and Git facts, with Claude's words kept apart |
+| Check what Claude is working on | Tasks Ultron gave Claude, and whether a process is alive |
+| Run the tests on calc | Runs the project's own test command |
+| Fix the build errors | Gives the failure's log to an agent and tests the outcome |
+| Review the latest changes | A read-only review with findings to pick from |
+| Implement all | Gives the findings to Claude |
+| Merge it | Brings finished work into your project, after a yes |
+| Tell me when Claude finishes | Turns that alert on |
+| Show my unfinished projects | Projects with open work |
+| Organize my development folder | Shows a plan first, moves after a yes |
+| Undo the last change | Puts files back |
+| Stop everything | Emergency stop |
+
+These need no AI model. Ask for anything else in your own words.
+
+## What the states mean
+
+| State | Meaning |
+|---|---|
+| Not started | Recorded, not handed over |
+| Queued | Waiting. No process is working on it |
+| Running | A process was found alive just now |
+| Blocked | It waits for you. The reason is shown |
+| Completed | The agent ended and left something readable, but no test proved it |
+| Verified | Ultron ran the project's tests on this work and they passed |
+| Failed | It ended without a usable result |
+| Unknown | The worker is gone and left no result. Ultron doesn't guess |
+| Cancelled | You ended it |
+
+Verified means that the project's tests passed. It can't mean more than those tests check.
+
+## Permissions
+
+**Projects → Permissions and alerts** has one switch for each kind of action.
+
+| Permission | Starts as |
+|---|---|
+| Read files, create and change files | Allowed, in approved folders |
+| Delete files | Asks. Files go to Ultron's own bin and can be put back |
+| Run a project's own commands | Allowed |
+| Install packages | Asks |
+| Run any other command | Always asks, with the exact command |
+| Push, publish or deploy | Always asks |
+| Work with Claude, OpenCode, a local model | Allowed |
+| Bring an agent's work into your project | Asks |
+| Control apps, use Ultron's browser | Allowed. Risky clicks still ask |
+| Send email | Always asks |
+| Sleep, restart or shut down | Always asks |
+
+"Always asks" can be switched off but never approved in advance. To cut Ultron off from
+Claude, set **Work with Claude** to off. Cancel tasks you already gave on the project's
+own page.
+
+Some commands never run, even with a yes: administrator tools (`sudo`, `runas`),
+disk, registry, firewall and account tools. Do those yourself.
+
+**Stop everything** ends all agents and commands and refuses new ones, also after a
+restart, until you release it.
+
+## Alerts
+
+Ultron says alerts on the PC and can send them to Telegram, your paired phone and your
+own email. Email is off until you turn it on. The same alert isn't repeated for 24
+hours. Choose the kinds, the channels and quiet hours on the same page. Critical errors
+come through quiet hours.
+
+## In a terminal
+
+```bash
+ultron projects add M:/Projects/my-app
+ultron projects list
+ultron projects show my-app
+ultron projects run test my-app
+ultron projects agents
+ultron projects ask claude review "Find bugs" --project my-app
+ultron projects task
+ultron projects permissions claude deny
+ultron projects stop-all
+ultron projects release
+```
+
+## Check it on your PC
+
+This makes a small project with a bug in a temporary folder, has your real Claude review
+and repair it, and opens and closes Notepad. Your data and projects aren't touched. It
+uses a little of your Claude plan.
+
+```bash
+.venv/Scripts/python.exe scripts/live_check.py
+```
+
+Add `--no-claude`, `--no-desktop` or `--opencode` to choose the parts.
+
+## When something is off
+
+| You see | Do this |
+|---|---|
+| Claude Code isn't signed in | Run `claude` in a terminal and sign in, then retry the task |
+| Folder isn't approved | Approve it on the Projects page |
+| Uncommitted changes in the same files | Commit them, then merge again |
+| It conflicts with newer changes | Your project was left as it was. Give the agent the task again |
+| Everything is stopped | Say "release the emergency stop" |

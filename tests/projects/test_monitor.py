@@ -154,12 +154,10 @@ def test_a_review_asks_which_findings_to_implement(project, db, claude):
 
 def test_queued_work_starts_after_a_restart(project, db, claude, monkeypatch):
     claude({"say": review()})
-    monkeypatch.setattr(delegate, "pump", lambda store=None: 0)  # Ultron closes here
-    d = delegate.start(project, "claude", "review", "Look")
-    assert delegate.state(d)["state"] == "Queued"
-    monkeypatch.undo()
-    monkeypatch.setenv("OPENJARVIS_HOME", str(db.path.parent))
-    monkeypatch.setenv("ULTRON_CLAUDE_BIN", str(claude.cli))
+    with monkeypatch.context() as closing:  # Ultron closes here
+        closing.setattr(delegate, "pump", lambda store=None: 0)
+        d = delegate.start(project, "claude", "review", "Look")
+        assert delegate.state(d)["state"] == "Queued"
     watcher = monitor.Monitor(db)
     until(lambda: watcher.tick() or db.get("delegations", d["id"])["outcome"])
     assert db.get("delegations", d["id"])["outcome"] == "Completed"

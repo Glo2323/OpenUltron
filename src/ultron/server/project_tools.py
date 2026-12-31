@@ -59,11 +59,11 @@ TOOLS = [
         "The user's software projects. status: what is really going on in one (agents, "
         "files, commits, processes, tests); use it for 'how is my project going' and "
         "'what is Claude doing'. list, unfinished, find_new (look in approved folders), "
-        "add (needs folder), approve_folder (a folder that holds projects), open, "
+        "add (needs folder), create (a new empty one, named project), approve_folder (a folder that holds projects), open, "
         "running (is the app running), test, build, lint, dev (start it), remember and "
         "recall (notes; kind is note, decision, problem, solution, blocker, milestone, "
         "objective or preference), watch_claude (say when Claude's session ends).",
-        ["status", "list", "unfinished", "find_new", "add", "approve_folder", "open",
+        ["status", "list", "unfinished", "find_new", "add", "create", "approve_folder", "open",
          "running", "test", "build", "lint", "dev", "remember", "recall",
          "watch_claude"],
         project=_PROJECT, folder="Full path, for add and approve_folder.",
@@ -157,7 +157,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 def _plain(data: Any) -> str:
     if isinstance(data, dict) and "result" in data:
-        last = "\n".join(str(data.get("output") or "").splitlines()[-6:])
+        # Spoken aloud: a success needs one line, a failure what went wrong.
+        lines = [x for x in str(data.get("output") or "").splitlines() if x.strip()]
+        last = "\n".join(lines[-1 if data["result"].endswith("succeeded.") else -6 :])
         return f"{data['result']}\n{last}".strip()
     if isinstance(data, list):
         return ". ".join(str(x) for x in data)
@@ -222,6 +224,12 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
             f"tests and builds. I'll approve that folder{then}.",
             action, {"folder": str(path), "name": name},
         )  # fmt: skip
+    if action == "create":
+        policy.require("files_write")
+        made = registry.create(name)
+        return (
+            f"Made {made['name']} in {made['path']}, with Git. Tell me what to build."
+        )
     project = registry.find(name)
     if action == "status":
         agent = agents.pick(_text(args, "agent")) if _text(args, "agent") else ""
@@ -291,7 +299,10 @@ def _open(project: dict[str, Any]) -> str:
         return f"Opening {project['name']} in {Path(editor).stem}."
     from ultron.core.utils import open_path
 
-    open_path(folder)
+    try:
+        open_path(folder)
+    except OSError as exc:
+        return f"I couldn't open {folder} on this PC: {exc.strerror or exc}."
     return f"Opening {project['name']}'s folder."
 
 

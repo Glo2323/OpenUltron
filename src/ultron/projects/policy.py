@@ -25,6 +25,13 @@ class Permission(NamedTuple):
     about: str
     default: str
     always_ask: bool = False  # high impact: can be switched off, never pre-approved
+    can_ask: bool = True  # no: each single action decides whether to ask
+
+
+def _choices(p: Permission) -> list[str]:
+    if p.always_ask:
+        return [ASK, DENY]
+    return [ALLOW, ASK, DENY] if p.can_ask else [ALLOW, DENY]
 
 
 PERMISSIONS: dict[str, Permission] = {
@@ -58,9 +65,14 @@ PERMISSIONS: dict[str, Permission] = {
         "Bring an agent's work into your project", "From its separate copy", ASK
     ),
     "desktop": Permission(
-        "Control apps", "Clicks, typing, keys and windows. Risky ones still ask", ALLOW
+        "Control apps",
+        "Clicks, typing, keys and windows. Risky ones still ask",
+        ALLOW,
+        can_ask=False,
     ),
-    "browser": Permission("Use Ultron's browser", "Risky clicks still ask", ALLOW),
+    "browser": Permission(
+        "Use Ultron's browser", "Risky clicks still ask", ALLOW, can_ask=False
+    ),
     "email": Permission("Send email", "You approve each one", ASK, True),
     "power": Permission("Sleep, restart or shut down", "", ASK, True),
 }
@@ -77,6 +89,8 @@ _TOOL_PERMISSION = {
     "open_file": "desktop",
     "windows": "desktop",
 }
+# Where these older tools can't ask first, a newer one can.
+_ASKS_THROUGH = {"opencode": "agent_task", "files_write": "project_files"}
 # Still answered during an emergency stop: looking, and stopping things.
 _SAFE_WHILE_STOPPED = {
     "get_weather", "web_search", "recall", "list_reminders", "calendar_events",
@@ -146,11 +160,11 @@ def mode(name: str) -> str:
     known = PERMISSIONS[name]
     data = _load()
     if data.get("broken"):
-        return ASK if known.default == ALLOW else known.default
+        return ASK if known.can_ask else DENY
     chosen = (data.get("modes") or {}).get(name)
-    if chosen not in (ALLOW, ASK, DENY):
-        return known.default
-    return ASK if chosen == ALLOW and known.always_ask else chosen
+    if chosen == ALLOW and known.always_ask:
+        return ASK
+    return chosen if chosen in _choices(known) else known.default
 
 
 def set_mode(name: str, value: str) -> str:
@@ -158,8 +172,11 @@ def set_mode(name: str, value: str) -> str:
         raise KeyError(f"Unknown permission: {name}")
     if value not in (ALLOW, ASK, DENY):
         raise ValueError("Use allow, ask or deny.")
-    if value == ALLOW and PERMISSIONS[name].always_ask:
-        raise ValueError(f"“{PERMISSIONS[name].title}” always asks first.")
+    if value not in _choices(PERMISSIONS[name]):
+        raise ValueError(
+            f"“{PERMISSIONS[name].title}” can only be: "
+            f"{' or '.join(_choices(PERMISSIONS[name]))}."
+        )
     with _LOCK:
         data = {k: v for k, v in _load().items() if k != "broken"}
         data.setdefault("modes", {})[name] = value
@@ -189,11 +206,16 @@ def tool_refusal(tool: str) -> str:
         name = "browser"
     if stopped() and tool not in _SAFE_WHILE_STOPPED:
         return (
-            "Everything is stopped. Tell the user to say “release the emergency "
-            "stop” first."
+            "Everything is stopped. Say “release the emergency stop” to let me "
+            "work again."
         )
     if name and mode(name) == DENY:
         return f"The user switched “{PERMISSIONS[name].title}” off in Permissions."
+    if name in _ASKS_THROUGH and mode(name) == ASK:
+        return (
+            "The user wants to be asked before this. Use "
+            f"{_ASKS_THROUGH[name]} instead, which asks them."
+        )
     return ""
 
 
@@ -206,7 +228,7 @@ def overview() -> dict[str, Any]:
                 "title": p.title,
                 "about": p.about,
                 "mode": mode(name),
-                "choices": [ASK, DENY] if p.always_ask else [ALLOW, ASK, DENY],
+                "choices": _choices(p),
             }
             for name, p in PERMISSIONS.items()
         ],

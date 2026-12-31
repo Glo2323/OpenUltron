@@ -203,6 +203,26 @@ def register(
     return store.get("projects", project_id) or {}
 
 
+def create(name: str, store: ProjectStore | None = None) -> dict[str, Any]:
+    """A new, empty project in the first approved folder, with Git, so that every
+    later step can be taken back."""
+    folder = policy.folders()[0] if policy.folders() else None
+    if folder is None:
+        raise RegistryError("Tell me first which folder I may make projects in.")
+    plain = re.sub(r"[^\w\- ]+", "", name).strip().replace(" ", "-")[:60]
+    if not plain:
+        raise RegistryError("What should the project be called?")
+    path = folder / plain
+    if path.exists():
+        raise RegistryError(f"{path} already exists.")
+    path.mkdir()
+    (path / "README.md").write_text(f"# {name.strip()}\n", encoding="utf-8")
+    git.git(path, "init", "-q", "-b", "main")
+    git.git(path, "add", "README.md")
+    git.git(path, *git.identity(path), "commit", "-q", "--no-verify", "-m", "Start")
+    return register(path, name=name.strip(), store=store)
+
+
 def _free_name(name: str, store: ProjectStore) -> str:
     taken = {p["name"].lower() for p in store.rows("projects")}
     if name.lower() not in taken:
@@ -414,6 +434,7 @@ __all__ = [
     "FACT_KINDS",
     "RegistryError",
     "correct",
+    "create",
     "detect",
     "discover",
     "export",

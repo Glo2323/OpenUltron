@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -22,6 +23,7 @@ from ultron.core.paths import get_data_dir
 from ultron.projects import policy
 from ultron.security.file_policy import is_sensitive_file
 
+_JUNCTION = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
 MAX_READ = 200_000
 MAX_WRITE = 5_000_000
 MAX_BACKUP = 2_000_000_000
@@ -124,13 +126,23 @@ def read(path: Path) -> str:
     return text + ("\n[cut off: the file is longer]" if len(raw) > MAX_READ else "")
 
 
+def is_link(path: Path) -> bool:
+    """A symbolic link, or a Windows junction, which Python 3.11 can't name."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    tag = getattr(info, "st_reparse_tag", 0)
+    return stat.S_ISLNK(info.st_mode) or tag == _JUNCTION
+
+
 def walk(root: Path, *, depth: int = 6, limit: int = 20_000) -> Iterator[Path]:
     """Files under *root*, without dependency folders, links or secrets."""
     seen = 0
     for folder, dirs, names in os.walk(root):
         level = len(Path(folder).relative_to(root).parts)
         dirs[:] = sorted(
-            d for d in dirs if d not in SKIP and not (Path(folder) / d).is_symlink()
+            d for d in dirs if d not in SKIP and not is_link(Path(folder) / d)
         )
         if level >= depth:
             dirs[:] = []
@@ -388,6 +400,7 @@ __all__ = [
     "copy",
     "delete",
     "history",
+    "is_link",
     "listing",
     "locate",
     "make_folder",

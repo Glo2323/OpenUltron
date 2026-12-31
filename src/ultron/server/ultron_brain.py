@@ -3039,9 +3039,14 @@ def _reply_events(
     )
     if previous:
         meta["previous_reply"] = str(previous)[:1500]
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, project_tools
 
-    if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
+    # Ultron tells the user what to say ("say release the emergency stop"), so those
+    # words coming back are the user. The risky ones still wait for a yes.
+    asked_for = project_tools.phrase(_FILLER.sub("", last.strip()))
+    if not asked_for and assistant_tools.is_own_echo(
+        last
+    ):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         meta["skip_learn"] = True
         return

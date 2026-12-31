@@ -63,10 +63,6 @@ def _link(source: Path, target: Path) -> None:
         target.symlink_to(source, target_is_directory=True)
 
 
-def _is_link(path: Path) -> bool:
-    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
-
-
 def _make_copy(folder: Path, name: str, branch: str) -> Path:
     target = get_data_dir() / "worktrees" / name
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +351,7 @@ def staged(workspace: Path, base: str) -> list[str]:
     """Stage an agent's work and list its files, without links and secrets."""
     from ultron.security.file_policy import is_sensitive_file
 
-    git.git(workspace, "add", "-A", "--", ".", *_NOT_LINKED)
+    git.git(workspace, "add", "-A", "--", ".", *_NOT_LINKED, *git.NOT_CACHES)
     names = git.git(workspace, "diff", "--cached", "--name-only", base).splitlines()
     secret = [n for n in names if is_sensitive_file(Path(n))]
     if secret:
@@ -367,11 +363,8 @@ def _commit(d: dict[str, Any]) -> dict[str, Any]:
     folder = Path(d["workspace"])
     names = staged(folder, d["base"])
     if git.try_git(folder, "diff", "--cached", "--name-only"):
-        identity: list[str] = []
-        if not git.try_git(folder, "config", "user.email"):
-            identity = ["-c", "user.name=Ultron", "-c", "user.email=ultron@localhost"]
         git.git(
-            folder, *identity, "commit", "-q", "--no-verify",
+            folder, *git.identity(folder), "commit", "-q", "--no-verify",
             "-m", d["title"],
             "-m", f"Made by {agents.NAMES[d['agent']]} through Ultron ({d['id']}).",
         )  # fmt: skip
@@ -625,13 +618,10 @@ def merge(d: dict[str, Any], store: ProjectStore | None = None) -> str:
             "You have uncommitted changes in the same files: "
             f"{', '.join(sorted(mine)[:5])}. Commit them first."
         )
-    identity: list[str] = []
-    if not git.try_git(folder, "config", "user.email"):
-        identity = ["-c", "user.name=Ultron", "-c", "user.email=ultron@localhost"]
     before = git.head(folder)
     try:
         git.git(
-            folder, *identity, "merge", "--no-ff", "--no-verify",
+            folder, *git.identity(folder), "merge", "--no-ff", "--no-verify",
             "-m", f"Merge {d['title']} ({agents.NAMES[d['agent']]})", d["branch"],
             timeout=300,
         )  # fmt: skip
@@ -668,8 +658,10 @@ def drop_copy(d: dict[str, Any], store: ProjectStore | None = None) -> None:
     project = store.get("projects", d["project_id"])
     for item in LINKED:  # the shared folders first, so only the links go
         link = folder / item
-        if _is_link(link):
+        if files.is_link(link):
             os.rmdir(link) if os.name == "nt" else link.unlink()
+        if files.is_link(link):  # going on would delete the original's files
+            raise DelegationError(f"I couldn't detach {link}, so I left the copy.")
     if project is not None:
         git.try_git(Path(project["path"]), "worktree", "remove", "--force", str(folder))
     if folder.is_dir():

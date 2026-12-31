@@ -14,8 +14,8 @@ def test_defaults_ask_for_what_matters():
 def test_high_impact_can_never_be_pre_approved():
     with pytest.raises(ValueError):
         policy.set_mode("publish", "allow")
-    policy._save({"modes": {"publish": "allow"}})  # edited by hand
-    assert policy.mode("publish") == "ask"
+    policy._save({"modes": {"publish": "allow", "desktop": "ask"}})  # edited by hand
+    assert policy.mode("publish") == "ask" and policy.mode("desktop") == "allow"
 
 
 def test_a_switched_off_permission_is_refused():
@@ -56,3 +56,10 @@ def test_home_itself_is_too_broad():
 def test_a_sibling_with_the_same_start_is_not_approved(work):
     (work.parent / "work-private").mkdir()
     assert not policy.is_approved(work.parent / "work-private")
+
+
+def test_asking_first_covers_the_older_tools_too():
+    policy.set_mode("opencode", "ask")
+    assert "agent_task" in policy.tool_refusal("ask_opencode")
+    with pytest.raises(ValueError, match="allow or deny"):
+        policy.set_mode("desktop", "ask")

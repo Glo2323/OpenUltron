@@ -11,6 +11,11 @@ from typing import Any
 
 from ultron.core.paths import get_data_dir
 
+# What running a program leaves behind. It is nobody's work, also where a project
+# forgot to ignore it.
+_CACHES = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+NOT_CACHES = [f":(exclude,top,glob)**/{name}/**" for name in _CACHES]
+
 
 class GitError(RuntimeError):
     """Git refused or failed. The text is Git's own."""
@@ -31,6 +36,8 @@ def git(folder: Path | str, *args: str, timeout: float = 60, check: bool = True)
                 f"core.hooksPath={hooks}",
                 "-c",
                 "core.fsmonitor=false",
+                "-c",
+                "core.longpaths=true",  # Windows stops at 260 characters otherwise
                 "-c",
                 "core.quotePath=false",
                 "-c",
@@ -68,6 +75,13 @@ def try_git(folder: Path | str, *args: str) -> str:
         return ""
 
 
+def identity(folder: Path) -> list[str]:
+    """Options that name an author when the user hasn't set one up."""
+    if try_git(folder, "config", "user.email"):
+        return []
+    return ["-c", "user.name=Ultron", "-c", "user.email=ultron@localhost"]
+
+
 def is_repo(folder: Path) -> bool:
     """Whether *folder* itself is the top of a repository."""
     top = try_git(folder, "rev-parse", "--show-toplevel")
@@ -86,7 +100,7 @@ def remote(folder: Path) -> str:
 
 def changed_files(folder: Path) -> list[str]:
     """Uncommitted files, new ones included."""
-    out = try_git(folder, "status", "--porcelain", "-uall")
+    out = try_git(folder, "status", "--porcelain", "-uall", "--", ":(top)", *NOT_CACHES)
     return [line[3:].split(" -> ")[-1].strip('"') for line in out.splitlines()]
 
 
@@ -144,12 +158,14 @@ def facts(folder: Path, commits: int = 5) -> dict[str, Any]:
 
 
 __all__ = [
+    "NOT_CACHES",
     "GitError",
     "changed_files",
     "facts",
     "fingerprint",
     "git",
     "head",
+    "identity",
     "is_repo",
     "remote",
     "try_git",

@@ -229,3 +229,26 @@ def test_a_project_without_git_is_backed_up_first(work, db, claude, home):
 @pytest.mark.parametrize("text", ["no json", '{"findings": "x"}', "```json\n{]\n```"])
 def test_unreadable_reviews(text):
     assert delegate.parse_review(text) is None
+
+
+def test_dropping_a_copy_never_touches_what_it_shares(project, app, db, claude):
+    (app / "node_modules" / "lib").mkdir(parents=True)
+    (app / "node_modules" / "lib" / "x.js").write_text("keep")
+    claude({"say": "ok", "files": {"calc.py": MUL}})
+    done = finished(delegate.start(project, "claude", "build", "Add mul"), db)
+    assert done["result"]["files"] == ["calc.py"]  # the link isn't part of the work
+    delegate.drop_copy(done, db)
+    assert (app / "node_modules" / "lib" / "x.js").read_text() == "keep"
+
+
+def test_caches_are_not_an_agents_work_and_do_not_block_a_merge(
+    project, app, db, claude
+):
+    claude({"say": "ok", "files": {"calc.py": MUL, "__pycache__/calc.x.pyc": "new"}})
+    done = finished(delegate.start(project, "claude", "build", "Add mul"), db)
+    assert done["result"]["files"] == ["calc.py"]
+    (app / "__pycache__").mkdir(exist_ok=True)
+    (app / "__pycache__" / "calc.x.pyc").write_text("mine")
+    delegate.merge(done, db)
+    assert (app / "calc.py").read_text() == MUL
+    assert (app / "__pycache__" / "calc.x.pyc").read_text() == "mine"
