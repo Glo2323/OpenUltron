@@ -244,6 +244,16 @@ def test_dropping_a_copy_never_touches_what_it_shares(project, app, db, claude):
     assert (app / "node_modules" / "lib" / "x.js").read_text() == "keep"
 
 
+def test_a_test_output_with_signs_is_no_failure(project, app, db, claude):
+    """Node's tests print a check mark, which Windows' own code page doesn't have."""
+    tick = "import sys; sys.stdout.buffer.write('\\u2714 all fine'.encode())"
+    registry.set_command(project, "test", [sys.executable, "-c", tick])
+    claude({"say": "Added mul.", "files": {"calc.py": MUL}})
+    done = finished(delegate.start(registry.find("calc"), "claude", "build", "x"), db)
+    assert done["outcome"] == delegate.VERIFIED, done["result"]
+    assert "\u2714 all fine" in done["result"]["checks"][1]["output"]
+
+
 def test_ignored_packages_do_not_fail_the_work(project, app, db, claude):
     """As in nearly every JavaScript project. Git reports an error when it is told to
     leave out a folder that the project ignores already."""
