@@ -237,3 +237,14 @@ def test_a_waiting_job_survives_a_restart(tmp_path, monkeypatch):
     self_dev._job.clear()
     self_dev._load()
     assert not self_dev._job
+
+
+def test_ultron_restart_really_restarts(monkeypatch):
+    from ultron.server import ultron_brain as b
+
+    monkeypatch.setattr(b, "_RESTART", {"at": 0.0})
+    assert b._instant("r", "restart") is None  # the PC, a song, an app?
+    assert b._RESTART["at"] == 0
+    for said in ("ultron restart", "Ultron, restart now.", "restart your system"):
+        b._RESTART["at"] = 0.0
+        assert "Restarting" in b._instant("r", said) and b._RESTART["at"]

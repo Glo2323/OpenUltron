@@ -579,6 +579,30 @@ def test_main_opens_the_window_of_a_running_copy(start):
     assert start["app_starts"] == 1 and start["stopped"] == []
 
 
+def copy_in(folder):
+    return FakeProcess(1, [str(folder / ".venv/Scripts/pythonw.exe"), "-m", "x"])
+
+
+def test_a_copy_from_another_folder_is_named_and_replaced(start, printed, tmp_path):
+    old = copy_in(tmp_path / "old-ultron")
+    start.update(running=[old], server_up=True, answers=[""])
+    assert launcher.main([]) == 0
+    assert any("old-ultron" in line for line in printed)
+    assert start["stopped"] == [old] and start["app_starts"] == 1
+
+
+def test_a_copy_from_another_folder_is_kept_on_no(start, printed, tmp_path):
+    start.update(running=[copy_in(tmp_path / "old")], server_up=True, answers=["n"])
+    assert launcher.main([]) == 1
+    assert start["stopped"] == [] and start["app_starts"] == 0
+
+
+def test_this_folders_own_copy_just_opens(start):
+    start.update(running=[copy_in(launcher.ROOT)], server_up=True)
+    assert launcher.main([]) == 0
+    assert start["stopped"] == [] and start["app_starts"] == 1
+
+
 def test_a_second_double_click_waits_for_the_running_start(start):
     start.update(running=[FakeProcess(1, ["x"])], started_copy=True)
     assert launcher.main([]) == 0
