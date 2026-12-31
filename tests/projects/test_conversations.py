@@ -210,3 +210,14 @@ def test_asking_for_the_chat_tells_where_it_is(task, asked):
     fill()
     told = ultron_brain._instant("t", asked)
     assert "Show the chat" in told and "I look first" not in told
+
+
+def test_a_step_never_shows_what_a_command_writes():
+    def step(command):
+        return conversations._step(
+            {"name": "Bash", "input": {"command": command}}, "/w"
+        )
+
+    assert step("npm test") == "Runs npm test"
+    assert step("cat > a.js <<'EOF'\nSECRET CODE\nEOF") == "Runs cat > a.js <<'EOF' …"
+    assert len(step("x" * 900)) < 220
