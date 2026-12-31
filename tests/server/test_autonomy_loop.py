@@ -267,3 +267,97 @@ def test_a_model_never_approves_for_the_user(monkeypatch):
     assert "didn't" in opencode_bridge.run("ask_opencode", prompt, "what does it say?")
     assert not sent
     assert opencode_bridge.run("ask_opencode", prompt, "yes, go on") == "ok"
+
+
+@pytest.mark.parametrize(
+    ("name", "asked"),
+    [
+        ("calc-copy", "in calc-copy, add an endpoint that returns the version"),
+        ("uptime-lab", "can you look why the uptime lab tests are slow and make them "
+         "faster"),
+        ("uptime-lab", "add a dark mode to uptime- lab"),
+    ],
+)  # fmt: skip
+def test_names_as_people_type_them(chat, db, name, asked):  # noqa: F811
+    from ultron.server import project_tools
+    from ultron.server.ultron_brain import _FILLER
+
+    db.update("projects", db.rows("projects")[0]["id"], name=name)
+    found = project_tools.phrase(_FILLER.sub("", asked), asked)
+    assert found[0] == "agent_task" and found[1]["action"] == "build"
+    assert found[1]["project"] == name and found[1]["request"] == asked
+
+
+def test_the_users_project_beats_the_models(chat, work, db):  # noqa: F811
+    from tests.projects.conftest import git
+    from ultron.projects import registry
+
+    other = work / "notes"
+    other.mkdir()
+    (other / "a.py").write_text("x = 1\n")
+    git(other, "init", "-q")
+    registry.register(other)
+    wrong = {"action": "run", "command": "git add -A", "project": "calc"}
+    asked = chat("stage all changes in notes and tell me the code that is staged",
+                 ("run_command", wrong))  # fmt: skip
+    assert "run this in notes" in asked
+
+
+def test_code_is_not_changed_in_the_folder_itself(chat, app):  # noqa: F811
+    before = (app / "calc.py").read_text()
+    edit = {"action": "replace_text", "path": "calc.py"}
+    edit |= {"text": "a + b", "new_text": "0"}
+    chat("why is the project so slow", ("project_files", edit), "Hm.", "Hm.", "Hm.")
+    assert (app / "calc.py").read_text() == before
+    assert "agent_task with action build" in json.dumps(chat.seen[-1])
+
+
+def test_nothing_is_opened_unasked(chat):
+    chat("why is the project so slow", ("projects", {"action": "open"}), "Hm.")
+    assert "didn't ask to see it" in json.dumps(chat.seen[-1])
+
+
+# -- an AI model that stumbles --------------------------------------------------
+
+
+@pytest.fixture
+def stumbling(chat, monkeypatch):
+    """The first *times* questions get no answer from the cloud."""
+    left, real = {"times": 0, "asked": 0}, ultron_brain._chat_stream
+
+    def model(convo, *a, local_down=False, **k):
+        left["asked"] += 1
+        assert local_down  # never the offline model, which sees no tools or results
+        if left["times"]:
+            left["times"] -= 1
+            raise ultron_brain._NoBrain(
+                "My AI provider sent an empty answer"
+            ) from ultron_brain.EmptyAnswer("x")
+        return (yield from real(convo, *a, **k))
+
+    monkeypatch.setattr(ultron_brain, "_chat_stream", model)
+    monkeypatch.setattr(ultron_brain, "STEADY_WAITS", (0, 0))
+    return left
+
+
+def test_a_stumble_is_asked_again(chat, stumbling):
+    stumbling["times"] = 2
+    assert chat("why is the project slow", "It isn't.").strip() == "It isn't."
+    assert stumbling["asked"] == 3
+
+
+def test_without_an_answer_he_says_so_and_can_go_on(chat, stumbling):
+    stumbling["times"] = 9
+    said = chat("why is the project slow", "never said")
+    assert "stopped instead of guessing" in said and "I did nothing yet" in said
+    stumbling["times"] = 0
+    assert chat("go on", "It isn't.").strip() == "It isn't."
+
+
+def test_a_task_without_an_answer_goes_to_claude(chat, stumbling, claude):  # noqa: F811
+    claude({"say": "{}"})
+    stumbling["times"] = 9
+    chat("why is the project slow")
+    assert "Claude has" in chat("give it to claude")
+    until(lambda: claude.calls())
+    assert "why is the project slow" in claude.calls()[0]["prompt"]

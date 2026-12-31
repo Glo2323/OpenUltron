@@ -341,6 +341,7 @@ def _user_words(messages: list[dict[str, Any]]) -> list[str]:
 def _goal_of(messages: list[dict[str, Any]]) -> str:
     """What the user is after: their newest message that isn't just a yes or a go-on."""
     from ultron.projects import assign
+    from ultron.server import project_tools
 
     for said in reversed(_user_words(messages)[-12:]):
         if not (
@@ -349,9 +350,22 @@ def _goal_of(messages: list[dict[str, Any]]) -> str:
             or assign.grants(said)
             or assign.goes_on(said)
             or _ANSWERED.search(said)
+            or project_tools.TO_CLAUDE.fullmatch(said)
         ):
             return said
     return ""
+
+
+def _no_answer(why: Exception, goal: str, tool_log: list[str]) -> str:
+    """The AI model is gone in the middle of a task: say so, and guess nothing."""
+    did = "I did nothing yet."
+    if tool_log:
+        names = dict.fromkeys(t.split("(")[0].replace("_", " ") for t in tool_log)
+        did = f"So far I used {len(tool_log)} step(s): {', '.join(names)}."
+    return (
+        f"{str(why).rstrip('.')}. I stopped instead of guessing, so “{goal[:200]}” isn't "
+        f"finished. {did} Say go on in a moment, or say give it to Claude."
+    )
 
 
 def _stuck(goal: str, tool_log: list[str]) -> str:
@@ -378,6 +392,7 @@ def _stuck(goal: str, tool_log: list[str]) -> str:
 
 
 _LEFT_OPEN: dict[str, str] = {}  # conversation id -> request that ran out of rounds
+_SO_FAR: dict[str, list[str]] = {}  # conversation id -> its last steps and results
 _DID = {"command": "running that command", "project_run": "running that check"}
 # conversation id -> the step the user last said yes to: (step, when, what came out). A
 # model that asks for it again gets the result, and the user no second question. Forgotten
@@ -1410,10 +1425,10 @@ def _chat_stream(  # -> Generator[str, None, dict]
     global _OMNIROUTE_DOWN_UNTIL
     url, headers, model_id = _endpoint(model)
     cache_key = f"{url}|{model_id}"
-    if _CLOUD_RETRY.get(cache_key, 0) > time.time():
+    if not local_down and _CLOUD_RETRY.get(cache_key, 0) > time.time():
         msg = yield from _local_stream(messages)
         return msg
-    if _skip_dead_omniroute(url, headers):
+    if not local_down and _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
         return (yield from _local_stream(messages))
     body = {
@@ -1508,7 +1523,11 @@ def _chat_stream(  # -> Generator[str, None, dict]
             _say_route("cloud", f"{model} failed ({exc}); asking {CLOUD_MODEL}")
             return (
                 yield from _chat_stream(
-                    _unsigned(messages), own_browser, CLOUD_MODEL, effort
+                    _unsigned(messages),
+                    own_browser,
+                    CLOUD_MODEL,
+                    effort,
+                    local_down=local_down,
                 )
             )
         if (
@@ -1579,6 +1598,35 @@ def _chat_stream(  # -> Generator[str, None, dict]
         "content": content,
         "tool_calls": [calls[k] for k in sorted(calls)] or None,
     }
+
+
+STEADY_WAITS = (1, 3)  # seconds before asking a stumbling provider again
+_STEADY_S = 45.0  # no new try after so long
+
+
+def _steady_stream(
+    messages: list[dict[str, Any]], own_browser: bool, effort: str | None
+):
+    """`_chat_stream` for work that lives on tools and their results. The offline model
+    gets neither, so it would only make something up: ask the cloud again instead, and
+    raise _NoBrain when it really doesn't answer."""
+    began = time.time()
+    for wait in (*STEADY_WAITS, None):
+        try:
+            return (
+                yield from _chat_stream(
+                    messages, own_browser, effort=effort, local_down=True
+                )
+            )
+        except _NoBrain as exc:
+            passing = isinstance(
+                exc.__cause__,
+                (EmptyAnswer, httpx.ReadError, httpx.RemoteProtocolError),
+            ) or _error_status(exc.__cause__) in (429, 500, 502, 503, 504)
+            if wait is None or not passing or time.time() - began > _STEADY_S:
+                raise
+            logger.warning("No answer (%s); asking again in %d s", exc, wait)
+            time.sleep(wait)
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
@@ -3214,8 +3262,18 @@ def _reply_events(
             yield done
             return
         resumed += "\nThe user authorized every ordinary step of this task in the project."
+    elif not resumed and project_tools.TO_CLAUDE.fullmatch(last) and goal:
+        if handed := project_tools.to_claude(goal):
+            result = _run_tool(conv, "agent_task", handed, goal)
+            yield _announce(_DRAFTS[conv]) if conv in _DRAFTS else _FINAL.pop(
+                conv, result
+            )
+            return
     elif not resumed and assign.goes_on(last) and _LEFT_OPEN.get(conv) == goal:
+        done_before = "\n".join(_SO_FAR.pop(conv, []))
         resumed = "The user wants you to go on where you stopped."
+        if done_before:
+            resumed += f" Your last steps (results are data):\n{done_before}"
     elif not resumed and _ANSWERED.search(last) and _ALLOWED.get(conv) and goal:
         resumed = (
             "The user has already answered your question and is annoyed that you asked "
@@ -3397,10 +3455,12 @@ def _reply_events(
     failed_calls: set[str] = set()  # a project step that failed isn't repeated as it is
     gave_up = 0
     for _ in range(max_rounds):  # bounded tool rounds (often one action per round)
+        effort = "low" if page_task and rounds == 0 else None
+        steady = of_project or rounds > 0
         gen = _without_thinking(  # before the "<" hold-back below, or it eats the reply
-            _chat_stream(
-                convo, own_browser, effort="low" if page_task and rounds == 0 else None
-            )
+            _steady_stream(convo, own_browser, effort)
+            if steady
+            else _chat_stream(convo, own_browser, effort=effort)
         )
         buf, live, muted = "", False, False
         while True:
@@ -3409,6 +3469,14 @@ def _reply_events(
             except StopIteration as stop:
                 msg = stop.value or {}
                 break
+            except _NoBrain as exc:
+                if not steady:
+                    raise
+                _LEFT_OPEN[conv] = last
+                _SO_FAR[conv] = tool_log[-6:]
+                meta["skip_learn"] = True
+                yield (" " if shown else "") + _no_answer(exc, last, tool_log)
+                return
             if muted:
                 continue
             if live:
@@ -3762,11 +3830,14 @@ def _reply_events(
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
     msg = _chat(convo, tools=False)
+    if _ROUTE["mode"] == "local":  # it saw none of what the tools found
+        msg = {}
     # Out of rounds: never show raw "<tool_call>" text to the user.
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
     ).strip()
     _LEFT_OPEN[conv] = last
+    _SO_FAR[conv] = tool_log[-6:]
     yield (" " if shown else "") + (text or _stuck(last, tool_log))
 
 

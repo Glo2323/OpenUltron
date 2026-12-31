@@ -129,3 +129,12 @@ def test_the_words_for_it(project, text, yes):  # noqa: F811
 )
 def test_asking_the_own_app_needs_no_yes(line, looks):
     assert (commands.classify(commands.parse(line)) == "commands") is looks
+
+
+def test_windows_line_ends_dont_hide_a_passage(app):  # noqa: F811
+    from ultron.projects import files
+
+    path = app / "win.js"
+    path.write_bytes(b"a();\r\nb();\r\nc();\r\n")
+    files.replace_text(path, "a();\nb();", "a();\nd();")
+    assert path.read_bytes() == b"a();\r\nd();\r\nc();\r\n"

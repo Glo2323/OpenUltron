@@ -56,7 +56,9 @@ def _of_agent(d: dict[str, Any] | None, doing: str) -> tuple[str, str] | None:
     if now["state"] == delegate.BLOCKED:
         return NEEDS_YOU, now["why"] or "it is waiting for you"
     if now["state"] in (delegate.QUEUED, delegate.NOT_STARTED):
-        return WAITING, now["why"] or "it hasn't started yet"
+        why = now["why"] or "it hasn't started yet"
+        # After a failed check that is the checker's raw output.
+        return WAITING, why if len(why) < 80 else f"trying once more, {doing}"
     return None
 
 

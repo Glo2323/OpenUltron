@@ -34,6 +34,10 @@ a private GitHub repository, so "check the status of my projects" covers that as
 words and in the right folder. Ultron says what he really started, takes the project you
 named, and never tells an agent that you approved something when you didn't.
 
+**No made-up answers when the AI model stumbles.** In the middle of a task the small offline
+model used to take over, without tools or results, and invent the rest. Ultron now asks the
+cloud model again, and otherwise says what is unfinished. "Give it to Claude" hands it over.
+
 **A live demo.** "Give me a live demo of my project" starts the app if needed, opens it in the
 browser and tells what it answers. Asking your own app for a page no longer needs a yes,
 and a step you said yes to isn't asked about again for the same request.

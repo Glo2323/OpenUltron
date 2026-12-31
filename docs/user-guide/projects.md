@@ -84,6 +84,9 @@ this PC, and leaves out addresses that sound as if they change something.
 your words, or to OpenCode when Claude can't work. It is done on a separate branch, Ultron
 runs your tests on it, and it comes into your project when you say merge.
 
+When his own AI model doesn't answer in the middle of a task, he tries again and then says
+what isn't finished, instead of guessing. Say "go on", or "give it to Claude".
+
 **No question twice.** What you said yes to isn't asked again for the same request. A new
 request, or a file that changed since, needs a new yes.
 

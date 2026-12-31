@@ -176,23 +176,25 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     action = str(args.get("action") or "").lower()
     if (
         name in ("projects", "run_command", "agent_task", "manage_project")
-        and not args.get("project")
         and (meant := named_in(said))
     ):
-        # Left out by a model, it would be the project last worked on.
+        # The user's word counts, not a model's guess or the project last worked on.
         args = {**args, "project": meant["name"]}
     if name == "agent_task" and action == "solve" and _change(said, said):
         # Solving only repairs what fails. This asks for something new.
         action = "build"
-        args = {**args, "action": action, "request": said}
-    handler: Callable[[str, dict[str, Any]], Any] = {
+        args = {**args, **_change(said, said)[1]}
+    handler: Callable[..., Any] = {
         "projects": _projects, "project_files": _files, "run_command": _commands,
         "agent_task": _agents, "manage_project": _manage,
         "ultron_safety": _safety,
     }[name]  # fmt: skip
     before = time.time()
     try:
-        result = handler(action, args)
+        if name in ("projects", "project_files"):
+            result = handler(action, args, said)
+        else:
+            result = handler(action, args)
     except _ERRORS as exc:
         return str(exc)
     if isinstance(result, dict) and "untrusted" in result:
@@ -259,7 +261,10 @@ def _list_words(found: list[dict[str, Any]]) -> str:
     return ". ".join(lines) + "."
 
 
-def _projects(action: str, args: dict[str, Any]) -> Any:
+_OPEN = re.compile(r"\b(?:open|show|editor|vs ?code|cursor|folder|bring up|pull up)\b", re.I)
+
+
+def _projects(action: str, args: dict[str, Any], said: str = "") -> Any:
     if action not in ("status", "list", "unfinished", "running", "recall"):
         policy.require("files_read")  # looking stays possible in an emergency stop
     name = _text(args, "project")
@@ -328,6 +333,8 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
         # Built from commit messages and agents' titles as well: facts, not orders.
         return {"untrusted": "the project's records", "data": said}
     if action == "open":
+        if said and not _OPEN.search(said):
+            return "Not opened: the user didn't ask to see it. Read it with project_files."
         return _open(project)
     if action == "running":
         found = [
@@ -524,7 +531,28 @@ def _tidy(folder: Path) -> list[list[str]]:
     return moves[:200]
 
 
-def _files(action: str, args: dict[str, Any]) -> Any:
+def _by_an_agent(path: Path, said: str) -> str:
+    """Why the chat doesn't change this file itself, or "". Code in a project with Git
+    is changed on a separate copy and tested there; a file the user named is theirs."""
+    if not said or path.suffix.lower() not in _CODE_FILES or path.name.lower() in said.lower():
+        return ""
+    for project in registry.projects():
+        if path.is_relative_to(Path(project["path"])) and delegate.isolated(project):
+            return (
+                f"Not changed. Code in {project['name']} is changed on a separate copy, "
+                "where I run the tests. Call agent_task with action build and the whole "
+                "request in the user's words."
+            )
+    return ""
+
+
+_CODE_FILES = {
+    ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".java", ".cs",
+    ".rb", ".php", ".vue", ".svelte", ".kt", ".swift", ".c", ".cpp", ".h", ".sql",
+}  # fmt: skip
+
+
+def _files(action: str, args: dict[str, Any], said: str = "") -> Any:
     policy.require("files_read")
     if action == "undo":
         policy.require("files_write")
@@ -565,6 +593,8 @@ def _files(action: str, args: dict[str, Any]) -> Any:
             text = secrets.hide(environment.read_text(path), base)
         return {"untrusted": f"the file {path.name}", "data": text[:30_000]}
     path = place(where)
+    if action in ("write", "replace_text") and (why := _by_an_agent(path, said)):
+        return why
     if action == "list":
         return {"untrusted": f"the folder {path}", "data": files.listing(path)}
     if action == "search":
@@ -825,7 +855,8 @@ def _agents(action: str, args: dict[str, Any]) -> Any:
     return _hand_over(
         project, _agent_for(args, project), kind, request,
         next_agent=agents.pick(then) if then else "",
-        title="Review the uncommitted changes" if action == "review_changes" else "",
+        title="Review the uncommitted changes" if action == "review_changes"
+        else _text(args, "title")[:100],
     )  # fmt: skip
 
 
@@ -1266,18 +1297,32 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
 
 def named_in(text: str) -> dict[str, Any] | None:
     """The one project the user named in these words, or None."""
-    known = [p for p in registry.projects() if re.search(
-        rf"(?<![\w-]){re.escape(p['name'])}(?![\w-])", text, re.I)]  # fmt: skip
-    # "calc" is also in "calc-web": the longest name is the one meant.
-    longest = max((len(p["name"]) for p in known), default=0)
-    best = [p for p in known if len(p["name"]) == longest]
-    return best[0] if len(best) == 1 else None
+    found = []
+    # "calc" is also in "calc-web": the longest first, and each place counts once.
+    for p in sorted(registry.projects(), key=lambda p: -len(p["name"])):
+        text, count = re.subn(_name_of(p), " ", text, flags=re.I)
+        found += [p] if count else []
+    return found[0] if len(found) == 1 else None
+
+
+def _name_of(project: dict[str, Any]) -> str:
+    """Its name as people type it: "uptime lab" and "uptime- lab" are uptime-lab."""
+    words = [re.escape(w) for w in re.split(r"[\W_]+", project["name"]) if w]
+    if not words:
+        return r"(?!)"
+    return r"(?<![\w-])" + r"[\W_]{0,3}".join(words) + r"(?![\w-])"
 
 
 _CHANGE = re.compile(
     r"(?:(?:i(?:'d|’d| would)? (?:want|like|need) you to|let(?:'|’)?s|go ahead and|please|now)\W+)*"
     r"(?:add|implement|build|create|make|change|improve|refactor|rewrite|extend|redesign|"
     r"replace|fix|write|update|remove|rename)\b\W*(?P<what>.+)",
+    re.I | re.S,
+)
+# "look why the tests are slow and make them faster"
+_LOOK_AND_CHANGE = re.compile(
+    r"(?:please )?(?:look|find out|figure out|see|check|investigate|work out)\b.{3,300}?"
+    r"\b(?:and|then) (?P<what>(?:make|fix|improve|change|speed|reduce|refactor)\b.+)",
     re.I | re.S,
 )
 # Files, Git and packages are single steps with tools of their own.
@@ -1294,14 +1339,35 @@ def _change(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
     project = named_in(text)
     if project is None or len(text) > 1500:
         return None
-    name = rf"(?:the |my )?{re.escape(project['name'])}(?: project| app| application| repo)?"
-    match = _CHANGE.fullmatch(re.sub(rf"^\W*(?:in|for|on|to) {name}\W+", "", text, flags=re.I))
-    if not match or _NO_CHANGE_OF_CODE.search(text):
+    name = rf"(?:the |my )?{_name_of(project)}(?: project| app| application| repo)?"
+    wish = re.sub(rf"^\W*(?:in|for|on|to) {name}\W+", "", text, flags=re.I)
+    match = _CHANGE.fullmatch(wish) or _LOOK_AND_CHANGE.fullmatch(wish)
+    if not match or _NO_CHANGE_OF_CODE.search(re.sub(name, " ", text, flags=re.I)):
         return None
     if re.match(name, match["what"], re.I):
         return None  # "make calc faster" may be fine, "add calc" isn't a change
-    return "agent_task", {"action": "build", "project": project["name"],
-                          "request": said, "direct": True}  # fmt: skip
+    return "agent_task", {"action": "build", "project": project["name"], "request": said,
+                          "title": wish[:1].upper() + wish[1:], "direct": True}  # fmt: skip
+
+
+TO_CLAUDE = re.compile(
+    r"\W*(?:(?:ok|yes|then|please|just|ultron)\W+)*(?:(?:give|hand|pass|send) (?:it|this|that)"
+    r"(?: over)? to claude|(?:let|have|ask) claude(?: to)? (?:do|look at|try|handle|solve|"
+    r"answer|check)(?: (?:it|this|that))?|use claude(?: for (?:it|this|that))?)"
+    r"(?: (?:please|then|instead|now))*\W*",
+    re.I,
+)
+
+
+def to_claude(goal: str) -> dict[str, Any] | None:
+    """The agent task for a request the chat itself couldn't finish."""
+    if not registry.projects() or not about_project(goal):
+        return None
+    if found := _change(goal, goal):
+        return {**found[1], "agent": "claude"}
+    project = named_in(goal) or registry.find()
+    return {"action": "review", "project": project["name"], "agent": "claude",
+            "request": goal, "direct": True}  # fmt: skip
 
 
 def _whole_task(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
