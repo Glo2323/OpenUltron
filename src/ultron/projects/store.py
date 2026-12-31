@@ -67,13 +67,21 @@ CREATE TABLE IF NOT EXISTS alerts (
     ts REAL NOT NULL, spoken INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS alerts_dedupe ON alerts(dedupe, ts DESC);
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, goal TEXT NOT NULL,
+    state TEXT NOT NULL, steps TEXT NOT NULL DEFAULT '[]',
+    at INTEGER NOT NULL DEFAULT 0,
+    task TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '{}',
+    grade TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL, updated REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 _JSON = {
     "languages", "frameworks", "tools", "commands", "argv", "evidence", "channels",
-    "result",
+    "result", "steps",
 }  # fmt: skip
-_TABLES = {"projects", "facts", "activity", "runs", "delegations", "alerts"}
+_TABLES = {"projects", "facts", "activity", "runs", "delegations", "alerts", "jobs"}
 
 
 def new_id(prefix: str) -> str:

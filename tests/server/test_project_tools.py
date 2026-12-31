@@ -407,3 +407,30 @@ def test_a_folder_named_after_ultron_keeps_its_name(tmp_path, home):  # noqa: F8
         said = say(words)
         assert said is None or str(folder) in said, words
     assert str(folder) in say(str(folder))
+
+
+def test_job_routes(project, client, claude, db, monkeypatch):  # noqa: F811
+    from ultron.projects import manage
+
+    at = f"/v1/ultron/projects/{project['id']}"
+    job = client.post(f"{at}/manage", json={"goal": "Multiply"}).json()
+    assert job["state"] == "Planning" and job["open"]
+    assert client.post(f"{at}/manage", json={}).status_code == 400  # one at a time
+    assert client.delete(at).status_code == 409
+    url = f"/v1/ultron/jobs/{job['id']}"
+    assert client.post(f"{url}/grade", json={"grade": "A"}).status_code == 400
+    assert client.post(f"{url}/stop").json()["state"] == manage.STOPPED
+    assert "A it is" in client.post(f"{url}/grade", json={"grade": "A"}).json()["say"]
+    assert client.get(at).json()["jobs"][0]["grade"] == "A"
+    assert client.post("/v1/ultron/jobs/m_no/stop").status_code == 404
+
+
+def test_a_conversation_never_leaves_this_pc(project, client, monkeypatch):  # noqa: F811
+    from ultron import phone_link
+    from ultron.projects import conversations
+
+    monkeypatch.setattr(conversations, "_files", lambda folder: [])
+    url = f"/v1/ultron/projects/{project['id']}/conversation"
+    assert client.get(url).json() == {"id": "", "said": [], "count": 0}
+    monkeypatch.setattr(phone_link, "is_local", lambda headers: False)
+    assert client.get(url).status_code in (401, 403)

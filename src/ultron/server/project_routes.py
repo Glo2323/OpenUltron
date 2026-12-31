@@ -18,8 +18,10 @@ from pydantic import BaseModel
 from ultron.projects import (
     agents,
     commands,
+    conversations,
     delegate,
     git,
+    manage,
     notify,
     policy,
     registry,
@@ -106,12 +108,25 @@ def one_project(project_id: str, request: Request) -> dict[str, Any]:
     return {**report, "say": status.words(report)}
 
 
+@project_router.get("/projects/{project_id}/conversation")
+def conversation(project_id: str, request: Request) -> dict[str, Any]:
+    """What the user and Claude Code last said to each other. Only on this PC."""
+    _guard(request, local=True)
+    with _said():
+        policy.require("files_read")
+        return conversations.recent(Path(_project(project_id)["path"]))
+
+
 @project_router.delete("/projects/{project_id}")
 def forget_project(project_id: str, request: Request) -> dict[str, Any]:
     """Forget what is stored. The project's files stay."""
     _guard(request, local=True)
     project = _project(project_id)
-    if delegate.open_delegations(project_id) or commands.live_runs(None, project_id):
+    if (
+        delegate.open_delegations(project_id)
+        or commands.live_runs(None, project_id)
+        or any(j["project_id"] == project_id for j in manage.open_jobs())
+    ):
         raise HTTPException(status_code=409, detail="Cancel what is going on first.")
     registry.forget(project)
     return {"ok": True}
@@ -280,6 +295,46 @@ def task_action(task_id: str, action: str, request: Request) -> dict[str, Any]:
         else:
             raise HTTPException(status_code=404, detail="Unknown action")
         return status.task_view(delegate.find(task_id))
+
+
+# -- jobs Ultron manages ---------------------------------------------------------------
+
+
+class _Goal(BaseModel):
+    goal: str = ""
+
+
+@project_router.post("/projects/{project_id}/manage")
+def manage_project(project_id: str, body: _Goal, request: Request) -> dict[str, Any]:
+    _guard(request, body=True)
+    with _said():
+        return manage.view(manage.start(_project(project_id), body.goal))
+
+
+def _job(job_id: str) -> dict[str, Any]:
+    found = default_store().get("jobs", job_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="I don't know that job.")
+    return found
+
+
+@project_router.post("/jobs/{job_id}/stop")
+def stop_job(job_id: str, request: Request) -> dict[str, Any]:
+    _guard(request)
+    with _said():
+        return manage.view(manage.stop(_job(job_id)))
+
+
+class _Grade(BaseModel):
+    grade: str
+    comment: str = ""
+
+
+@project_router.post("/jobs/{job_id}/grade")
+def grade_job(job_id: str, body: _Grade, request: Request) -> dict[str, Any]:
+    _guard(request, body=True)
+    with _said():
+        return {"say": manage.grade(_job(job_id), body.grade, body.comment)}
 
 
 # -- permissions, stop and notifications ------------------------------------------

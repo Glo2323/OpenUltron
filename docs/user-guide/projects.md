@@ -39,9 +39,50 @@ do all of it by talking, by typing, on the **Projects** page or in a terminal.
 | Show my unfinished projects | Projects with open work |
 | Organize my development folder | Shows a plan first, moves after a yes |
 | Undo the last change | Puts files back |
+| Work on calc by yourself with Claude: add a mul function | Ultron manages the goal alone, after one yes |
+| How are you doing with calc | How far that job is |
+| Stop managing calc | Ends it and keeps the finished steps on their branch |
+| I give you a B+ because you were fast | Grades his last job |
+| Show me your report card | All his grades |
+| What's new on GitHub | Open pull requests and their checks |
+| What did Claude say in calc | When you two last talked there, and where to read it |
 | Stop everything | Emergency stop |
 
 These need no AI model. Ask for anything else in your own words.
+
+## Let Ultron manage a project
+
+Give him a goal, or none to let him fix what matters most. He asks for one yes, and then:
+
+1. Claude reads the project and makes a plan of at most five steps.
+2. Claude does one step at a time, on a separate branch. Each step builds on the last.
+3. Ultron checks every step and runs your project's tests. Work that fails goes back
+   once. When it fails again he stops and tells you.
+4. A fresh Claude session compares the result with the goal. What it finds broken or
+   missing gets one round of repairs.
+5. Ultron reports, and you decide whether to merge.
+
+He never merges, pushes, publishes or installs anything for it. He manages one project
+at a time. The work counts towards your Claude plan. The project needs Git with a first
+commit. Without tests he can't tell whether the work runs, and he says so.
+
+Grade him from A+ to F, in words or on the Projects page, and say why. Your last five
+comments go to Claude with the next plan.
+
+## GitHub
+
+For projects with a GitHub address Ultron looks every half hour and tells you about new
+and merged pull requests and failed checks. Open ones are in the morning brief. He only
+reads. Public repositories need no sign-in, but GitHub then allows about 60 questions an
+hour. For private ones, install the [GitHub CLI](https://cli.github.com) and run
+`gh auth login`.
+
+## Your conversations with Claude
+
+A project's page can show your last conversation with Claude Code in that folder. Only
+this PC shows it, known keys and passwords are blacked out, and it isn't sent to an AI
+model. That is also why Ultron doesn't read it aloud: his usual voice is made online.
+Chats on claude.ai aren't kept on your PC, so he can't show those.
 
 ## What the states mean
 
@@ -119,7 +160,7 @@ uses a little of your Claude plan.
 .venv/Scripts/python.exe scripts/live_check.py
 ```
 
-Add `--no-claude`, `--no-desktop` or `--opencode` to choose the parts.
+Add `--no-claude`, `--no-desktop`, `--no-manage` or `--opencode` to choose the parts.
 
 ## When something is off
 

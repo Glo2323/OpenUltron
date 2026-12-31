@@ -26,6 +26,7 @@ KINDS = {
     "critical_error": "Something went badly wrong",
     "approval_required": "You need to decide",
     "deployment_completed": "A push or deployment ended",
+    "pull_request": "Something changed on GitHub",
     "milestone": "A milestone is reached",
 }
 CHANNELS = {

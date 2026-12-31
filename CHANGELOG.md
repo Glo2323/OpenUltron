@@ -21,6 +21,12 @@ after 08:00, and no longer speaks to an empty room. It covers your projects and 
 agents did since yesterday, and tries again when the network isn't up yet. The news is no
 longer only from India: `ULTRON_NEWS_TOPIC` picks what it covers, `ULTRON_BRIEF_TIME` when.
 
+**Ultron can manage a project by himself.** Give him a goal: Claude plans it and works
+step by step on a separate branch, Ultron tests each step, sends failed work back and
+reports. You merge and grade him, and your comments go into the next plan. He also tells
+you about pull requests on GitHub, and the Projects page can show your last conversation
+with Claude Code, on your PC only.
+
 ### Fixed
 
 **Voice on the iPhone.** Safari's own recognition goes deaf while the page holds the

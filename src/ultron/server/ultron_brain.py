@@ -828,6 +828,7 @@ _GUARD_OUTRO = (
     "was asked, is working or has finished unless a tool said so in this turn, and keep what the "
     "agent claims apart from what was checked. They need no browser and no website sign-in: never "
     "open claude.ai to check on work. "
+    "When the user hands you a whole project to run alone, use manage_project; it reports by itself. "
     "When the user says good morning, call morning_brief and start with a good morning. "
     "Never say done unless a tool did it in this turn. "
     "Talk like a capable assistant in a spoken conversation: answer the question first, naturally and "
