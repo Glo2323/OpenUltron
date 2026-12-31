@@ -30,6 +30,10 @@ with Claude Code, on your PC only.
 **Ultron knows your work on claude.ai.** He follows a short status note that Claude keeps in
 a private GitHub repository, so "check the status of my projects" covers that as well.
 
+**Changes go to the right agent.** "In my-app, add a version page" reaches Claude in your own
+words and in the right folder. Ultron says what he really started, takes the project you
+named, and never tells an agent that you approved something when you didn't.
+
 **A live demo.** "Give me a live demo of my project" starts the app if needed, opens it in the
 browser and tells what it answers. Asking your own app for a page no longer needs a yes,
 and a step you said yes to isn't asked about again for the same request.

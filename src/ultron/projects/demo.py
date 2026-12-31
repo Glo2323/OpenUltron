@@ -76,7 +76,7 @@ def _get(url: str) -> tuple[int, str, str]:
                 return reply.status, kind, ""
             return reply.status, kind, reply.read(200_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, "", ""
+        return exc.code, "", exc.read(20_000).decode("utf-8", "replace")
     except Exception:  # no answer, half an answer or another protocol
         return 0, "", ""
 
@@ -108,6 +108,19 @@ def _says(kind: str, text: str) -> str:
             or "an empty answer"
         )
     return _short(data)
+
+
+def _why(text: str) -> str:
+    """The reason an error answer gives, when it gives one."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return ""
+    while isinstance(data, dict):
+        data = next(
+            (data[k] for k in ("message", "error", "detail") if data.get(k)), ""
+        )
+    return " ".join(data.split())[:120].rstrip(".") if isinstance(data, str) else ""
 
 
 def _ports(project: dict[str, Any], store: ProjectStore) -> list[int]:
@@ -172,7 +185,8 @@ def show(
             elif code in (401, 403):
                 locked.append(page)
             elif code >= 500:
-                broken.append(f"{page} (error {code})")
+                why = _why(text)
+                broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
     said = [f"{name} is live{', I just started it' if started else ''}."]
     # A page made for people first, then the richest answer.
     screens = [s for s in seen if s[1] == "text/html"]

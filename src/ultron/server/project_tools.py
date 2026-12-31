@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
@@ -167,13 +168,29 @@ def _gate(permission: str, say: str, action: str, args: dict[str, Any]) -> Any:
     return execute(action, args)
 
 
+_STARTS = {("agent_task", "build"), ("agent_task", "review"), ("agent_task", "solve"),
+           ("agent_task", "fix"), ("agent_task", "review_changes")}  # fmt: skip
+
+
 def run(name: str, args: dict[str, Any], said: str) -> Any:
     action = str(args.get("action") or "").lower()
+    if (
+        name in ("projects", "run_command", "agent_task", "manage_project")
+        and not args.get("project")
+        and (meant := named_in(said))
+    ):
+        # Left out by a model, it would be the project last worked on.
+        args = {**args, "project": meant["name"]}
+    if name == "agent_task" and action == "solve" and _change(said, said):
+        # Solving only repairs what fails. This asks for something new.
+        action = "build"
+        args = {**args, "action": action, "request": said}
     handler: Callable[[str, dict[str, Any]], Any] = {
         "projects": _projects, "project_files": _files, "run_command": _commands,
         "agent_task": _agents, "manage_project": _manage,
         "ultron_safety": _safety,
     }[name]  # fmt: skip
+    before = time.time()
     try:
         result = handler(action, args)
     except _ERRORS as exc:
@@ -181,6 +198,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if isinstance(result, dict) and "untrusted" in result:
         # Whatever a tool found: a password must not get out through any of them.
         result = {**result, "data": _clean(result["data"], _folder_of(args))}
+    if isinstance(result, str) and (name, action) in _STARTS and default_store().rows(
+        "activity", "source=? AND ts>?", ("user", before)
+    ):
+        # What was started, in these words: a model has told it differently.
+        return {"final": result}
     if args.get("direct") and isinstance(result, dict) and "untrusted" in result:
         # Straight to the user, without a model that could take it for orders.
         return {"final": _plain(result["data"])}
@@ -371,6 +393,12 @@ def _status_there(name: str, agent: str) -> Any:
         found = [registry.find(name)] if name else registry.projects()[:4]
     except ValueError:
         found = []
+    if len(found) > 1:
+        short = _list_words([p for p in status.overview() if p["id"] in {f["id"] for f in found}])
+        return {
+            "untrusted": "the projects' records",
+            "data": f"{there} On this PC: {short}",
+        }
     here = []
     for project in found:
         said = status.words(status.report(project), agent=agent)
@@ -379,7 +407,7 @@ def _status_there(name: str, agent: str) -> Any:
         here.append(said)
     return {
         "untrusted": "the projects' records",
-        "data": " ".join([*here, there]),
+        "data": " ".join([there, *here]),
     }
 
 
@@ -1229,7 +1257,51 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
         if fixed["action"] == "approve_findings" and not _something_to_approve():
             return None
         return tool, args
-    return _whole_task(text, said or text) or _status_question(text)
+    return (
+        _whole_task(text, said or text)
+        or _change(text, said or text)
+        or _status_question(text)
+    )
+
+
+def named_in(text: str) -> dict[str, Any] | None:
+    """The one project the user named in these words, or None."""
+    known = [p for p in registry.projects() if re.search(
+        rf"(?<![\w-]){re.escape(p['name'])}(?![\w-])", text, re.I)]  # fmt: skip
+    # "calc" is also in "calc-web": the longest name is the one meant.
+    longest = max((len(p["name"]) for p in known), default=0)
+    best = [p for p in known if len(p["name"]) == longest]
+    return best[0] if len(best) == 1 else None
+
+
+_CHANGE = re.compile(
+    r"(?:(?:i(?:'d|’d| would)? (?:want|like|need) you to|let(?:'|’)?s|go ahead and|please|now)\W+)*"
+    r"(?:add|implement|build|create|make|change|improve|refactor|rewrite|extend|redesign|"
+    r"replace|fix|write|update|remove|rename)\b\W*(?P<what>.+)",
+    re.I | re.S,
+)
+# Files, Git and packages are single steps with tools of their own.
+_NO_CHANGE_OF_CODE = re.compile(
+    r"\b(?:files?|folders?|director(?:y|ies)|commits?|branch(?:es)?|staged?|notes?|reminders?|"
+    r"pull requests?|packages?|dependenc\w+|my projects|backup|copy|screenshot|demo)\b",
+    re.I,
+)
+
+
+def _change(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
+    """"In calc, add a version page": a coding agent gets exactly these words. A model
+    asked to pass it on has started something else and said it was this."""
+    project = named_in(text)
+    if project is None or len(text) > 1500:
+        return None
+    name = rf"(?:the |my )?{re.escape(project['name'])}(?: project| app| application| repo)?"
+    match = _CHANGE.fullmatch(re.sub(rf"^\W*(?:in|for|on|to) {name}\W+", "", text, flags=re.I))
+    if not match or _NO_CHANGE_OF_CODE.search(text):
+        return None
+    if re.match(name, match["what"], re.I):
+        return None  # "make calc faster" may be fine, "add calc" isn't a change
+    return "agent_task", {"action": "build", "project": project["name"],
+                          "request": said, "direct": True}  # fmt: skip
 
 
 def _whole_task(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
@@ -1284,7 +1356,7 @@ FAILED = re.compile(
 
 def about_project(text: str) -> bool:
     """Whether a request is about the user's code rather than their screen."""
-    if _SCREEN_WORDS.search(text):
+    if _SCREEN_WORDS.search(text) and not _change(text, text):
         return False
     known = registry.projects()
     return bool(known) and bool(
@@ -1426,6 +1498,18 @@ def _status_question(text: str) -> tuple[str, dict[str, Any]] | None:
             args["project"] = project["name"]
             break
     return "projects", args
+
+
+def wrong_agent(tool: str, said: str) -> str:
+    """What to do instead of ask_opencode, or "". It works in no particular folder and
+    keeps no record, so a project's work must not go through it."""
+    if tool != "ask_opencode" or not (project := named_in(said)):
+        return ""
+    return (
+        f"Not sent. Work in {project['name']} goes through agent_task with project "
+        f"{project['name']}: build to change something, review to only read. It works in "
+        "the right folder, on a separate copy, and I check the result."
+    )
 
 
 def wrong_browser(tool: str, args: dict[str, Any], said: str) -> str:

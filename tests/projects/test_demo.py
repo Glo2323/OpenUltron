@@ -31,6 +31,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200 if self.path in PAGES else codes.get(self.path, 404))
         self.send_header("Content-Type", kind)
         self.end_headers()
+        if self.path == "/broken":
+            body = '{"error": {"message": "No database."}}'
         self.wfile.write(body.encode())
 
     def log_message(self, *a):
@@ -71,7 +73,7 @@ def test_starts_it_opens_it_and_tells_what_it_saw(show):
     assert len(opened) == 1 and opened[0].endswith("/")
     assert "“Up & running”" in said and "/api/monitors gives 3 item(s)" in said
     assert "status: ok" in said and "hunter2" not in said
-    assert "want a sign-in: /secret" in said and "/broken (error 500)" in said
+    assert "want a sign-in: /secret" in said and "/broken (error 500: No database)" in said
     assert "logout" not in (app / "asked.txt").read_text()
     again = start()
     assert (

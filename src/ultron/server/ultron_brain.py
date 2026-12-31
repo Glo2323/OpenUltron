@@ -1615,7 +1615,11 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
     from ultron.projects import policy
     from ultron.server import project_tools
 
-    refused = policy.tool_refusal(name) or project_tools.wrong_browser(name, args, said)
+    refused = (
+        policy.tool_refusal(name)
+        or project_tools.wrong_browser(name, args, said)
+        or project_tools.wrong_agent(name, said)
+    )
     if refused:
         return refused
     if (
