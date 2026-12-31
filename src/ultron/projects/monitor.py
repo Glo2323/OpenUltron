@@ -7,6 +7,7 @@ it never repeats work whose outcome is unknown.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -24,12 +25,24 @@ from ultron.projects import (
     manage,
     notify,
     registry,
+    secrets,
 )
 from ultron.projects.store import ProjectStore, default_store
 
 logger = logging.getLogger(__name__)
 TICK_S = 4.0
 REPO_EVERY_S = 30.0
+
+
+def _in_short(said: str, most: int = 260) -> str:
+    """The first sentences of an agent's own report, without code or passwords."""
+    text = re.sub(r"```.*?(?:```|$)", " ", said, flags=re.S)
+    text = secrets.hide(" ".join(re.sub(r"[*#`|]+", " ", text).split()))
+    if len(text) <= most:
+        return text
+    cut = text[:most]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind(": "))
+    return cut[: end + 1] if end > 30 else f"{cut.rsplit(' ', 1)[0]}…"
 
 
 class Monitor:
@@ -112,7 +125,8 @@ class Monitor:
             text = f"{name}, “{d['title']}” failed my checks: {result['why'][:240]}"
         elif d["kind"] == "review":
             count = len(result.get("findings", []))
-            text = f"{agent} reviewed {name}: {count} finding(s)."
+            text = f"{agent} looked at {name}"
+            text += f": {count} finding(s)." if count else " and found no fault."
             if result.get("summary"):
                 text += f" It says: {result['summary'][:200]}"
             if count and d["next_agent"]:
@@ -126,6 +140,8 @@ class Monitor:
                 f"{agent} finished “{d['title']}” in {name}. "
                 f"{len(result.get('files', []))} file(s) changed. {result['why']}"
             )
+            if said := _in_short(result.get("said", "")):
+                text += f" {agent} says: {said}"
             if d["branch"]:
                 text += " It's on its own branch; say merge it when you want it."
         notify.alert(

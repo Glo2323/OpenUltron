@@ -361,3 +361,17 @@ def test_a_task_without_an_answer_goes_to_claude(chat, stumbling, claude):  # no
     assert "Claude has" in chat("give it to claude")
     until(lambda: claude.calls())
     assert "why is the project slow" in claude.calls()[0]["prompt"]
+
+
+def test_no_question_about_adding_what_is_not_there(chat):
+    said = chat("stage all changes in the code of calc", run("git add calc"),
+                run("git add -A"))  # fmt: skip
+    assert "calc: git add -A Say yes" in said
+
+
+def test_the_report_says_what_the_agent_found():
+    from ultron.projects.monitor import _in_short
+
+    said = "**Why:** the build ran twice. ```js\nx()\n``` I made it run once. "
+    short = _in_short(said + "z" * 400)
+    assert short == "Why: the build ran twice. I made it run once."

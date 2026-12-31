@@ -716,6 +716,16 @@ def _commands(action: str, args: dict[str, Any]) -> Any:
     seen = environment.native(argv, Path(project["path"]))
     if seen is not None:
         return {"untrusted": f"{project['name']}'s files", "data": seen[:12_000]}
+    if argv[:2] == ["git", "add"] and len(argv) == 3 and re.match(r"\w[^*]*$", argv[2]):
+        folder = Path(project["path"])
+        if not (folder / argv[2]).exists() and not git.try_git(
+            folder, "ls-files", argv[2]
+        ):
+            # No question about something that can only fail.
+            return (
+                f"There is no {argv[2]} in {project['name']}, so Git can't add it. For "
+                "all changes use git add -A."
+            )
     need = commands.classify(argv, project)
     if policy.require(need) == policy.ASK:
         try:
