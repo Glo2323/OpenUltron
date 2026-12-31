@@ -51,6 +51,12 @@ def pages_of(folder: Path) -> list[str]:
         )
         mounts |= dict.fromkeys(a or b for a, b in _MOUNT.findall(text))
     found = dict.fromkeys(_FIRST)
+    readme = folder / "README.md"
+    if readme.is_file():
+        text = readme.read_text(encoding="utf-8", errors="replace")[:60_000]
+        for page in re.findall(r"\bGET\W{1,3}(/[\w./\-]*[\w/:{])", text):
+            if not (_NEEDS_A_VALUE.search(page) or commands.ACTS.search(page)):
+                found[page] = None
     for mount in ["", *mounts]:
         for route in routes:
             page = (mount.rstrip("/") + route).rstrip("/") or "/"

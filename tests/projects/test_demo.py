@@ -148,3 +148,12 @@ def test_it_tells_what_the_readme_says(tmp_path):
     what, can = demo.about(tmp_path)
     assert what == "Watches websites for you."
     assert can == ["Checks every minute", "Sends mail"]
+
+
+def test_pages_only_the_readme_names(tmp_path):
+    (tmp_path / "README.md").write_text(
+        "- `GET /ops`: page\n- GET /users/:id\n- POST /monitors\n- GET /logout\n"
+    )
+    found = demo.pages_of(tmp_path)
+    assert "/ops" in found
+    assert not {"/users/:id", "/users/", "/monitors", "/logout"} & set(found)

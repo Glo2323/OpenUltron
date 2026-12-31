@@ -1528,10 +1528,14 @@ def _big_goal(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
     if not jobs or (named and named["id"] != jobs[0]["project_id"]):
         return None
     mine = assign.latest(jobs[0]["project_id"])
-    if jobs[0]["state"] != manage.STUCK or (mine and mine["updated"] > jobs[0]["updated"]):
+    if jobs[0]["state"] != manage.STUCK:
         return None
-    if not (_AGAIN.search(text) or assign.goes_on(text) or assign.wants_repair(text)):
-        return None
+    if not _AGAIN.search(text) or assign.goes_on(text):
+        # These words could also be about a repair he did since.
+        if mine and mine["updated"] > jobs[0]["updated"]:
+            return None
+        if not (assign.goes_on(text) or assign.wants_repair(text)):
+            return None
     project = default_store().get("projects", jobs[0]["project_id"]) or project
     return "manage_project", {"action": "again", "project": project["name"],
                               "comment": said, "direct": True}  # fmt: skip

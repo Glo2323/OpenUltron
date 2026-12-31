@@ -364,6 +364,10 @@ def open_delegations(
 # -- finishing --------------------------------------------------------------------
 
 
+# Made to be shared: it shows which settings there are, without their values.
+_TEMPLATE = re.compile(r"(?:^|/)\.env\.(?:example|sample|template|dist)$", re.I)
+
+
 def staged(workspace: Path, base: str) -> list[str]:
     """Stage an agent's work and list its files, without links and secrets."""
     from ultron.security.file_policy import is_sensitive_file
@@ -376,7 +380,9 @@ def staged(workspace: Path, base: str) -> list[str]:
     # Judged by its place in the project: the copy itself is in Ultron's private folder,
     # so by their full path all files counted as secret, and the work was thrown away.
     top = Path(workspace.anchor)
-    secret = [n for n in names if is_sensitive_file(top / n)]
+    secret = [
+        n for n in names if is_sensitive_file(top / n) and not _TEMPLATE.search(n)
+    ]
     if secret:
         git.git(workspace, "reset", "-q", "--", *secret)
     return [n for n in names if n not in secret]
