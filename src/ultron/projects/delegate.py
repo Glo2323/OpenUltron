@@ -34,7 +34,6 @@ FAILED, UNKNOWN, CANCELLED = "Failed", "Unknown", "Cancelled"
 OPEN = (NOT_STARTED, QUEUED, RUNNING, BLOCKED, UNKNOWN)
 MAX_WORKERS = 3
 LINKED = ("node_modules", ".venv", "venv")  # too big to copy: shared with the original
-_NOT_LINKED = [f":(exclude,top){name}" for name in LINKED]
 
 
 class DelegationError(ValueError):
@@ -356,7 +355,10 @@ def staged(workspace: Path, base: str) -> list[str]:
     """Stage an agent's work and list its files, without links and secrets."""
     from ultron.security.file_policy import is_sensitive_file
 
-    git.git(workspace, "add", "-A", "--", ".", *_NOT_LINKED, *git.NOT_CACHES)
+    # Git skips what the project ignores, and fails when told to leave that out as well.
+    ignored = git.try_git(workspace, "check-ignore", *LINKED).splitlines()
+    linked = [f":(exclude,top){name}" for name in LINKED if name not in ignored]
+    git.git(workspace, "add", "-A", "--", ".", *linked, *git.NOT_CACHES)
     names = git.git(workspace, "diff", "--cached", "--name-only", base).splitlines()
     secret = [n for n in names if is_sensitive_file(Path(n))]
     if secret:

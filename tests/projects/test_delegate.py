@@ -244,6 +244,22 @@ def test_dropping_a_copy_never_touches_what_it_shares(project, app, db, claude):
     assert (app / "node_modules" / "lib" / "x.js").read_text() == "keep"
 
 
+def test_ignored_packages_do_not_fail_the_work(project, app, db, claude):
+    """As in nearly every JavaScript project. Git reports an error when it is told to
+    leave out a folder that the project ignores already."""
+    (app / ".gitignore").write_text("__pycache__/\n.pytest_cache/\nnode_modules/\n")
+    git(app, "commit", "-qam", "Ignore the packages")
+    (app / "node_modules" / "left-pad").mkdir(parents=True)
+    (app / "node_modules" / "left-pad" / "index.js").write_text("")
+    claude({"say": "Added mul.", "files": {"calc.py": MUL}})
+    done = finished(delegate.start(project, "claude", "build", "Add mul"), db)
+    assert done["outcome"] == delegate.VERIFIED, done["result"]
+    assert done["result"]["files"] == ["calc.py"]
+    delegate.merge(done, db)
+    assert "mul" in (app / "calc.py").read_text()
+    assert (app / "node_modules" / "left-pad" / "index.js").exists()
+
+
 def test_caches_are_not_an_agents_work_and_do_not_block_a_merge(
     project, app, db, claude
 ):
