@@ -135,7 +135,8 @@ TOOLS = [
     ),
     _fn(
         "morning_brief",
-        "Everything for a morning brief: weather, unread mail, today's calendar, reminders and top news.",
+        "Everything for a morning brief: weather, unread mail, today's calendar, reminders, "
+        "the user's projects and top news.",
         {
             "city": {
                 "type": "string",
@@ -423,9 +424,65 @@ def _kv(key: str, value: str | None = None) -> str | None:
         return row[0] if row else None
 
 
+def _projects_since_yesterday() -> dict[str, Any] | str:
+    """What the morning brief says about the user's projects and agents."""
+    from ultron.projects import notify, status
+
+    projects = [
+        {
+            "name": p["name"],
+            "state": p["state"],
+            "open_tasks": p["open_tasks"],
+            "last_worked_on": status.ago(p["last_activity"]),
+            "tests": (p["test"] or {}).get("state", "not run"),
+        }
+        for p in status.overview()[:8]
+    ]
+    if not projects:
+        return "no projects added yet"
+    since = time.time() - 86400
+    return {
+        "projects": projects,
+        "since_yesterday": [a["text"] for a in notify.recent(8) if a["ts"] > since],
+    }
+
+
+def _brief_due(now: datetime, brief_at: str, idle: float | None) -> bool:
+    """Once a day, from the set time to noon. It waits for the user to be at the PC,
+    so it isn't told to an empty room; from 11 on it comes anyway, for the phone."""
+    if not brief_at or f"{now:%H:%M}" < brief_at or now.hour >= 12:
+        return False
+    if _kv("brief_sent") == now.strftime("%Y-%m-%d"):
+        return False
+    return idle is None or idle < 120 or now.hour >= 11
+
+
+def _morning_brief() -> str:
+    from ultron.server import ultron_brain
+
+    text, _ = ultron_brain.reply(
+        "brief",
+        [
+            {
+                "role": "user",
+                "content": "Give me my morning brief. Say what needs me first, then my "
+                "day, the weather, my projects and one or two headlines.",
+            }
+        ],
+    )
+    if not text:
+        raise RuntimeError("The morning brief came back empty.")
+    if not re.match(r"\W*good morning", text, re.I):
+        text = f"Good morning, sir. {text}"
+    return ultron_brain.persona(text)
+
+
 def _scheduler() -> None:
     """Fire due reminders and the daily morning brief (checked every 15 s)."""
+    from ultron.server import app_tracker
+
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
+    failed: dict[str, int] = {}
     while True:
         try:
             with _lock, db() as con:
@@ -440,20 +497,15 @@ def _scheduler() -> None:
                 _fire_reminder(text, _id)
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
-            # ponytail: one brief per day, between the set time and noon (PC may boot late).
-            if (
-                brief_at
-                and f"{now:%H:%M}" >= brief_at
-                and now.hour < 12
-                and _kv("brief_sent") != today
-            ):
+            if _brief_due(now, brief_at, app_tracker.idle_seconds()):
                 _kv("brief_sent", today)
-                from ultron.server import ultron_brain
-
-                text, _ = ultron_brain.reply(
-                    "brief", [{"role": "user", "content": "Give me my morning brief."}]
-                )
-                _fire_brief(ultron_brain.persona(text))
+                try:
+                    _fire_brief(_morning_brief())
+                except Exception:
+                    failed[today] = failed.get(today, 0) + 1
+                    if failed[today] < 3:  # the network may not be up yet
+                        _kv("brief_sent", "")
+                    raise
         except Exception:
             logger.warning("Ultron scheduler error", exc_info=True)
         time.sleep(15)
@@ -1205,8 +1257,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 {"title": n.get("title"), "source": n.get("source")}
                 for n in __import__("ddgs")
                 .DDGS()
-                .news("India top news today", max_results=4)
+                .news(
+                    os.environ.get("ULTRON_NEWS_TOPIC", "").strip() or "top news today",
+                    max_results=4,
+                )
             ],
+            "projects": _projects_since_yesterday,
         }
         for key, fn in parts.items():
             try:
@@ -1222,7 +1278,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             for r in run("list_reminders", {}, "")["reminders"]
             if r["when"].endswith("today")
         ]
-        return _untrusted("weather, inbox, calendar and news", brief)
+        return _untrusted("weather, inbox, calendar, projects and news", brief)
 
     if name == "read_screen":
         if not _asked(
