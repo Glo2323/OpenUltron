@@ -129,15 +129,13 @@ def load_env() -> None:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                if v.strip():
-                    os.environ[k.strip()] = v.strip()
-                    _KEY_NAMES.add(k.strip())
                 v = v.strip()
                 # quoted values lose their quotes, as in serve._load_cloud_env()
                 if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
                     v = v[1:-1]
                 if v:
                     os.environ[k.strip()] = v
+                    _KEY_NAMES.add(k.strip())
     except OSError:
         log.warning("No key file at %s", KEYS)
 

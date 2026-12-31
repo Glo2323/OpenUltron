@@ -37,7 +37,6 @@ import { facts, HANDS_NOTE, HANDS_SAID, memoryCommand, memoryNote, recitesHands 
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { UpdateBanner, type UpdateInfo } from '../components/UpdateBanner';
-import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type BrainErrorDetail, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { OrbParams, PARAM_INDEX, demoFrame, resolveOrbState, splitStatusFrames, type BrainErrorDetail, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { ErrorReportPanel } from '../components/ErrorReportPanel';
 import { useDialogFocus } from '../lib/useDialogFocus';
