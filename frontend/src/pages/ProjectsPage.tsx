@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, CircleStop, FolderPlus, GitBranch, Play, RefreshCw } from 'lucide-react';
 import {
   ago, call, checkText, GRADES, ProjectError,
-  type Agent, type Assignment, type Card, type Conversation, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
+  type Agent, type Assignment, type Card, type Conversation, type Elsewhere, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
 } from '../lib/projects';
 
 const COLOR: Record<State, string> = {
@@ -334,6 +334,44 @@ export function GitHubNews({ found }: { found: NonNullable<Report['github']> }) 
   );
 }
 
+const THERE: Record<string, string> = {
+  working: 'In progress', needs_you: 'Waiting for you', review: 'Ready for you to look at', done: 'Done', failed: 'Failed', paused: 'Paused',
+};
+
+export function OnClaude({ found, act, busy }: { found: Elsewhere; act: Act; busy: boolean }) {
+  const [repo, setRepo] = useState('');
+  const save = (body: { repo: string; aloud: boolean }) => void act(() => call('elsewhere', body));
+  if (!found.repo || !found.note) {
+    return (
+      <Section title="On claude.ai" note="Claude can keep a short status note about your work there, in a private GitHub repository.">
+        <div className="flex flex-wrap items-center gap-2">
+          <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/name" aria-label="Repository of the status note" className="rounded-lg px-3 py-1.5 text-sm" style={field} />
+          <Button onClick={() => save({ repo, aloud: false })} disabled={busy || !repo.trim()}>Follow this note</Button>
+        </div>
+      </Section>
+    );
+  }
+  const { note } = found;
+  return (
+    <Section title="On claude.ai" note={note.written ? `Claude's note is from ${ago(note.written)}.` : 'No note yet.'}>
+      {note.why && <p>{note.why}</p>}
+      {note.projects.map((p) => (
+        <div key={p.name} className="flex flex-col gap-1">
+          <b style={{ color: 'var(--color-text)' }}>{p.name}</b>
+          {p.jobs.map((j) => (
+            <p key={j.title} className="break-words">{j.title}: {THERE[j.state] ?? 'Open'}.{j.now && ` ${j.now}`}{j.needs && <b> Needs you: {j.needs}</b>}</p>
+          ))}
+        </div>
+      ))}
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={found.aloud} disabled={busy} onChange={(e) => save({ repo: found.repo, aloud: e.target.checked })} />
+        Ultron may talk about it (its text then reaches his AI model and voice)
+      </label>
+      <div><Button onClick={() => save({ repo: '', aloud: false })} disabled={busy}>Stop following</Button></div>
+    </Section>
+  );
+}
+
 function RunRow({ run, act, busy }: { run: Run; act: Act; busy: boolean }) {
   return (
     <div className="flex items-center justify-between gap-3">
@@ -591,6 +629,7 @@ export function ProjectsPage() {
                 {data.projects.map((p) => <ProjectCard key={p.id} card={p} onOpen={() => setOpenId(p.id)} />)}
               </div>
               <div className="grid gap-4 lg:grid-cols-2">
+                {data.elsewhere && <OnClaude found={data.elsewhere} act={act} busy={busy} />}
                 <AddFolder data={data} act={act} busy={busy} />
                 <Section title="Agents">
                   {agents.length === 0 && <p>Asking them…</p>}

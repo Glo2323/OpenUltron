@@ -18,6 +18,7 @@ from ultron.projects import (
     assign,
     commands,
     delegate,
+    elsewhere,
     git,
     github,
     manage,
@@ -90,6 +91,7 @@ class Monitor:
 
     def github(self) -> None:
         github.look_at_all(self.store)
+        elsewhere.look_soon(self.store)
 
     def _name(self, d: dict[str, Any]) -> str:
         project = self.store.get("projects", d["project_id"])

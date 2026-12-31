@@ -51,7 +51,16 @@ export interface Alert { id: number; kind: string; title: string; text: string; 
 
 export interface Overview {
   projects: Card[]; tasks: Task[]; runs: Run[]; folders: string[]; found: string[];
-  stopped: { at: number; why: string } | null; alerts: Alert[];
+  stopped: { at: number; why: string } | null; alerts: Alert[]; elsewhere?: Elsewhere;
+}
+
+/** The status note Claude keeps about the work on claude.ai. */
+export interface Elsewhere {
+  repo: string; aloud: boolean;
+  note: {
+    written: number; why: string;
+    projects: { name: string; jobs: { title: string; state: string; now: string; needs: string; updated: number }[] }[];
+  } | null;
 }
 
 export interface Report {

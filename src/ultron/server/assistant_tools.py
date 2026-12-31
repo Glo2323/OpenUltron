@@ -432,7 +432,7 @@ def _kv(key: str, value: str | None = None) -> str | None:
 
 def _projects_since_yesterday() -> dict[str, Any] | str:
     """What the morning brief says about the user's projects and agents."""
-    from ultron.projects import github, manage, notify, registry, status
+    from ultron.projects import elsewhere, github, manage, notify, registry, status
 
     projects = [
         {
@@ -444,7 +444,8 @@ def _projects_since_yesterday() -> dict[str, Any] | str:
         }
         for p in status.overview()[:8]
     ]
-    if not projects:
+    there = elsewhere.words(elsewhere.known())
+    if not projects and not there:
         return "no projects added yet"
     since = time.time() - 86400
     return {
@@ -456,6 +457,7 @@ def _projects_since_yesterday() -> dict[str, Any] | str:
             if github.waiting(found := github.known(p))
         ][:5],
         "you_manage": [manage.words(j) for j in manage.open_jobs()],
+        "with_claude_on_claude_ai": there or "nothing known",
     }
 
 

@@ -190,6 +190,21 @@ _VERSIONED = {
 }  # fmt: skip
 
 
+# Some apps change things on a GET. Addresses that sound like it aren't just looking.
+ACTS = re.compile(
+    r"log-?out|sign-?out|delete|remove|reset|clear|purge|cron|trigger|send|run|stop|"
+    r"start|shutdown|callback|unsubscribe|confirm|approve|pay|checkout",
+    re.I,
+)
+_CURL_LOOKS = {
+    "-s", "-S", "-sS", "-i", "-I", "-v", "-f", "-fsS", "--silent", "--include",
+    "--head",
+}  # fmt: skip
+_OWN_PAGE = re.compile(
+    r"(?:http://)?(?:localhost|127\.0\.0\.1|\[::1\]):\d{1,5}(?:/[\w./?=&%~+,-]*)?", re.I
+)
+
+
 def _only_looks(argv: list[str]) -> bool:
     """A command that can only tell something, whatever the project holds."""
     first, rest = argv[0].lower(), [a.lower() for a in argv[1:]]
@@ -204,6 +219,14 @@ def _only_looks(argv: list[str]) -> bool:
         return rest[:1] in (["ls"], ["list"], ["outdated"])
     if name in ("pip", "pip3"):
         return rest[:1] in (["list"], ["show"], ["freeze"])
+    if name == "curl":
+        # Asking an app on this PC for a page. Nothing is sent, saved or followed.
+        asked = [w for w in argv[1:] if w not in _CURL_LOOKS]
+        return (
+            len(asked) == 1
+            and bool(_OWN_PAGE.fullmatch(asked[0]))
+            and not ACTS.search(asked[0])
+        )
     if name == "git":
         return (
             rest in (["branch"], ["remote", "-v"], ["stash", "list"])
