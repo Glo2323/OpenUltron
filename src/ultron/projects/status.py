@@ -12,7 +12,16 @@ from typing import Any
 
 import psutil
 
-from ultron.projects import agents, commands, delegate, git, github, manage, registry
+from ultron.projects import (
+    agents,
+    assign,
+    commands,
+    delegate,
+    git,
+    github,
+    manage,
+    registry,
+)
 from ultron.projects.store import ProjectStore, default_store
 
 # The state that says most about a project, first.
@@ -167,7 +176,14 @@ def report(
             "tasks": tasks, "repository": {"git": False}, "processes": [], "runs": [],
             "checks": {}, "claude": None, "github": None, "jobs": [],
             "blockers": ["Its folder is gone."],
-            "facts": registry.facts(project["id"], store=store),
+            "assignments": [
+            assign.view(a, store)
+            for a in store.rows(
+                "assignments", "project_id=? AND state<>?",
+                (project["id"], assign.GRANTED), "ORDER BY created DESC LIMIT 5",
+            )
+        ],
+        "facts": registry.facts(project["id"], store=store),
             "activity": store.rows("activity", *where, "ORDER BY id DESC LIMIT 40"),
         }  # fmt: skip
     now = git.fingerprint(folder)

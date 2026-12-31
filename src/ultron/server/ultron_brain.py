@@ -292,6 +292,10 @@ def _unverified_spoken_reply(
     check, timed out or failed open. The window only advises; this is what stops
     that answer running the action (#81). Declining always goes through."""
     draft = _DRAFTS.get(conv)
+    if spoken and not draft and _grants_more(messages):
+        from ultron import voice_id
+
+        return bool(voice_id.active())
     if not spoken or not draft or time.time() - draft.get("ts", 0) > PENDING_SECONDS:
         return False
     from ultron import voice_id
@@ -306,7 +310,9 @@ def _unverified_spoken_reply(
     )
     # Everything _approved would act on: a yes, or a PC action restated ("close it").
     say = draft.get("say", "")
-    runs = _YES.match(last) or (
+    from ultron.projects import assign
+
+    runs = _YES.match(last) or assign.grants(last) or (
         draft.get("kind") == "pc" and (_approves(last, say) or _restates(last, say))
     )
     if not voice_id.active() or not runs:
@@ -315,6 +321,66 @@ def _unverified_spoken_reply(
     return ts != draft.get("ts") or time.time() - at > OWNER_FRESH_SECONDS
 
 
+def _grants_more(messages: list[dict[str, Any]]) -> bool:
+    """"I authorize any steps" for a task that no record covers yet."""
+    from ultron.projects import assign
+
+    last = _user_words(messages)[-1:]
+    return bool(last) and assign.grants(last[0]) and assign.latest() is None
+
+
+def _user_words(messages: list[dict[str, Any]]) -> list[str]:
+    return [
+        m["content"]
+        for m in messages
+        if m.get("role") == "user" and isinstance(m.get("content"), str)
+    ]
+
+
+def _goal_of(messages: list[dict[str, Any]]) -> str:
+    """What the user is after: their newest message that isn't just a yes or a go-on."""
+    from ultron.projects import assign
+
+    for said in reversed(_user_words(messages)[-12:]):
+        if not (
+            _YES.match(said)
+            or _NO.match(said)
+            or assign.grants(said)
+            or assign.goes_on(said)
+        ):
+            return said
+    return ""
+
+
+def _stuck(goal: str, tool_log: list[str]) -> str:
+    """What to say when the rounds are used up: the task, what was done, what failed and
+    what helps. Only from what the tools answered."""
+    failed = [t for t in tool_log if _DIDNT_WORK.search(t)]
+
+    def plain(entry: str) -> str:
+        call, _, result = entry.partition(" -> ")
+        result = re.sub(r"UNTRUSTED DATA from [^\n]*\n", "", result)
+        result = " ".join(re.sub(r"[{}\"]|\\n", " ", result).split())
+        return f"{call.split('(')[0].replace('_', ' ')}: {result[:160].rstrip(' .')}"
+
+    text = f"“{goal[:200]}” isn't finished. I used {len(tool_log)} steps"
+    if tool_log:
+        names = dict.fromkeys(t.split("(")[0].replace("_", " ") for t in tool_log)
+        text += f" ({', '.join(names)})"
+    text += "."
+    if failed:
+        text += f" What failed last: {plain(failed[-1])}."
+    elif tool_log:
+        text += f" The last thing I saw: {plain(tool_log[-1])}."
+    return f"{text} Say go on and I'll continue from there, or tell me what to do differently."
+
+
+_LEFT_OPEN: dict[str, str] = {}  # conversation id -> request that ran out of rounds
+_DID = {"command": "running that command", "project_run": "running that check"}
+_DIDNT_WORK = re.compile(
+    r"failed|didn't work|isn't (?:installed|a (?:text )?file|here)|not found|Stopped:|Skipped:|error|can't|couldn't",
+    re.I,
+)
 _FINAL: dict[str, str] = {}  # conversation id -> private local answer to show as-is
 
 TOOLS = [
@@ -1747,6 +1813,14 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
             except Exception as exc:
                 logger.warning("PC action %s failed: %s", draft["action"], exc)
                 result = f"That didn't work: {exc}"
+            if isinstance(result, dict) and "untrusted" in result:
+                from ultron.server import project_tools
+
+                result = (
+                    json.dumps(result["data"], ensure_ascii=False, default=str)
+                    if draft.get("goal")  # a model goes on with it
+                    else project_tools._plain(result["data"])
+                )
             log_action(conv, f"approved:{draft['action']}", draft["args"], result)
             return result
         if _NO.match(last):
@@ -2731,7 +2805,7 @@ _ACTION_WORD = re.compile(
     re.I,
 )
 _MULTI_STEP = re.compile(
-    r"\b(and then|then|after that|afterwards|finally|first|second|next|also|"
+    r"\b(and then|then|after that|afterwards|finally|(?<!the )(?:first|second|next)|also|"
     r"step \d|followed by)\b",
     re.I,
 )
@@ -3076,14 +3150,46 @@ def _reply_events(
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
         draft = None
+    from ultron.projects import assign
+
+    resumed = ""  # what a yes just made possible, for the task it belongs to
+    goal = str((draft or {}).get("goal") or "") or _goal_of(messages)
+    granted = assign.grants(last)
+    ours = bool(draft) and draft.get("mod") == project_tools.__name__
     if draft is not None:
-        done = _approved(conv, draft, last)
+        if granted and not (ours and project_tools.in_task(draft)):
+            # A whole task was authorized, but this one step reaches further.
+            _DRAFTS[conv] = {**draft, "ts": time.time()}
+            meta["skip_learn"] = True
+            yield (
+                "This one reaches beyond the task itself, so I need a yes for it alone. "
+                + _announce(draft)
+            )
+            return
+        done = _approved(conv, draft, "yes" if granted else last)
         if done is not None:
             meta["skip_learn"] = True  # a yes/no about a draft, not a lesson
+            did = _DID.get(draft.get("action", "")) if ours else None
+            if not (draft.get("goal") and did and not _NO.match(last)):
+                yield done
+                return
+            # The yes was for one step of a request: go on with that request.
+            resumed = f"The user said yes to {did}. Its result:\n{done}"
+    if granted and assign.latest() is None and (
+        ours or project_tools.about_project(goal)
+    ):
+        meta["skip_learn"] = True
+        done = project_tools.take_on(goal, last, draft)
+        if done is not None:
             yield done
             return
+        resumed += "\nThe user authorized every ordinary step of this task in the project."
+    elif not resumed and assign.goes_on(last) and _LEFT_OPEN.get(conv) == goal:
+        resumed = "The user wants you to go on where you stopped."
+    if resumed:
+        last = goal
 
-    quick = _instant(conv, last)
+    quick = None if resumed else _instant(conv, last)
     if quick is not None:
         meta["instant"] = True  # a built-in command, not a model exchange
         yield quick
@@ -3094,7 +3200,8 @@ def _reply_events(
     # A question while Pilot is on ("what am I holding?") is the brain's: Pilot would
     # refuse it with "I'm already driving" and never answer it (issue #250).
     if (
-        pilot_mode.active()
+        not resumed
+        and pilot_mode.active()
         and desktop_control_enabled()
         and pilot_mode.is_a_request(last) is not False
     ):
@@ -3143,7 +3250,8 @@ def _reply_events(
         + (_ADHD_STYLE if _adhd_on() else ""),
     }
     convo = [guard, *messages]
-    if desktop_control_enabled() and _PC_TASK.search(last):
+    of_project = bool(resumed) or project_tools.about_project(last)
+    if desktop_control_enabled() and _PC_TASK.search(last) and not of_project:
         # A PC/page task gets what Open Skydive's planner gets: the task, what the
         # user said just before (for "it", "the first one") and Ultron's own last
         # steps (in the guard), not the old chat, whose unfinished requests and
@@ -3169,12 +3277,12 @@ def _reply_events(
     yield {"type": "effort", "level": "easy", "round": 0}
     if _needs_plan(last):
         yield {"type": "effort", "level": "normal", "round": 0}
-    plan = _make_plan(last, said_before)
+    plan = None if of_project else _make_plan(last, said_before)
     if plan and plan.get("ask") and not plan.get("steps"):
         yield plan["ask"]
         return
     live = None
-    if not (plan and plan.get("steps")):
+    if not (plan and plan.get("steps")) and not of_project:
         try:
             live = _prefetch(conv, last, " ".join(said_before[-3:]))
         except Exception:  # live data is a bonus; never block the answer
@@ -3195,7 +3303,16 @@ def _reply_events(
     # an earlier GitHub task) or claim an action without a tool. For a task, restate
     # the one to do now, last, where they pay most attention. Plain conversation
     # keeps its natural flow: no task frame around every question.
-    if _is_task(last):
+    if of_project:
+        convo.append(
+            {
+                "role": "system",
+                "content": f"The user's request now: \u201c{last}\u201d. "
+                f"{project_tools.frame(last)}"
+                + (f"\n{resumed}\nGo on until the request is done." if resumed else ""),
+            }
+        )
+    elif _is_task(last):
         convo.append(
             {
                 "role": "system",
@@ -3238,7 +3355,9 @@ def _reply_events(
     page_task = bool(live) and "page open in the user's" in live
     # A planned multi-step task (e.g. schedule an Outlook event: picker, date,
     # start time, end time, save) needs more single-action rounds than a click.
-    max_rounds = 45 if plan and plan.get("steps") else 16
+    max_rounds = 45 if plan and plan.get("steps") else 30 if of_project else 16
+    failed_calls: set[str] = set()  # a project step that failed isn't repeated as it is
+    gave_up = 0
     for _ in range(max_rounds):  # bounded tool rounds (often one action per round)
         gen = _without_thinking(  # before the "<" hold-back below, or it eats the reply
             _chat_stream(
@@ -3352,6 +3471,26 @@ def _reply_events(
                             },
                         ]
                         continue
+            if (
+                of_project
+                and gave_up < 2
+                and tool_log
+                and project_tools.FAILED.search(tool_log[-1])
+            ):
+                # The last step failed and it wants to answer: another way first.
+                gave_up += 1
+                meta["recovered"] = True
+                convo += [
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "user",
+                        "content": "That step failed, but the request isn't done. Say to "
+                        "yourself why it failed, then use another tool or command. Only "
+                        "when nothing else is left, tell me the exact error, what you "
+                        "tried and what you need from me.",
+                    },
+                ]
+                continue
             if oc_waiting and not oc_nudged and not _asks_user(text):
                 # OpenCode asked something or wants the next step: don't let
                 # Ultron read it and stop. Make it answer OpenCode or ask the
@@ -3494,6 +3633,11 @@ def _reply_events(
                     f"Already failed this turn: {failed_tools[fn.get('name', '')][:220]} "
                     "Do not retry it; use another approach or tell the user."
                 )
+            elif key in failed_calls:
+                result = (
+                    "Skipped: exactly this failed a moment ago and nothing has changed "
+                    "since. Use another tool or command."
+                )
             elif key in no_change:
                 result = (
                     f"Skipped: you already did exactly this and {_NO_CHANGE}. Do "
@@ -3501,6 +3645,11 @@ def _reply_events(
                 )
             else:
                 result = _run_tool(conv, fn.get("name", ""), args, last)
+                if of_project and fn.get("name", "") in project_tools.NAMES:
+                    if project_tools.FAILED.search(result):
+                        failed_calls.add(key)
+                    elif args.get("action") not in ("read", "list", "search", "output"):
+                        failed_calls.clear()  # something changed: a rerun makes sense
                 if fn.get("name") == "ask_opencode":
                     if opencode_bridge.needs_reply(result):
                         oc_waiting = True
@@ -3564,6 +3713,7 @@ def _reply_events(
         if conv in _DRAFTS:
             # Read the draft back from code, not the model: what the user
             # approves is exactly what would be sent (no paraphrased recipient).
+            _DRAFTS[conv]["goal"] = last
             yield (" " if shown else "") + _announce(_DRAFTS[conv])
             return
         if conv in _FINAL:
@@ -3574,11 +3724,8 @@ def _reply_events(
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
     ).strip()
-    yield (" " if shown else "") + (
-        text
-        or "I got stuck after several steps and stopped. Tell me which window or "
-        "button to focus on and I'll try a different way."
-    )
+    _LEFT_OPEN[conv] = last
+    yield (" " if shown else "") + (text or _stuck(last, tool_log))
 
 
 def reply(conv: str, messages: list[dict[str, Any]]) -> tuple[str, bool]:

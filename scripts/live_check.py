@@ -211,6 +211,60 @@ def managed() -> str:
     return manage.words(manage.find())[:300]
 
 
+def looking() -> str:
+    """Reading and searching, without the Unix programs Windows doesn't have."""
+    from ultron.server import project_tools
+
+    def ask(command: str) -> str:
+        got = project_tools.run(
+            "run_command", {"action": "run", "command": command}, ""
+        )
+        expect(isinstance(got, dict) and "data" in got, f"{command}: {got}")
+        return str(got["data"])
+
+    folder = Path(registry.find()["path"])
+    (folder / ".env").write_text("SAMPLE_PASSWORD=live-check-secret\nPORT=4000\n")
+    try:
+        expect("def total" in ask("cat prices.py"), "cat showed no code")
+        expect("prices.py:" in ask("grep -rn total ."), "grep found nothing")
+        shown = ask("cat .env")
+        expect("SAMPLE_PASSWORD" in shown, "the setting's name is missing")
+        expect("live-check-secret" not in shown, "a password was shown")
+    finally:
+        (folder / ".env").unlink()
+    return "cat, grep and .env worked without a question, and no password was shown."
+
+
+def seen_through() -> str:
+    """ "Find the error, fix it and rerun", from the words to the proof."""
+    from ultron.projects import assign, git
+    from ultron.server import project_tools
+
+    path = Path(registry.find()["path"])
+    code = path / "prices.py"
+    good = code.read_text()
+    code.write_text(good.replace("def total(", "def total_(", 1))
+    git.git(path, "commit", "-qam", "Break it for the check")
+    said = "Find the error and fix it. Once fixed, try to rerun."
+    wanted = project_tools.phrase(said)
+    expect(wanted and wanted[1]["action"] == "solve", f"understood as {wanted}")
+    print(f"    {project_tools.run(*wanted, said)}", flush=True)
+    watcher, end, shown = monitor.Monitor(), time.time() + 20 * 60, ""
+    while (a := assign.latest())["state"] in assign.OPEN:
+        if time.time() > end:
+            assign.stop(a)
+            raise AssertionError("It took too long, so I stopped it.")
+        watcher.tick()
+        now = assign.words(a)
+        if now != shown:
+            shown = now
+            print(f"    {now[:200]}", flush=True)
+        time.sleep(2)
+    expect(a["state"] == assign.DONE, assign.words(a))
+    expect(run_tests()["state"] == commands.PASSED, "the tests still fail")
+    return assign.words(a)[:400]
+
+
 def told() -> str:
     alerts = notify.recent()
     expect(alerts, "no alert was made")
@@ -258,6 +312,7 @@ def main() -> int:
     step("Make and register a project")(make_project)
     step("Run its tests and see them fail")(failing_tests)
     step("Start and stop a program")(stopping)
+    step("Read and search without Unix programs")(looking)
     for agent in ("claude", "opencode"):
         if (f"--no-{agent}" in wants) or (
             agent == "opencode" and f"--{agent}" not in wants
@@ -280,6 +335,7 @@ def main() -> int:
         step(f"Ultron told about {name}'s work")(told)
         if agent == "claude" and "--no-manage" not in wants:
             step("Ultron manages a goal by himself")(managed)
+            step("Ultron finds an error, fixes it and reruns")(seen_through)
     if sys.platform == "win32" and "--no-desktop" not in wants:
         step("Control a window")(windows)
     if registry.projects():

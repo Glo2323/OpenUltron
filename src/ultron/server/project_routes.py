@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from ultron.projects import (
     agents,
+    assign,
     commands,
     conversations,
     delegate,
@@ -126,6 +127,7 @@ def forget_project(project_id: str, request: Request) -> dict[str, Any]:
         delegate.open_delegations(project_id)
         or commands.live_runs(None, project_id)
         or any(j["project_id"] == project_id for j in manage.open_jobs())
+        or ((a := assign.latest(project_id)) and a["state"] in assign.OPEN)
     ):
         raise HTTPException(status_code=409, detail="Cancel what is going on first.")
     registry.forget(project)
@@ -335,6 +337,44 @@ def grade_job(job_id: str, body: _Grade, request: Request) -> dict[str, Any]:
     _guard(request, body=True)
     with _said():
         return {"say": manage.grade(_job(job_id), body.grade, body.comment)}
+
+
+# -- assignments: one goal, seen through -----------------------------------------
+
+
+class _Words(BaseModel):
+    text: str = ""
+
+
+@project_router.post("/projects/{project_id}/repair")
+def repair_project(project_id: str, body: _Words, request: Request) -> dict[str, Any]:
+    _guard(request, body=True)
+    with _said():
+        words = body.text.strip() or "Find the error, fix it and run it again."
+        return assign.view(assign.start(_project(project_id), words))
+
+
+def _assignment(assignment_id: str) -> dict[str, Any]:
+    found = default_store().get("assignments", assignment_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="I don't know that task.")
+    return found
+
+
+@project_router.post("/assignments/{assignment_id}/stop")
+def stop_assignment(assignment_id: str, request: Request) -> dict[str, Any]:
+    _guard(request)
+    with _said():
+        assign.stop(_assignment(assignment_id))
+        return assign.view(_assignment(assignment_id))
+
+
+@project_router.post("/assignments/{assignment_id}/go-on")
+def resume_assignment(assignment_id: str, request: Request) -> dict[str, Any]:
+    _guard(request)
+    with _said():
+        assign.resume(_assignment(assignment_id), "go on")
+        return assign.view(_assignment(assignment_id))
 
 
 # -- permissions, stop and notifications ------------------------------------------

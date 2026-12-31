@@ -15,15 +15,19 @@ from typing import Any, Callable
 
 from ultron.projects import (
     agents,
+    assign,
     commands,
     conversations,
     delegate,
+    environment,
+    failures,
     files,
     git,
     github,
     manage,
     policy,
     registry,
+    secrets,
     status,
 )
 from ultron.projects.store import default_store
@@ -92,7 +96,10 @@ TOOLS = [
     ),
     _tool(
         "run_command",
-        "Run one program in a project (no pipes or chains), see its output, or stop it.",
+        "Run one program in a project (no pipes or chains), see its output, or stop it. "
+        "cat, ls, grep, find, head, tail, netstat and ps work on every system without a "
+        "yes. When a command fails, read why and try another way; don't give up and "
+        "don't repeat the same command.",
         ["run", "output", "stop", "list"],
         command="For run, such as: git status", project=_PROJECT,
         run_id="For output and stop. Leave out for the newest.",
@@ -101,10 +108,13 @@ TOOLS = [
         "agent_task",
         "Give a coding agent (Claude, OpenCode, or a local model) real, tracked work in "
         "a project. review only reads; build changes files on a separate branch; fix "
-        "runs the build or tests and has an agent repair what fails; review_changes "
+        "runs the build or tests and has an agent repair what fails; solve is for 'find "
+        "the error, fix it and rerun' or 'get it running': I check the build, the tests "
+        "and the running app, repair settings, packages, database or code, and go on by "
+        "myself until it works; review_changes "
         "reviews uncommitted changes. then_agent: who implements the findings the user "
         "approves. Later: approve_findings, merge, retry, cancel, discard, details.",
-        ["review", "build", "fix", "review_changes", "details", "approve_findings",
+        ["review", "build", "fix", "solve", "review_changes", "details", "approve_findings",
          "merge", "retry", "cancel", "discard"],
         agent="claude, opencode or local.", project=_PROJECT,
         request="What to do, complete, in the user's words.",
@@ -257,6 +267,9 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
     if action == "status":
         agent = agents.pick(_text(args, "agent")) if _text(args, "agent") else ""
         said = status.words(status.report(project), agent=agent)
+        mine = assign.latest(project["id"])
+        if mine and not agent:
+            said = f"{assign.words(mine)} {said}"
         # Built from commit messages and agents' titles as well: facts, not orders.
         return {"untrusted": "the project's records", "data": said}
     if action == "open":
@@ -445,11 +458,16 @@ def _files(action: str, args: dict[str, Any]) -> Any:
             f"I'd move {len(moves)} loose file(s) in {folder}: {plan}. Folders stay as "
             "they are, and I can undo it.", "organize", {"moves": moves},
         )  # fmt: skip
+    if action == "read":
+        path = environment.place(where, base or Path.home())
+        if secrets.is_env(path):
+            text = secrets.describe(path)
+        else:
+            text = secrets.hide(environment.read_text(path), base)
+        return {"untrusted": f"the file {path.name}", "data": text[:30_000]}
     path = place(where)
     if action == "list":
         return {"untrusted": f"the folder {path}", "data": files.listing(path)}
-    if action == "read":
-        return {"untrusted": f"the file {path.name}", "data": files.read(path)[:30_000]}
     if action == "search":
         text = _text(args, "text")
         hits = files.search(path, text=text) if text else []
@@ -529,6 +547,9 @@ def _run_words(run: dict[str, Any], what: str) -> Any:
         head = f"{what} succeeded."
     elif run["state"] == commands.FAILED and run["returncode"] is not None:
         head = f"{what} failed with code {run['returncode']}."
+        found = failures.of_run(run, out)
+        if found.kind != failures.UNKNOWN:
+            head += f" {failures.ADVICE[found.kind]}"
     else:
         head = f"{what}: {run['state']}. {run['note']}"
     return {"untrusted": "the command", "data": {"result": head, "output": out}}
@@ -562,8 +583,19 @@ def _commands(action: str, args: dict[str, Any]) -> Any:
     if action != "run":
         return f"Unknown action: {action}"
     project = registry.find(_text(args, "project"))
-    argv = commands.parse(_text(args, "command"))
+    argv = environment.unwrap(commands.parse(_text(args, "command")))
+    seen = environment.native(argv, Path(project["path"]))
+    if seen is not None:
+        return {"untrusted": f"{project['name']}'s files", "data": seen[:12_000]}
     need = commands.classify(argv, project)
+    if policy.require(need) == policy.ASK:
+        try:
+            environment.runnable(argv, Path(project["path"]))
+        except commands.MissingProgram as exc:
+            # No question about something that can't run anyway.
+            return f"{exc} {environment.words(Path(project['path']))} Use another way."
+        if assign.covers(project, argv):
+            return execute("command", {"project_id": project["id"], "argv": argv})
     shown = " ".join(argv)
     return _gate(
         need, f"I'd run this in {project['name']}: {shown}", "command",
@@ -578,6 +610,7 @@ def _start_run(
     if not policy.is_approved(folder):
         raise commands.CommandError(f"{folder} is no longer in an approved folder.")
     tested = kind in ("test", "build", "lint")
+    argv, _ = environment.runnable(argv, folder)
     run = commands.start(
         argv, folder, project_id=project["id"], kind=kind,
         timeout=0 if kind == "dev" else 1800,
@@ -671,7 +704,13 @@ def _agents(action: str, args: dict[str, Any]) -> Any:
             f"I'd delete the separate copy and branch of “{d['title']}”.{lost}",
             "discard", {"task_id": d["id"]},
         )  # fmt: skip
+    if action == "go_on":
+        return _go_on(_text(args, "request"))
     project = registry.find(_text(args, "project"))
+    if action == "solve":
+        return _solve(
+            project, _text(args, "request") or "Find what is wrong and fix it."
+        )
     if action == "fix":
         return _fix(project, args)
     kind, request = ("build" if action == "build" else "review"), _text(args, "request")
@@ -689,6 +728,35 @@ def _agents(action: str, args: dict[str, Any]) -> Any:
         next_agent=agents.pick(then) if then else "",
         title="Review the uncommitted changes" if action == "review_changes" else "",
     )  # fmt: skip
+
+
+def _solve(project: dict[str, Any], request: str) -> str:
+    """Take on "find the error, fix it and rerun" and see it through."""
+    a = assign.start(project, request)
+    if a["history"] and len(a["history"]) > 2:
+        return f"I'm already on it. {assign.words(a)}"
+    assign.tick()
+    checks = " and ".join(a["data"]["kinds"]).replace("dev", "the running app")
+    return (
+        f"I'm on it. In {project['name']} I check {checks}, repair what fails and check "
+        "again, until it works or only you can help. I won't ask about each step, and "
+        "I'll tell you how it ended."
+    )
+
+
+def _go_on(words: str) -> str:
+    a = assign.latest()
+    if a is None:
+        return "There is no unfinished task of mine."
+    if a["state"] in (assign.BLOCKED, assign.WAITING, assign.STOPPED):
+        assign.resume(a, words)
+        assign.tick()
+        project = default_store().get("projects", a["project_id"]) or {}
+        return (
+            f"I go on with {project.get('name', 'it')}: “{a['objective'][:150]}”. I won't "
+            "ask about each step, and I'll tell you how it ended."
+        )
+    return f"Thanks, I don't need more. {assign.words(a)}"
 
 
 def _hand_over(
@@ -785,6 +853,16 @@ def _manage(action: str, args: dict[str, Any]) -> Any:
             "you say merge.",
             "manage", {"project_id": project["id"], "goal": goal},
         )  # fmt: skip
+    mine = assign.latest(registry.find(named)["id"] if named else "", store)
+    if mine and (action == "stop" and mine["state"] in (*assign.OPEN, assign.BLOCKED)
+                 or action == "status" and not manage.open_jobs(store)):  # fmt: skip
+        if action == "status":
+            return {
+                "untrusted": "the task's records",
+                "data": assign.words(mine, store),
+            }
+        assign.stop(mine, store=store)
+        return f"Stopped. {assign.words(store.get('assignments', mine['id']), store)}"
     job = manage.find(registry.find(named)["id"] if named else "", store)
     if action == "status":
         return {"untrusted": "the job's records", "data": manage.words(job, store)}
@@ -906,6 +984,9 @@ def execute(action: str, args: dict[str, Any]) -> Any:
         project = store.get("projects", args["project_id"])
         if project is None:
             return "That project is no longer registered."
+        seen = environment.native(args["argv"], Path(project["path"]))
+        if seen is not None:
+            return seen[:12_000]
         need = commands.classify(args["argv"], project)
         policy.require(need)
         kind = "publish" if need == "publish" else "command"
@@ -1031,8 +1112,10 @@ _PHRASES += [
     (rf"work on {_NAMED}(?: project)? (?:with claude(?: (?:by yourself|on your own|alone))?|"
      r"(?:by yourself|on your own|alone)(?: with claude)?)"
      r"(?:(?: and|:|,) (?P<goal>.{3,1500}?))?", "manage_project", {"action": "start"}),
-    (rf"stop (?:managing|working on) {_NAMED}(?: project)?", "manage_project",
-     {"action": "stop"}),
+    (r"stop (?:fixing|repairing|working on) (?:it|that|this)|stop the (?:fix|repair)",
+     "manage_project", {"action": "stop"}),
+    (rf"stop (?:managing|working on|fixing|repairing) {_NAMED}(?: project)?",
+     "manage_project", {"action": "stop"}),
     (rf"how (?:are|did) you (?:do|doing|get on|getting on) (?:with|on|managing) {_NAMED}"
      r"(?: project)?", "manage_project", {"action": "status"}),
     (r"(?:show |read |what(?:'s| is) )?(?:me )?your (?:report card|grades?)", "manage_project",
@@ -1068,7 +1151,119 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
         if fixed["action"] == "approve_findings" and not _something_to_approve():
             return None
         return tool, args
-    return _status_question(text)
+    return _whole_task(text, said or text) or _status_question(text)
+
+
+def _whole_task(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
+    """A goal to see through, or the word to go on with one."""
+    if wanted := assign.wants_repair(text):
+        try:
+            project = registry.find(wanted["project"])
+        except ValueError:
+            return None  # no project of the user, so it is about something else
+        return "agent_task", {"action": "solve", "project": project["name"],
+                              "request": said, "direct": True}  # fmt: skip
+    granted = assign.grants(text)
+    if not (granted or assign.goes_on(text) or _HOW_IS_IT.fullmatch(text.strip())):
+        return None
+    a = assign.latest(within=assign.LASTS_S if granted else 7200)
+    if a is None:
+        return None
+    if _HOW_IS_IT.fullmatch(text.strip()):
+        return "manage_project", {"action": "status", "direct": True}
+    if a["state"] not in (assign.BLOCKED, assign.WAITING, assign.WORKING):
+        return None
+    if not granted and a["state"] == assign.WORKING:
+        return None
+    return "agent_task", {"action": "go_on", "request": said, "direct": True}
+
+
+_HOW_IS_IT = re.compile(
+    r"(?:(?:did you|have you) (?:fix(?:ed)?|find|found|solved?|finish(?:ed)?) (?:it|that|the "
+    r"(?:error|bug|problem|issue))(?: yet)?|how(?:'s| is|’s) the (?:fix|repair|task) (?:going|"
+    r"coming along)|are you (?:done|finished)(?: yet)?|is it (?:fixed|working)(?: yet| now)?)\??",
+    re.I,
+)
+
+# -- one yes for a whole task ------------------------------------------------------------
+
+_CODE_WORDS = re.compile(
+    r"\b(?:errors?|bugs?|repo(?:sitory)?|codebase|code|build|compil\w+|npm|node|git|commit|"
+    r"docker|localhost|dev server|projects?|tests?|stack ?trace|scripts?|functions?|packages?|"
+    r"dependenc\w+|logs?|env(?:ironment)? (?:file|variables?)|\.env)\b",
+    re.I,
+)
+_SCREEN_WORDS = re.compile(
+    r"\b(?:click|tap|scroll|press|tab|window|button|browser|website|page|email|e-mail|"
+    r"calendar|video|song|music|game)\b",
+    re.I,
+)
+FAILED = re.compile(
+    r"failed with code|isn't installed|timed_out|I can't read|There is no |didn't start|"
+    r"isn't a (?:text )?file|Unknown action|run single commands"
+)
+
+
+def about_project(text: str) -> bool:
+    """Whether a request is about the user's code rather than their screen."""
+    if _SCREEN_WORDS.search(text):
+        return False
+    known = registry.projects()
+    return bool(known) and bool(
+        _CODE_WORDS.search(text)
+        or any(
+            re.search(rf"\b{re.escape(p['name'])}\b", text, re.I)
+            for p in known
+            if len(p["name"]) > 3
+        )
+    )
+
+
+def in_task(draft: dict[str, Any]) -> bool:
+    """Whether "I authorize any steps" covers this waiting question too."""
+    if draft["action"] == "project_run":
+        return True
+    project = default_store().get("projects", draft["args"].get("project_id", ""))
+    if draft["action"] != "command" or project is None:
+        return False
+    try:
+        return commands.routine(draft["args"]["argv"], project)
+    except commands.CommandError:
+        return False
+
+
+def take_on(goal: str, words: str, draft: dict[str, Any] | None) -> str | None:
+    """The user authorized a whole task. Its answer when Ultron carries it out by
+    himself, or None when the chat goes on with it."""
+    named = assign.wants_repair(goal)
+    if named is not None:
+        try:
+            return _solve(registry.find(named["project"]), f"{goal} {words}")
+        except _ERRORS as exc:
+            return str(exc)
+    project_id = (draft or {}).get("args", {}).get("project_id", "")
+    project = default_store().get("projects", project_id) or registry.find()
+    assign.allow(project, goal, words)
+    return None
+
+
+def frame(goal: str) -> str:
+    """How a model should go about a request that is about a project."""
+    project = registry.find()
+    for p in registry.projects():
+        if re.search(rf"\b{re.escape(p['name'])}\b", goal, re.I):
+            project = p
+            break
+    return (
+        f"This is about the project {project['name']} in {project['path']}, not about the "
+        "screen: use projects, project_files, run_command and agent_task, never the "
+        f"desktop tools. {environment.words(Path(project['path']))} Commands the project "
+        "itself declares: "
+        f"{', '.join(' '.join(c) for c in project['commands'].values()) or 'none'}. "
+        "Reading, searching and checking need no yes. When something fails, find out why "
+        "and try another way before you answer. Say what you did, what failed and what "
+        "is proven, and nothing that no tool showed."
+    )
 
 
 _FOLDER = re.compile(
@@ -1193,4 +1388,16 @@ def _something_to_approve() -> bool:
         return False
 
 
-__all__ = ["NAMES", "TOOLS", "execute", "phrase", "run", "stop_everything"]
+__all__ = [
+    "FAILED",
+    "NAMES",
+    "TOOLS",
+    "about_project",
+    "execute",
+    "frame",
+    "in_task",
+    "phrase",
+    "run",
+    "stop_everything",
+    "take_on",
+]

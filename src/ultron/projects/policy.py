@@ -94,7 +94,8 @@ _ASKS_THROUGH = {"opencode": "agent_task", "files_write": "project_files"}
 # Still answered during an emergency stop: looking, and stopping things.
 _SAFE_WHILE_STOPPED = {
     "get_weather", "web_search", "recall", "list_reminders", "calendar_events",
-    "system_status", "app_usage", "sentinel_mode", "projects", "ultron_safety",
+    "system_status", "app_usage", "sentinel_mode", "latest_news", "projects",
+    "ultron_safety",
 }  # fmt: skip
 
 _LOCK = threading.RLock()

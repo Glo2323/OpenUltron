@@ -27,6 +27,12 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**Ultron sees a task through.** "Find the error, fix it and rerun" is one request with one
+approval. He checks, finds the kind of failure, tries what fits, checks again, and only
+then says it works. He goes on after a restart, and if he needs you he says exactly why.
+`cat`, `grep` and the like work on Windows without a question, and values from `.env`
+files no longer reach an AI model. See `docs/development/autonomy-fix.md`.
+
 **The latest news.** Ask for the news, sports or tech headlines, or news about anyone
 or anything, and say "open the second one" to read a story. Each comes with its source and
 age, from Google News, or the BBC when that doesn't answer. No key needed.

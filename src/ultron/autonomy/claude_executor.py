@@ -37,7 +37,11 @@ SIGN_IN = (
 _MODEL = re.compile(r"claude/(default|[a-z0-9][a-z0-9.\-]{0,80})")
 _READ_TOOLS = "Read,Grep,Glob"
 _BUILD_TOOLS = "Read,Grep,Glob,Edit,Write"
-_LIMIT = re.compile(r"(usage|rate|session|weekly|5-hour) limit|out of .*credits", re.I)
+_LIMIT = re.compile(
+    r"(usage|rate|session|weekly|5-hour) limit|out of .*(credits|usage)|"
+    r"(hit|reached) your .{0,20}limit",
+    re.I,
+)
 _MAX_OUTPUT = 40_000
 
 

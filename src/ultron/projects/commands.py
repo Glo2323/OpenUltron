@@ -60,7 +60,10 @@ _GIT_READ = {
     "describe",
 }  # fmt: skip
 # Options that make a reading Git command write a file or start a program.
-_GIT_UNSAFE = re.compile(r"^(--output|--ext-diff|--textconv|--exec|-O|--open-files)")
+# "--no-index" and "--contents" read files anywhere on the PC.
+_GIT_UNSAFE = re.compile(
+    r"^(--output|--ext-diff|--textconv|--exec|-O|--open-files|--no-index|--contents)"
+)
 _BATCH_UNSAFE = re.compile(r"[&|<>^%!\"\r\n]")
 
 
@@ -79,6 +82,14 @@ _NEVER_TEXT = re.compile(
 
 class CommandError(ValueError):
     """A command that can't run. The text is shown to the user."""
+
+
+class MissingProgram(CommandError):
+    """The program isn't on this PC. Another one may do the same."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"“{name}” isn't installed, or isn't on the PATH.")
+        self.name = name
 
 
 def parse(command: str | list[str]) -> list[str]:
@@ -139,7 +150,8 @@ def classify(argv: list[str], project: dict[str, Any] | None = None) -> str:
             f"“{name}” can change how this PC is protected or can't be undone, so "
             "I won't run it. Please do that yourself."
         )
-    if project and argv in list((project.get("commands") or {}).values()):
+    own = [_run_form(c) for c in ((project or {}).get("commands") or {}).values()]
+    if _run_form(argv) in own or _only_looks(argv):
         return "commands"
     if name == "git":
         sub = next((w for w in words[1:] if not w.startswith("-")), "")
@@ -161,6 +173,145 @@ def classify(argv: list[str], project: dict[str, Any] | None = None) -> str:
     return "other_commands"
 
 
+def _run_form(argv: list[str]) -> list[str]:
+    """``npm test`` and ``npm start`` are short for ``npm run ...``."""
+    if (
+        argv
+        and argv[0] in ("npm", "pnpm", "yarn")
+        and argv[1:] in (["test"], ["start"])
+    ):
+        return [argv[0], "run", argv[1]]
+    return argv
+
+
+_VERSIONED = {
+    "git", "node", "npm", "npx", "pnpm", "yarn", "bun", "python", "python3", "py", "uv",
+    "pip", "docker", "cargo", "rustc", "go", "dotnet", "java", "mvn", "make", "tsc",
+}  # fmt: skip
+
+
+def _only_looks(argv: list[str]) -> bool:
+    """A command that can only tell something, whatever the project holds."""
+    first, rest = argv[0].lower(), [a.lower() for a in argv[1:]]
+    if "/" in first or "\\" in first:
+        return False
+    name = program(argv)
+    if name in _VERSIONED and rest in (["--version"], ["-v"], ["version"]):
+        return True
+    if name == "docker":
+        return rest[:1] in (["ps"], ["images"]) or rest[:2] == ["compose", "ps"]
+    if name in ("npm", "pnpm", "yarn"):
+        return rest[:1] in (["ls"], ["list"], ["outdated"])
+    if name in ("pip", "pip3"):
+        return rest[:1] in (["list"], ["show"], ["freeze"])
+    if name == "git":
+        return (
+            rest in (["branch"], ["remote", "-v"], ["stash", "list"])
+            or rest[:1] == ["branch"]
+            and all(a in ("-a", "-v", "-vv", "-r", "--show-current") for a in rest[1:])
+        )
+    return False
+
+
+# Names and contents of scripts that reach beyond the project, or throw things away.
+_FAR = re.compile(
+    r"deploy|publish|release|\bpush\b|\bprod(uction)?\b(?!\w*=)|reset|drop|destroy|wipe|purge|"
+    r"\bssh\b|\bscp\b|rsync|\bcurl\b|\bwget\b|invoke-webrequest|\brm\b|rimraf|rmdir|"
+    r"remove-item|\bdel\b|down -v|force|sudo|kubectl|terraform|vercel|netlify|\baws\b",
+    re.I,
+)
+_DEV_TOOLS = {
+    "tsc", "eslint", "prettier", "vitest", "jest", "mocha", "ruff", "mypy", "pytest",
+    "black", "vite", "playwright",
+}  # fmt: skip
+
+
+def scripts(folder: Path) -> dict[str, str]:
+    """The scripts a package.json names."""
+    import json
+
+    try:
+        data = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        found = data.get("scripts") if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in (found or {}).items() if isinstance(v, str)}
+
+
+def safe_script(folder: Path, name: str, before: dict[str, str] | None = None) -> bool:
+    """Whether a script stays in the project. *before* are the scripts as they were
+    when the user gave the task: one that has changed since isn't theirs."""
+    now = scripts(folder)
+    if name not in now:
+        return False
+    for part in (name, f"pre{name}", f"post{name}"):
+        text = now.get(part, "")
+        if _FAR.search(part) or _FAR.search(text):
+            return False
+        if before is not None and before.get(part, "") != text:
+            return False
+    return True
+
+
+def routine(
+    argv: list[str],
+    project: dict[str, Any],
+    before: dict[str, str] | None = None,
+) -> bool:
+    """Whether a command is ordinary work inside this project, which one approval of
+    the whole task covers. What reaches further is always asked for by itself."""
+    folder = Path(project["path"])
+    if classify(argv, project) in ("commands",):
+        return True
+    if classify(argv, project) == "publish":
+        return False
+    name, rest = program(argv), argv[1:]
+    if "/" in argv[0] or "\\" in argv[0]:
+        return False  # a program somebody put there
+    for word in rest:
+        value = word.split("=", 1)[-1]
+        if re.match(r"[a-z]:[\\/]|[\\/~]", value, re.I) or ".." in value:
+            inside = (folder / Path(value).expanduser()).resolve()
+            if not inside.is_relative_to(folder.resolve()):
+                return False
+    if name in ("python", "python3", "py") and rest[:1] == ["-m"] and len(rest) > 1:
+        name, rest = rest[1], rest[2:]
+        if name == "pip":
+            return rest == ["install", "-r", "requirements.txt"]
+    if name == "npx" and rest:
+        name, rest = rest[0], rest[1:]
+        if not (folder / "node_modules" / ".bin" / name).exists():
+            return False  # npx would download it
+    if name in _DEV_TOOLS:
+        return True
+    if name in ("npm", "pnpm", "yarn"):
+        plain = [w for w in rest if not w.startswith("-")]
+        if plain[:1] == ["run"] and len(plain) > 1:
+            return safe_script(folder, plain[1], before)
+        if plain in (["ci"], ["install"], ["i"]):  # what the project itself lists
+            return not any(w in ("-g", "--global", "--force") for w in rest)
+        return rest in (["test"], ["start"]) and safe_script(folder, rest[0], before)
+    if name == "uv":
+        return rest in (["sync"], ["sync", "--frozen"])
+    if name == "docker":
+        sub = [w for w in rest if w not in ("-d", "--wait", "--no-deps")]
+        return sub[:2] in (["compose", "up"], ["compose", "start"], ["compose", "stop"],
+                           ["compose", "logs"], ["compose", "restart"]) and not any(
+            w.startswith("-") for w in sub[2:]
+        )  # fmt: skip
+    if name == "git":
+        return rest[:1] in (["add"], ["commit"]) and "--amend" not in rest
+    if name in ("node", "python", "python3", "py") and rest:
+        from ultron.projects import git
+
+        # Only the project's own file, as it was committed.
+        known = git.try_git(folder, "ls-files", "--", rest[0])
+        return bool(known) and not git.try_git(
+            folder, "status", "--porcelain", "--", rest[0]
+        )
+    return False
+
+
 def resolve(argv: list[str], cwd: Path) -> list[str]:
     """The program's real path, so that nothing in *cwd* can stand in for it."""
     first = argv[0]
@@ -175,7 +326,7 @@ def resolve(argv: list[str], cwd: Path) -> list[str]:
         if found and Path(found).resolve().parent == cwd.resolve():
             found = None  # Windows looks in the current folder first
     if not found:
-        raise CommandError(f"“{first}” isn't installed, or isn't on the PATH.")
+        raise MissingProgram(first)
     # A .cmd file goes through cmd.exe, which reads these signs as commands.
     if found.lower().endswith((".cmd", ".bat")) and any(
         _BATCH_UNSAFE.search(a) for a in argv[1:]
@@ -346,7 +497,7 @@ def live_runs(
 
 def output(run: dict[str, Any], limit: int = 4000) -> str:
     """The end of a run's log, with secrets hidden."""
-    from ultron.server.ultron_safety import redact
+    from ultron.projects import secrets
 
     try:
         with open(run["log"], "rb") as f:
@@ -356,18 +507,22 @@ def output(run: dict[str, Any], limit: int = 4000) -> str:
     except OSError:
         return ""
     text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", text)
-    return redact(text)[-limit:].strip()
+    return secrets.hide(text, Path(run["cwd"]))[-limit:].strip()
 
 
 __all__ = [
     "CommandError",
+    "MissingProgram",
     "classify",
     "live_runs",
     "output",
     "parse",
     "refresh",
     "resolve",
+    "routine",
     "safe_env",
+    "safe_script",
+    "scripts",
     "start",
     "stop",
     "wait",

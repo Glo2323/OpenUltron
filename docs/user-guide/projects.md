@@ -31,6 +31,9 @@ do all of it by talking, by typing, on the **Projects** page or in a terminal.
 | Check with Claude and tell me how my project is going | Real task states, tests and Git facts, with Claude's words kept apart |
 | Check what Claude is working on | Tasks Ultron gave Claude, and whether a process is alive |
 | Run the tests on calc | Runs the project's own test command |
+| Find the error and fix it. Once fixed, try to rerun | Ultron sees it through by himself, see below |
+| Did you fix it? | How far that is, from what was recorded |
+| Go on | Continues a task that stopped to ask you |
 | Fix the build errors | Gives the failure's log to an agent and tests the outcome |
 | Review the latest changes | A read-only review with findings to pick from |
 | Implement all | Gives the findings to Claude |
@@ -49,6 +52,39 @@ do all of it by talking, by typing, on the **Projects** page or in a terminal.
 | Stop everything | Emergency stop |
 
 These need no AI model. Ask for anything else in your own words.
+
+## Find an error, fix it and run it again
+
+Say "find the error and fix it", "get calc running again", or press **Find and fix** on
+the project's page. That one request covers the whole task. Ultron:
+
+1. Runs the build, the tests and the app. For the app he wants to see it answer: a
+   process that is only alive doesn't count.
+2. Reads what failed and says what kind of failure it is.
+3. Repairs what isn't code himself: missing packages the project already lists, a port
+   held by an older copy, a missing `.env`, the project's own database in Docker, its own
+   migration script. If another program uses the database's port, he moves the project's
+   database and leaves the other one alone.
+4. Gives errors in the code to Claude, then OpenCode, then a local model, on a separate
+   copy. Only a change that passes there comes into your project, and one that doesn't
+   help is taken back.
+5. Checks everything again, and leaves the app running when it works.
+
+Every way is tried once, with at most three tries by an agent. When Claude's limit is
+reached he waits and tries again later. A restart of Ultron doesn't lose the task. If
+only you can help, he says what he wanted to do, what failed, what is left and what he
+needs. When your project had no unsaved changes, the fix is saved as a commit on your PC.
+It is never pushed.
+
+**One approval for a task.** "I authorize any steps, you don't have to ask me" covers
+ordinary work in that project for two hours: its own scripts, listed packages, tests and
+checks, starting its Docker services, and local commits. It never covers publishing,
+deploying, deleting, new packages, resetting Git or a database, files outside the
+project, or a script that changed after you said it. Those still ask, one by one.
+
+**Settings and passwords.** From an `.env` file Ultron passes on names and kinds only,
+such as "secret, set, 32 characters". The values stay on your PC, and they are removed
+from every command's output before an AI model sees it.
 
 ## Let Ultron manage a project
 
@@ -110,7 +146,7 @@ Verified means that the project's tests passed. It can't mean more than those te
 | Delete files | Asks. Files go to Ultron's own bin and can be put back |
 | Run a project's own commands | Allowed |
 | Install packages | Asks |
-| Run any other command | Always asks, with the exact command |
+| Run any other command | Asks with the exact command, unless you authorized the task it belongs to. Reading and searching never ask |
 | Push, publish or deploy | Always asks |
 | Work with Claude, OpenCode, a local model | Allowed |
 | Bring an agent's work into your project | Asks |

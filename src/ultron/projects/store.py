@@ -75,13 +75,22 @@ CREATE TABLE IF NOT EXISTS jobs (
     grade TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL, updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assignments (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, objective TEXT NOT NULL,
+    granted TEXT NOT NULL, state TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}', history TEXT NOT NULL DEFAULT '[]',
+    created REAL NOT NULL, updated REAL NOT NULL, expires REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 _JSON = {
     "languages", "frameworks", "tools", "commands", "argv", "evidence", "channels",
-    "result", "steps",
+    "result", "steps", "data", "history",
 }  # fmt: skip
-_TABLES = {"projects", "facts", "activity", "runs", "delegations", "alerts", "jobs"}
+_TABLES = {
+    "projects", "facts", "activity", "runs", "delegations", "alerts", "jobs",
+    "assignments",
+}  # fmt: skip
 
 
 def new_id(prefix: str) -> str:
