@@ -4142,12 +4142,17 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
 
 def _omniroute_models() -> list[str] | None:
     """The models the local OmniRoute gateway serves, or None when it does not answer.
+    Empty when it answers but won't list them.
 
     Short timeout and no key: this is a status probe on a loopback port, and the HUD
     asks for it on every stats refresh, so it must never be the thing that hangs.
     """
     try:
         r = httpx.get(f"{OMNIROUTE}/models", timeout=httpx.Timeout(2.0, connect=0.6))
+        if r.status_code in (401, 403):
+            # It is up, and only keeps its list to clients with a key. Chats don't
+            # need one, so "not answering" would be wrong.
+            return []
         r.raise_for_status()
         models = [m.get("id", "") for m in r.json()["data"]]
     except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError):

@@ -329,3 +329,16 @@ def test_a_cloud_reply_that_then_falls_back_is_one_line_each_way(caplog):
     assert len(lines) == 3
     assert lines[0].startswith("Brain route: cloud")
     assert lines[-1].startswith("Brain route: cloud")
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_a_gateway_that_keeps_its_list_private_is_running(monkeypatch, code):
+    """Seen on a real PC: chats answered by Gemini while the HUD said "local only"."""
+
+    def refuse(url, **_kw):
+        return httpx.Response(code, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(ultron_brain.httpx, "get", refuse)
+    assert ultron_brain._omniroute_models() == []
+    state = {"direct": False, "routed": [], "local": [ultron_brain.LOCAL_MODEL]}
+    assert ultron_brain.brain_mode(state)["mode"] == "hybrid"
