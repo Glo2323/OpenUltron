@@ -924,7 +924,10 @@ _GUARD_OUTRO = (
     "was asked, is working or has finished unless a tool said so in this turn, and keep what the "
     "agent claims apart from what was checked. They need no browser and no website sign-in: never "
     "open claude.ai to check on work. "
-    "When the user hands you a whole project to run alone, use manage_project; it reports by itself. "
+    "When the user hands you a whole project to run alone, or wants something bigger built in "
+    "one, use manage_project start with their words; agent_task solve only repairs what fails. "
+    "Never say how many hours or days project work will take, or that you started, are doing or "
+    "will implement something, unless a tool in this turn started it. "
     "When the user says good morning, call morning_brief and start with a good morning. "
     "Never say done unless a tool did it in this turn. "
     "Talk like a capable assistant in a spoken conversation: answer the question first, naturally and "
@@ -3292,6 +3295,21 @@ def _reply_events(
         _ALLOWED.pop(conv, None)
     if resumed:
         last = goal
+
+    begin = (
+        None
+        if resumed or draft is not None
+        else project_tools.picks_up(
+            last,
+            str(previous),
+            tuple(str(m.get("content") or "") for m in messages[-12:-1]),
+        )
+    )
+    if begin:
+        meta["instant"] = True
+        result = _run_tool(conv, "manage_project", begin, last)
+        yield _announce(_DRAFTS[conv]) if conv in _DRAFTS else _FINAL.pop(conv, result)
+        return
 
     quick = None if resumed else _instant(conv, last)
     if quick is not None:

@@ -85,7 +85,7 @@ def test_starts_it_opens_it_and_tells_what_it_saw(show):
 def test_an_app_without_screens(show):
     start, opened, _ = show
     said = start("--api")
-    assert "no screens of its own" in said and opened[0].endswith("/api/monitors")
+    assert "no start page for customers" in said and opened[0].endswith("/api/monitors")
 
 
 def test_says_why_it_cannot(show):
@@ -138,3 +138,13 @@ def test_windows_line_ends_dont_hide_a_passage(app):  # noqa: F811
     path.write_bytes(b"a();\r\nb();\r\nc();\r\n")
     files.replace_text(path, "a();\nb();", "a();\nd();")
     assert path.read_bytes() == b"a();\r\nd();\r\nc();\r\n"
+
+
+def test_it_tells_what_the_readme_says(tmp_path):
+    (tmp_path / "README.md").write_text(
+        "# Watcher\n\nWatches **websites** for you.\n\n## Features\n\n- Checks every "
+        "minute\n- Sends [mail](x)\n\n## Install\n\n- npm install\n"
+    )
+    what, can = demo.about(tmp_path)
+    assert what == "Watches websites for you."
+    assert can == ["Checks every minute", "Sends mail"]
