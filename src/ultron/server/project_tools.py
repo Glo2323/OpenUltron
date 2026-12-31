@@ -184,6 +184,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         # Solving only repairs what fails. This asks for something new.
         action = "build"
         args = {**args, **_change(said, said)[1]}
+    elif name == "agent_task" and action == "solve" and not _TROUBLE.search(said):
+        name, action = "manage_project", "start"
+        args = {**args, "goal": _text(args, "request") or said}
     handler: Callable[..., Any] = {
         "projects": _projects, "project_files": _files, "run_command": _commands,
         "agent_task": _agents, "manage_project": _manage,
@@ -191,7 +194,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     }[name]  # fmt: skip
     before = time.time()
     try:
-        if name in ("projects", "project_files"):
+        if name in ("projects", "project_files", "manage_project"):
             result = handler(action, args, said)
         else:
             result = handler(action, args)
@@ -205,6 +208,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     ):
         # What was started, in these words: a model has told it differently.
         return {"final": result}
+    if name == "manage_project" and isinstance(result, str):
+        return {"final": result}  # a model has made "I stop all work" of a grade
     if args.get("direct") and isinstance(result, dict) and "untrusted" in result:
         # Straight to the user, without a model that could take it for orders.
         return {"final": _plain(result["data"])}
@@ -987,15 +992,21 @@ def _fix(project: dict[str, Any], args: dict[str, Any]) -> Any:
 # -- managing a project ----------------------------------------------------------------
 
 
-def _manage(action: str, args: dict[str, Any]) -> Any:
+def _manage(action: str, args: dict[str, Any], said: str = "") -> Any:
     store = default_store()
     if action == "report_card":
         return manage.report_card(store)
     named = _text(args, "project")
     if action == "start":
         project = registry.find(named)
+        for job in manage.open_jobs(store):
+            if job["project_id"] == project["id"]:
+                return f"I'm already on it. {manage.words(job, store)}"
         manage.ready(project, store)
         goal = _text(args, "goal")
+        if args.get("direct") or _GO.search(said):
+            # Their own word to start. Work on a branch of its own can be thrown away.
+            return execute("manage", {"project_id": project["id"], "goal": goal})
         shown = goal or project["objective"] or "find what matters most and fix it"
         return _ask(
             f"I'd manage {project['name']} by myself. Goal: {shown[:300]}. Claude plans "
@@ -1004,7 +1015,22 @@ def _manage(action: str, args: dict[str, Any]) -> Any:
             "you say merge.",
             "manage", {"project_id": project["id"], "goal": goal},
         )  # fmt: skip
+    if action == "again":
+        job = manage.find(registry.find(named)["id"] if named else "", store)
+        if job["state"] in manage.OPEN:
+            return f"I'm already on it. {manage.words(job, store)}"
+        manage.again(job, _text(args, "comment") or said, store)
+        return (
+            f"I'm on it again: “{job['goal'][:200]}”. Claude looks first why it didn't "
+            "work, then plans another way. I tell you after each step."
+        )
+    if action == "next":
+        return _what_is_next(registry.find(named), store)
     mine = assign.latest(registry.find(named)["id"] if named else "", store)
+    if mine and (jobs := store.rows(
+        "jobs", "project_id=? AND updated>?", (mine["project_id"], mine["updated"])
+    )):  # fmt: skip
+        mine = None if jobs else mine  # the job is what they mean
     if mine and (action == "stop" and mine["state"] in (*assign.OPEN, assign.BLOCKED)
                  or action == "status" and not manage.open_jobs(store)):  # fmt: skip
         if action == "status":
@@ -1025,6 +1051,26 @@ def _manage(action: str, args: dict[str, Any]) -> Any:
     if action == "grade":
         return manage.grade(job, _text(args, "grade"), _text(args, "comment"), store)
     return f"Unknown action: {action}"
+
+
+def _what_is_next(project: dict[str, Any], store: Any) -> str:
+    """Only from the records. A model has made up "three more days"."""
+    name = project["name"]
+    jobs = store.rows(
+        "jobs", "project_id=?", (project["id"],), "ORDER BY created DESC LIMIT 1"
+    )
+    text = f"I'm not working on {name} right now."
+    if jobs:
+        text = manage.words(jobs[0], store)
+        left = [s["title"] for s in jobs[0]["steps"] if s["state"] == "waiting"]
+        if left:
+            text += f" Still to do: {'; '.join(left[:5])}"
+    if jobs and jobs[0]["state"] in manage.OPEN:
+        return f"{text} I can't give you a date; I tell you after each step."
+    return (
+        f"{text} I can't give you a date, because that would be a guess. Say get {name} "
+        "to production, and Claude finds what is missing and I start on it."
+    )
 
 
 # -- safety ----------------------------------------------------------------------------
@@ -1157,7 +1203,9 @@ def execute(action: str, args: dict[str, Any]) -> Any:
         manage.start(project, args["goal"], store)
         return (
             f"I'm on it. Claude is planning {project['name']} first. I'll tell you the "
-            "plan and when I'm done. Ask how you're doing with it any time."
+            "plan, each step that is done and the end. It uses your Claude plan, works "
+            "on a separate branch, and nothing goes into your project until you say "
+            f"merge it. Say stop managing {project['name']} to end it."
         )
     if action == "retry":
         d = delegate.find(args["task_id"])
@@ -1240,7 +1288,8 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
     (r"is (?:my |the )(?:app|application|site|dev server) (?:still )?running", "projects",
      {"action": "running"}),
     (r"(?:(?:give|show) me |let'?s see |do |start |run )?(?:a |the )?(?:live |quick |full )*demo"
-     r"(?: (?:of|for) (?:the |my )?(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?",
+     r"(?: (?:of|for) (?:the |my )?(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?"
+     r"(?:,? (?:and |while |by )?(?:explain|show|tell|walk|go|with|includ)\w*\b.{0,200})?",
      "projects", {"action": "demo"}),
     (r"(?:show me|demo) (?:the |my )?(?P<project>[\w .\-]{1,40}?)(?: (?:project|app))?"
      r" (?:live|running|working|in action|at work)", "projects", {"action": "demo"}),
@@ -1284,8 +1333,8 @@ _PHRASES += [
     (r"(?:i(?:'d|’d| would)? (?:give|grade) (?:you|that|it)|(?:your|my) grade(?: is|:)?|"
      r"(?:you get|grade(?: it| that| yourself)?:?))(?: an?)? "
      r"(?P<grade>[a-df](?: ?[+-]| plus| minus)?)(?: (?:for|on) (?:that|it|this))?"
-     r"(?:(?:,|:|\.| -| because| since)+ (?P<comment>.{3,500}?))?", "manage_project",
-     {"action": "grade"}),
+     r"(?:(?:(?:,|:|\.| -| because| since)+ | (?=(?:you|your|it|that|for|as)\b))"
+     r"(?P<comment>.{3,500}?))?", "manage_project", {"action": "grade"}),
 ]  # fmt: skip
 _COMPILED = [(re.compile(p + _END, re.I), t, a) for p, t, a in _PHRASES]
 
@@ -1315,7 +1364,8 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
             return None
         return tool, args
     return (
-        _whole_task(text, said or text)
+        _big_goal(text, said or text)
+        or _whole_task(text, said or text)
         or _change(text, said or text)
         or _status_question(text)
     )
@@ -1410,6 +1460,102 @@ def to_claude(goal: str) -> dict[str, Any] | None:
             "request": goal, "direct": True}  # fmt: skip
 
 
+_TROUBLE = re.compile(
+    r"\b(?:errors?|bugs?|problems?|issues?|fail\w*|faults?|crash\w*|broken?|wrong|fix\w*|"
+    r"repair\w*|not work\w*|(?:doesn|isn|won)['’]?t|running|again|authori[sz]e\w*|"
+    r"permission)\b",
+    re.I,
+)
+_GO = re.compile(
+    r"\b(?:start|begin|go ahead|proceed|do it|manage|take over|implement|build|finish|"
+    r"work on|get|make|continue|yes|yea|yeah|yep|sure)\b",
+    re.I,
+)
+_GOAL = re.compile(
+    r"\b(?:get|bring|take|make|build|finish|complete|develop|implement|work on|work "
+    r"through)\b.{0,80}?\b(?:prod\w*tion(?:[ -](?:level|ready|grade))?|"
+    r"ready (?:for|to) (?:launch|release|customers|users))\b|"
+    r"\b(?:finish|complete) (?:the |my )?(?:whole |entire )?(?:project|app)\b",
+    re.I | re.S,
+)
+_NEXT = re.compile(
+    r"\bwhat(?:'s|’s| is| comes)? (?:next|left|missing|still missing)\b|"
+    r"\b(?:when|how long)\b.{0,60}\b(?:done|ready|finished|prod\w*tion|complete)\b",
+    re.I | re.S,
+)
+_START_THAT = re.compile(
+    r"\W*(?:(?:awesome|great|good|nice|perfect|cool|ok(?:ay)?|yes|yea|yeah|yep|sure|please|"
+    r"so|then|now|ultron|sir)\W+)*(?:i (?:want|need|would like) you to |let(?:'|’)?s |"
+    r"you can |can you )?(?:(?:go ahead|start|begin|proceed|get started|work|move forward)"
+    r"(?: and)?(?: start| begin| work| do)?(?: (?:on|with|doing))?(?: (?:it|that|this|those"
+    r"|them|working))?|do (?:it|that|this))\b(?P<rest>.{0,200})",
+    re.I | re.S,
+)
+_OFFERED = re.compile(
+    r"\b(?:implement\w*|build(?:ing)?|develop\w*|add(?:ing)?|creat\w+|next,? i|"
+    r"resume work|ready to (?:proceed|resume|start))\b",
+    re.I,
+)
+_AGAIN = re.compile(
+    r"\b(?:do better|try (?:it )?again|another way|keep (?:going|working|trying)|go on|"
+    r"don['’]?t stop|(?:stopp?ing|keep\w*|holding) you|why (?:it|the|that|did|has|my|step)\b"
+    r".{0,60}\bfail\w*|(?:the|my) (?:tests?|step|checks?|task|job) fail\w*|"
+    r"move? fo?r?ward|pick (?:it )?up again|take (?:it )?up again)\b",
+    re.I,
+)
+
+
+def _big_goal(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
+    """Work that takes many steps, or the word to go on with it."""
+    if not registry.projects() or len(text) > 1500:
+        return None
+    named = named_in(text)
+    if named is None and _SCREEN_WORDS.search(text):
+        return None
+    try:
+        project = named or registry.find()
+    except ValueError:
+        return None
+    here = {"project": project["name"], "direct": True}
+    about = named or re.search(r"\b(?:project|app|prod\w*tion)\b", text, re.I)
+    if about and _NEXT.search(text):
+        return "manage_project", {"action": "next", **here}
+    if about and _GOAL.search(text) and not text.rstrip().endswith("?"):
+        return "manage_project", {"action": "start", "goal": said, **here}
+    jobs = default_store().rows(
+        "jobs", "updated>?", (time.time() - 86400,), "ORDER BY updated DESC LIMIT 1"
+    )
+    if not jobs or (named and named["id"] != jobs[0]["project_id"]):
+        return None
+    mine = assign.latest(jobs[0]["project_id"])
+    if jobs[0]["state"] != manage.STUCK or (mine and mine["updated"] > jobs[0]["updated"]):
+        return None
+    if not (_AGAIN.search(text) or assign.goes_on(text) or assign.wants_repair(text)):
+        return None
+    project = default_store().get("projects", jobs[0]["project_id"]) or project
+    return "manage_project", {"action": "again", "project": project["name"],
+                              "comment": said, "direct": True}  # fmt: skip
+
+
+def picks_up(said: str, previous: str, before: tuple[str, ...] = ()) -> dict[str, Any] | None:
+    """"Start on that", after Ultron said what he could build next. A model has run
+    the checks again instead, and called that the work."""
+    if len(said) > 300 or not previous or not registry.projects():
+        return None
+    match = _START_THAT.fullmatch(said)
+    if not match or _SCREEN_WORDS.search(said) or not _OFFERED.search(previous):
+        return None
+    project = named_in(said) or named_in(previous)
+    if project is None:
+        if not re.search(r"\b(?:project|implement\w*|code)\b", previous, re.I):
+            return None
+        named = (named_in(text) for text in reversed(before))
+        project = next((p for p in named if p), None) or registry.find()
+    goal = f"{said.strip()} (What they agreed to, as Ultron put it: {previous[:800]})"
+    return {"action": "start", "project": project["name"], "goal": goal,
+            "direct": True}  # fmt: skip
+
+
 def _whole_task(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
     """A goal to see through, or the word to go on with one."""
     if wanted := assign.wants_repair(text):
@@ -1423,6 +1569,10 @@ def _whole_task(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
     if not (granted or assign.goes_on(text) or _HOW_IS_IT.fullmatch(text.strip())):
         return None
     a = assign.latest(within=assign.LASTS_S if granted else 7200)
+    if _HOW_IS_IT.fullmatch(text.strip()) and default_store().rows(
+        "jobs", "updated>?", (time.time() - 86400,), "LIMIT 1"
+    ):
+        return "manage_project", {"action": "status", "direct": True}
     if a is None:
         return None
     if _HOW_IS_IT.fullmatch(text.strip()):
@@ -1437,7 +1587,7 @@ def _whole_task(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
 _HOW_IS_IT = re.compile(
     r"(?:(?:did you|have you) (?:fix(?:ed)?|find|found|solved?|finish(?:ed)?) (?:it|that|the "
     r"(?:error|bug|problem|issue))(?: yet)?|how(?:'s| is|’s) the (?:fix|repair|task) (?:going|"
-    r"coming along)|are you (?:done|finished)(?: yet)?|is it (?:fixed|working)(?: yet| now)?)\??",
+    r"coming along)|(?:so )?are you (?:done|finished)(?: (?:yet|with .{2,80}))?|is it (?:fixed|working)(?: yet| now)?)\??",
     re.I,
 )
 
@@ -1684,6 +1834,7 @@ __all__ = [
     "frame",
     "in_task",
     "phrase",
+    "picks_up",
     "run",
     "stop_everything",
     "take_on",

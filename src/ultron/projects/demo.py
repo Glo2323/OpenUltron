@@ -157,6 +157,43 @@ def _start(project: dict[str, Any], store: ProjectStore) -> tuple[list[int], str
     return [], f"I started it, but it doesn't answer.{why}"
 
 
+_FEATURES = re.compile(
+    r"features?|what (?:it|this) does|overview|about|capabilit|functionality|usage|"
+    r"how it works|endpoints?|api",
+    re.I,
+)
+
+
+def about(folder: Path) -> tuple[str, list[str]]:
+    """(what the project says it is, what it says it can do), from its README."""
+    path = next((p for p in folder.glob("*") if p.name.lower() == "readme.md"), None)
+    if path is None:
+        return "", []
+    text = path.read_text(encoding="utf-8", errors="replace")[:60_000]
+    text = re.sub(r"```.*?(?:```|\Z)|<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+
+    def plain(line: str) -> str:
+        return " ".join(re.sub(r"[*`_|]+", " ", line).split())
+
+    what, can, wanted = "", [], False
+    for block in re.split(r"\n\s*\n|\n(?=#)|(?<=\n)(?=\s*[-*] )", text):
+        block = block.strip()
+        if block.startswith("#"):
+            title, _, block = block.partition("\n")
+            wanted = bool(_FEATURES.search(title))
+            block = block.strip()
+        if point := re.match(r"[-*] +(.+)", block, re.S):
+            if wanted and len(can) < 8:
+                can.append(plain(point[1])[:140].rstrip(". "))
+        elif block and not what and block[0].isalnum():
+            what = plain(block)[:300]
+    return what, can
+
+
+_NOT_SET_UP = re.compile(r"not (?:been )?(?:configured|enabled|set)|disabled", re.I)
+
+
 def show(
     project: dict[str, Any], store: ProjectStore | None = None, *, look: bool = True
 ) -> str:
@@ -175,6 +212,7 @@ def show(
     seen: list[tuple[str, str, str]] = []  # address, kind, what it says
     locked: list[str] = []
     broken: list[str] = []
+    off: list[str] = []
     pages = pages_of(folder)
     for port in ports[:3]:
         for page in pages:
@@ -186,8 +224,16 @@ def show(
                 locked.append(page)
             elif code >= 500:
                 why = _why(text)
+                if code == 503 and _NOT_SET_UP.search(why):
+                    off.append(f"{page} ({why})")
+                    continue
                 broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
     said = [f"{name} is live{', I just started it' if started else ''}."]
+    what, can = about(folder)
+    if what:
+        said.append(f"Its README says: {what.rstrip('.')}.")
+    if can:
+        said.append(f"What it can do, as written there: {'; '.join(can)}.")
     # A page made for people first, then the richest answer.
     screens = [s for s in seen if s[1] == "text/html"]
     best = (screens or [s for s in seen if "health" not in s[0]] or seen)[:1]
@@ -202,9 +248,10 @@ def show(
             if opened
             else f"Open {best[0][0]} to see it."
         )
-    if seen and not screens:
+    if seen and not [s for s in screens if urlsplit(s[0]).path in ("", "/")]:
         said.append(
-            "It has no screens of its own: it answers other programs with data."
+            "It has no start page for customers yet, so there is little to look at. "
+            f"Say build a web interface for {name}, and Claude makes one."
         )
     if seen:
         parts = [
@@ -215,6 +262,11 @@ def show(
         said.append(f"It answers on port {ports[0]}, but I found no page to show.")
     if locked:
         said.append(f"These want a sign-in: {', '.join(locked[:4])}.")
+    if off:
+        said.append(
+            "Switched off until you set it up, which is no fault: "
+            f"{', '.join(off[:4])}."
+        )
     if broken:
         said.append(f"These fail: {', '.join(broken[:4])}. I can find out why.")
     return secrets.hide(" ".join(said))

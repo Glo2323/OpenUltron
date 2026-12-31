@@ -42,7 +42,11 @@ do all of it by talking, by typing, on the **Projects** page or in a terminal.
 | Show my unfinished projects | Projects with open work |
 | Organize my development folder | Shows a plan first, moves after a yes |
 | Undo the last change | Puts files back |
-| Work on calc by yourself with Claude: add a mul function | Ultron manages the goal alone, after one yes |
+| Work on calc by yourself with Claude: add a mul function | Ultron manages the goal alone |
+| Get calc to production level | The same, in rounds until nothing is missing |
+| Start on that | Starts what he just offered to build |
+| Do better, find out why it failed | He takes a failed job up again, another way |
+| What is next in calc | What is done and left, without a made-up date |
 | How are you doing with calc | How far that job is |
 | Stop managing calc | Ends it and keeps the finished steps on their branch |
 | I give you a B+ because you were fast | Grades his last job |
@@ -102,14 +106,17 @@ from every command's output before an AI model sees it.
 
 ## Let Ultron manage a project
 
-Give him a goal, or none to let him fix what matters most. He asks for one yes, and then:
+Give him a goal, or none to let him fix what matters most. Your order is his go-ahead.
+If only the AI model came up with it, he asks first. Then:
 
 1. Claude reads the project and makes a plan of at most five steps.
 2. Claude does one step at a time, on a separate branch. Each step builds on the last.
 3. Ultron checks every step and runs your project's tests. Work that fails goes back
-   once. When it fails again he stops and tells you.
+   once. When it fails again, Claude finds out why and plans another way, up to three
+   times. You hear about each step.
 4. A fresh Claude session compares the result with the goal. What it finds broken or
-   missing gets one round of repairs.
+   missing gets one round of repairs. A big goal such as "to production level" then
+   goes into another round, up to four, until Claude finds nothing missing.
 5. Ultron reports, and you decide whether to merge.
 
 He never merges, pushes, publishes or installs anything for it. He manages one project
@@ -117,7 +124,8 @@ at a time. The work counts towards your Claude plan. The project needs Git with 
 commit. Without tests he can't tell whether the work runs, and he says so.
 
 Grade him from A+ to F, in words or on the Projects page, and say why. Your last five
-comments go to Claude with the next plan.
+comments go to Claude with the next plan. After a C- or worse for a job that got stuck
+he starts again by himself, twice at most, from the last step that passed.
 
 ## GitHub
 

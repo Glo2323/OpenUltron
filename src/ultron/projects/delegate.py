@@ -373,9 +373,9 @@ def staged(workspace: Path, base: str) -> list[str]:
     linked = [f":(exclude,top){name}" for name in LINKED if name not in ignored]
     git.git(workspace, "add", "-A", "--", ".", *linked, *git.NOT_CACHES)
     names = git.git(workspace, "diff", "--cached", "--name-only", base).splitlines()
-    # By its place in the project. A bare name would be looked up from the current
-    # folder, and Ultron's own folder, where the copies are, counts as private.
-    top = Path(workspace.resolve().anchor)
+    # Judged by its place in the project: the copy itself is in Ultron's private folder,
+    # so by their full path all files counted as secret, and the work was thrown away.
+    top = Path(workspace.anchor)
     secret = [n for n in names if is_sensitive_file(top / n)]
     if secret:
         git.git(workspace, "reset", "-q", "--", *secret)
@@ -537,8 +537,8 @@ def parse_review(text: str) -> dict[str, Any] | None:
                     "line": line if isinstance(line, int) and line > 0 else None,
                     "severity": severity if severity in ("high", "medium", "low")
                     else "medium",
-                    "problem": str(f["problem"])[:2500],
-                    "fix": str(f.get("fix") or "")[:1000],
+                    "problem": str(f["problem"])[:3000],
+                    "fix": str(f.get("fix") or "")[:1500],
                 }
             )  # fmt: skip
         return {"summary": str(data.get("summary") or "")[:1000], "findings": findings}

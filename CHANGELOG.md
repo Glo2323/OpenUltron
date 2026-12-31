@@ -27,6 +27,11 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**Work by coding agents is no longer thrown away.** Their copies are in Ultron's private
+folder, and a safety check took every changed file for a secret, so he said that no file
+was changed. A managed job now also tries another way after a failed step, goes on in
+rounds for a big goal, tells you after each step, and takes up a job you graded badly.
+
 **Read what Ultron and Claude say to each other.** Each agent task on the Projects page has
 a chat that follows along while Claude works. Only your PC shows it.
 

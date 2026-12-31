@@ -54,9 +54,10 @@ def test_a_goal_becomes_checked_work_the_user_can_merge(project, app, db, claude
     assert git(app, "rev-parse", "HEAD") == before
     assert git(app, "status", "--porcelain") == ""
     told = said()
-    assert len(told) == 2 and "My plan for calc: 1. Add mul. 2. Test mul" in told[0]
-    assert "2 of 2 step(s) done" in told[1] and "What grade" in told[1]
-    assert "tests passed after each step" in told[1]
+    assert len(told) == 4 and "My plan for calc: 1. Add mul. 2. Test mul" in told[0]
+    assert "step 1 of 2 is done: Add mul" in told[1] and "Next: Test mul" in told[1]
+    assert "2 of 2 step(s) done" in told[3] and "What grade" in told[3]
+    assert "tests passed after each step" in told[3]
 
     # One merge brings every step.
     tasks = [status.task_view(d) for d in db.rows("delegations")]
@@ -67,7 +68,8 @@ def test_a_goal_becomes_checked_work_the_user_can_merge(project, app, db, claude
     assert "It's in your project" in manage.words(db.get("jobs", job["id"]), db)
 
 
-def test_failed_work_goes_back_once_then_is_told(project, app, db, claude):  # noqa: F811
+def test_failed_work_goes_back_once_then_is_told(project, app, db, claude, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(manage, "MAX_REPLANS", 0)
     claude(
         {"say": review(step("Add mul"), step("Break it"))},
         {"say": "Added.", "files": {"calc.py": MUL}},
@@ -82,6 +84,61 @@ def test_failed_work_goes_back_once_then_is_told(project, app, db, claude):  # n
     # The step that did pass isn't lost.
     delegate.merge(delegate.find(job["result"]["last"]), db)
     assert (app / "calc.py").read_text() == MUL
+
+
+def test_after_a_failed_step_he_plans_another_way(project, app, db, claude):  # noqa: F811
+    claude(
+        {"say": review(step("Add mul in one go"))},
+        *[{"say": "It was too big for me."}] * 4,
+        {"say": review(step("Add a small mul"))},
+        {"say": "Added.", "files": {"calc.py": MUL}},
+        {"say": review()},
+    )
+    job = run(manage.start(project, "Multiply", db), db)
+    assert job["state"] == manage.DONE, job
+    assert [s["state"] for s in job["steps"]] == ["failed", "done"]
+    again = claude.calls()[5]["prompt"]
+    assert "No file was changed" in again and "too big for me" in again
+    told = " ".join(said())
+    assert "I don't stop" in told and "Claude says: It was too big for me" in told
+
+
+def test_a_big_goal_goes_on_until_nothing_is_missing(project, db, claude):  # noqa: F811
+    claude(
+        {"say": review(step("Add mul"))},
+        {"say": "Added.", "files": {"calc.py": MUL}},
+        {"say": review()},
+        {"say": review(step("Test mul"))},
+        {"say": "Tested.", "files": {"tests/test_all.py": TESTED}},
+        {"say": review()},
+    )
+    job = run(manage.start(project, "Get it to a production level", db), db)
+    assert job["state"] == manage.DONE and len(claude.calls()) == 7
+    assert "Already done in these files: Add mul" in claude.calls()[3]["prompt"]
+    assert job["result"]["files"] == ["calc.py", "tests/test_all.py"]
+
+
+def test_an_f_is_no_reason_to_stop(project, app, db, claude, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(manage, "MAX_REPLANS", 0)
+    claude(
+        {"say": review(step("Add mul"), step("Break it"))},
+        {"say": "Added.", "files": {"calc.py": MUL}},
+        *[{"say": "Perfect!", "files": {"calc.py": BROKEN}}] * 4,
+        {"say": review(step("Test mul"))},
+        {"say": "Tested.", "files": {"tests/test_all.py": TESTED}},
+        {"say": review()},
+    )
+    first = run(manage.start(project, "Multiply", db), db)
+    assert first["state"] == manage.STUCK
+    told = ultron_brain._instant("t", "You get a F you failed your task completely")
+    assert told.startswith("F it is, and I'm not done")
+    job = run(manage.find(store=db), db)
+    assert job["id"] != first["id"] and job["state"] == manage.DONE
+    prompt = claude.calls()[6]["prompt"]
+    assert "Break it: failed" in prompt and "you failed your task completely" in prompt
+    # It went on from the step that did pass, and the F stays in the records.
+    assert job["result"]["files"] == ["calc.py", "tests/test_all.py"]
+    assert db.get("jobs", first["id"])["grade"] == "F"
 
 
 def test_what_the_last_review_finds_is_repaired(project, db, claude):  # noqa: F811
@@ -179,8 +236,10 @@ def test_other_sentences_are_left_alone(project, text):  # noqa: F811
 def test_from_a_sentence_to_a_grade(project, db, claude):  # noqa: F811
     claude({"say": review()})
     asked = ultron_brain._instant("t", "work on calc with claude by yourself")
-    assert "until you say merge" in asked and not manage.open_jobs(db)
-    ultron_brain._approved("t", ultron_brain._DRAFTS.pop("t"), "yes")
+    assert "until you say merge" in asked and manage.open_jobs(db)
+    assert "t" not in ultron_brain._DRAFTS
+    told = ultron_brain._instant("t", "work on calc with claude by yourself")
+    assert "already on it" in told and len(manage.open_jobs(db)) == 1
     run(manage.find(store=db), db)
     said_ = ultron_brain._instant("t", "I give you a B+ because you were fast")
     assert said_.startswith("B+ it is")
@@ -195,3 +254,49 @@ def test_blocked_work_is_told(project, db, claude):  # noqa: F811
     assert notify.recent(store=db)[0]["kind"] in ("project_blocked", "task_failed")
     if db.get("jobs", job["id"])["state"] in manage.OPEN:
         manage.stop(job, db)
+
+
+OFFER = (
+    "I am not working on calc. Next, I need to implement the actual logic and the user "
+    "interface, which I estimate will take three days."
+)
+
+
+def test_start_on_that_starts_the_work_he_offered(project):  # noqa: F811
+    for text in (
+        "Awesome i want you to start on that and keep me up to date",
+        "Yea go ahead",
+        "do it",
+    ):
+        found = project_tools.picks_up(text, OFFER)
+        assert found["action"] == "start" and "user interface" in found["goal"]
+    for text in ("start on that email", "yes", "play a song"):
+        assert project_tools.picks_up(text, OFFER) is None
+    assert project_tools.picks_up("go ahead", "It is 5 degrees.") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "action"),
+    [
+        ("get calc to a producation level and only stop to ask me questions", "start"),
+        ("calc was your idea, what is next and when will it be done", "next"),
+        ("You don't stop because you got a F, find out why the test failed", "again"),
+        ("So whats stopping you from moving foward", "again"),
+        ("go on", "again"),
+        ("So are you done with the implementation of the logic", "status"),
+    ],
+)
+def test_words_about_a_stuck_job(project, db, text, action):  # noqa: F811
+    import time
+
+    db.insert("jobs", id="m_1", project_id=project["id"], goal="g", state="Stuck",
+              steps=[], result={}, created=1.0, updated=time.time())  # fmt: skip
+    tool, args = project_tools.phrase(text)
+    assert (tool, args["action"]) == ("manage_project", action)
+
+
+def test_no_date_is_made_up(project, db):  # noqa: F811
+    told = project_tools.run(
+        "manage_project", {"action": "next", "project": "calc"}, "what is next"
+    )
+    assert "I can't give you a date" in told["final"]
