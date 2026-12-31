@@ -137,3 +137,48 @@ def test_a_voice_nobody_checked_authorizes_nothing(chat, monkeypatch):
     ultron_brain._DRAFTS.clear()
     assert ultron_brain._unverified_spoken_reply("loop", True, messages)
     assert not ultron_brain._unverified_spoken_reply("loop", False, messages)
+
+
+def test_the_same_question_is_never_asked_twice(chat):
+    """2026-12-31: four times "I'd run this ... Say yes", with a yes after each."""
+    step = run("git add -A")
+    assert "Say yes" in chat("get the project ready to save", step)
+    said = chat("yes", step, "All of it is ready to save.")
+    assert said.strip() == "All of it is ready to save."
+    told = [m["content"] for m in chat.seen[-1] if m["role"] == "tool"][-1]
+    assert "already said yes to exactly this" in told and "succeeded" in told
+
+
+def test_i_already_answered_goes_on_with_the_request(chat):
+    step = run("git add -A")
+    chat("get the project ready to save", step)
+    chat("yes", step, "Hm.")
+    said = chat("your asking the same thing but i already answered", step, "Ready.")
+    assert said.strip() == "Ready."
+    assert "get the project ready to save" in json.dumps(chat.seen[-1][-3:])
+
+
+def test_asked_to_do_it_again_he_asks_again(chat):
+    step = run("git add -A")
+    chat("get the project ready to save", step)
+    chat("yes", "Done.")
+    assert "Say yes" in chat("run that git command again", step)
+
+
+def test_another_step_still_needs_its_own_yes(chat):
+    chat("get the project ready to save", run("git add -A"))
+    assert "git commit" in chat("yes", run("git commit -m x --allow-empty"))
+
+
+def test_after_a_change_the_same_step_is_a_new_question(chat):
+    step = run("git add -A")
+    chat("get the project ready to save", step)
+    write = {"action": "write", "path": "notes.txt", "text": "hello"}
+    assert "Say yes" in chat("yes", ("project_files", write), step)
+
+
+def test_a_later_request_runs_the_step_again(chat):
+    step = run("git add -A")
+    chat("get the project ready to save", step)
+    chat("yes", "Done.")
+    assert "Say yes" in chat("get the project ready to save", step)

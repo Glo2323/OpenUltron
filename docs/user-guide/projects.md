@@ -76,6 +76,13 @@ only you can help, he says what he wanted to do, what failed, what is left and w
 needs. When your project had no unsaved changes, the fix is saved as a commit on your PC.
 It is never pushed.
 
+**See it work.** "Give me a live demo of my project" starts the app when it isn't running,
+opens it in your browser and tells what it answers. He only reads, asks nothing outside
+this PC, and leaves out addresses that sound as if they change something.
+
+**No question twice.** What you said yes to isn't asked again for the same request. A new
+request, or a file that changed since, needs a new yes.
+
 **One approval for a task.** "I authorize any steps, you don't have to ask me" covers
 ordinary work in that project for two hours: its own scripts, listed packages, tests and
 checks, starting its Docker services, and local commits. It never covers publishing,
@@ -119,6 +126,33 @@ A project's page can show your last conversation with Claude Code in that folder
 this PC shows it, known keys and passwords are blacked out, and it isn't sent to an AI
 model. That is also why Ultron doesn't read it aloud: his usual voice is made online.
 Chats on claude.ai aren't kept on your PC, so he can't show those.
+
+## Your projects on claude.ai
+
+Ultron can't open claude.ai. Claude can leave him a short status note instead: one file,
+`status.json`, in a private GitHub repository of yours. It names each job, how it stands
+and what waits for you, and holds no conversation. Follow it under **Projects → On
+claude.ai**. The PC needs a Git sign-in that can read the repository.
+
+Ask "check the status of my projects" and he answers for this PC and for claude.ai. He
+looks every ten minutes, tells you when a job starts to wait for you, and has it in the
+morning brief. The note is only as fresh as Claude's last change to it, so he says how
+old it is. With **Ultron may talk about it** off, its text stays on the Projects page.
+
+```json
+{
+  "updated": "2026-12-31T16:00:00Z",
+  "projects": [{
+    "name": "My app",
+    "jobs": [{
+      "title": "Add a login page", "state": "needs_you", "now": "Built and tested.",
+      "needs": "Merge pull request 4.", "updated": "2026-12-31T15:40:00Z"
+    }]
+  }]
+}
+```
+
+A state is `working`, `needs_you`, `review`, `done`, `failed` or `paused`.
 
 ## What the states mean
 

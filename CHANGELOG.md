@@ -27,6 +27,13 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**Ultron knows your work on claude.ai.** He follows a short status note that Claude keeps in
+a private GitHub repository, so "check the status of my projects" covers that as well.
+
+**A live demo.** "Give me a live demo of my project" starts the app if needed, opens it in the
+browser and tells what it answers. Asking your own app for a page no longer needs a yes,
+and a step you said yes to isn't asked about again for the same request.
+
 **Ultron sees a task through.** "Find the error, fix it and rerun" is one request with one
 approval. He checks, finds the kind of failure, tries what fits, checks again, and only
 then says it works. He goes on after a restart, and if he needs you he says exactly why.

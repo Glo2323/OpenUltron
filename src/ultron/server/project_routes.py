@@ -21,6 +21,7 @@ from ultron.projects import (
     commands,
     conversations,
     delegate,
+    elsewhere,
     git,
     manage,
     notify,
@@ -85,6 +86,7 @@ def list_projects(request: Request) -> dict[str, Any]:
         "found": registry.discover(store=store),
         "stopped": policy.stopped(),
         "alerts": notify.recent(30, store),
+        "elsewhere": {**elsewhere.setup(store), "note": elsewhere.known(store)},
     }
 
 
@@ -449,6 +451,20 @@ def set_notifications(body: dict[str, Any], request: Request) -> dict[str, Any]:
         notify.mark_seen()
     with _said():
         return {"settings": notify.configure(body)}
+
+
+class _Note(BaseModel):
+    repo: str
+    aloud: bool = False
+
+
+@project_router.post("/elsewhere")
+def follow_note(body: _Note, request: Request) -> dict[str, Any]:
+    """Follow (or with "" stop following) Claude's status note about claude.ai."""
+    _guard(request, body=True, local=True)
+    with _said():
+        setup = elsewhere.connect(body.repo, body.aloud)
+    return {**setup, "note": elsewhere.look(max_age=0)}
 
 
 __all__ = ["project_router"]

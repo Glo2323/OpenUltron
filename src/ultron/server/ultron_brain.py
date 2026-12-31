@@ -348,6 +348,7 @@ def _goal_of(messages: list[dict[str, Any]]) -> str:
             or _NO.match(said)
             or assign.grants(said)
             or assign.goes_on(said)
+            or _ANSWERED.search(said)
         ):
             return said
     return ""
@@ -378,6 +379,18 @@ def _stuck(goal: str, tool_log: list[str]) -> str:
 
 _LEFT_OPEN: dict[str, str] = {}  # conversation id -> request that ran out of rounds
 _DID = {"command": "running that command", "project_run": "running that check"}
+# conversation id -> the step the user last said yes to: (step, when, what came out). A
+# model that asks for it again gets the result, and the user no second question. Forgotten
+# with the next request, and when a file changed since, because then it may be needed anew.
+_ALLOWED: dict[str, tuple[str, float, str]] = {}
+_ALLOWED_SECONDS = 600
+# "I already answered", "you're asking the same thing"
+_ANSWERED = re.compile(
+    r"\b(?:i )?(?:already|just) (?:answered|said (?:yes|so|ok(?:ay)?)|told you|agreed|approved)\b|"
+    r"\b(?:ask(?:ing|ed)?|repeat(?:ing)?|say(?:ing)?) (?:me )?(?:the )?same\b|"
+    r"\b(?:stop|quit) repeating\b",
+    re.I,
+)
 _DIDNT_WORK = re.compile(
     r"failed|didn't work|isn't (?:installed|a (?:text )?file|here)|not found|Stopped:|Skipped:|error|can't|couldn't",
     re.I,
@@ -1637,6 +1650,15 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     json.dumps(result["data"], ensure_ascii=False, default=str),
                 )
             if isinstance(result, dict) and "confirm" in result:
+                step = project_tools.same_step(result["action"], result["args"])
+                before, ran, came_out = _ALLOWED.get(conv, ("", 0.0, ""))
+                if step and step == before and time.time() - ran < _ALLOWED_SECONDS:
+                    return (
+                        "The user already said yes to exactly this and it ran "
+                        f"{int(time.time() - ran)} seconds ago. Don't ask for it again. "
+                        f"What came out:\n{came_out}\nTake the next step of the request, "
+                        "or answer from this."
+                    )
                 # Risky PC action: hold it; plain code runs it only after a yes.
                 _DRAFTS[conv] = {
                     "ts": time.time(),
@@ -3174,6 +3196,9 @@ def _reply_events(
             if not (draft.get("goal") and did and not _NO.match(last)):
                 yield done
                 return
+            step = project_tools.same_step(draft["action"], draft["args"])
+            if step:
+                _ALLOWED[conv] = (step, time.time(), str(done)[:6000])
             # The yes was for one step of a request: go on with that request.
             resumed = f"The user said yes to {did}. Its result:\n{done}"
     if granted and assign.latest() is None and (
@@ -3187,6 +3212,14 @@ def _reply_events(
         resumed += "\nThe user authorized every ordinary step of this task in the project."
     elif not resumed and assign.goes_on(last) and _LEFT_OPEN.get(conv) == goal:
         resumed = "The user wants you to go on where you stopped."
+    elif not resumed and _ANSWERED.search(last) and _ALLOWED.get(conv) and goal:
+        resumed = (
+            "The user has already answered your question and is annoyed that you asked "
+            "again. Don't ask it again. What ran with their yes:\n"
+            + _ALLOWED[conv][2]
+        )
+    if not resumed:
+        _ALLOWED.pop(conv, None)
     if resumed:
         last = goal
 
@@ -3647,6 +3680,10 @@ def _reply_events(
             else:
                 result = _run_tool(conv, fn.get("name", ""), args, last)
                 if of_project and fn.get("name", "") in project_tools.NAMES:
+                    if fn.get("name") == "project_files" and args.get("action") not in (
+                        "read", "list", "search",
+                    ):  # fmt: skip
+                        _ALLOWED.pop(conv, None)
                     if project_tools.FAILED.search(result):
                         failed_calls.add(key)
                     elif args.get("action") not in ("read", "list", "search", "output"):

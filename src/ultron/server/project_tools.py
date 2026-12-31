@@ -6,6 +6,7 @@ What the user may have to approve is decided here by plain code (see
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ from ultron.projects import (
     commands,
     conversations,
     delegate,
+    demo,
+    elsewhere,
     environment,
     failures,
     files,
@@ -67,12 +70,13 @@ TOOLS = [
         "files, commits, processes, tests); use it for 'how is my project going' and "
         "'what is Claude doing'. list, unfinished, find_new (look in approved folders), "
         "add (needs folder), create (a new empty one, named project), approve_folder (a folder that holds projects), open, "
-        "running (is the app running), test, build, lint, dev (start it), remember and "
+        "running (is the app running), demo (start the app if needed, open it and tell what "
+        "it shows: use it for 'give me a demo' and 'show me it working'), test, build, lint, dev (start it), remember and "
         "github (pull requests and their checks), conversation (says when the user "
         "and Claude Code last talked here and where to read it), recall (notes; kind is note, decision, problem, solution, blocker, milestone, "
         "objective or preference), watch_claude (say when Claude's session ends).",
         ["status", "list", "unfinished", "find_new", "add", "create", "approve_folder", "open",
-         "running", "test", "build", "lint", "dev", "remember", "recall",
+         "running", "demo", "test", "build", "lint", "dev", "remember", "recall",
          "watch_claude", "github", "conversation"],
         project=_PROJECT, folder="Full path, for add and approve_folder.",
         text="What to remember or look for.", kind="Kind of note.",
@@ -245,8 +249,14 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
                 if p["open_tasks"] or p["state"] not in (delegate.VERIFIED, delegate.COMPLETED)
                 or (p["test"] and p["test"]["state"] != commands.PASSED)
             ]  # fmt: skip
-        if not found and not registry.projects():
+        there = _elsewhere()
+        if not found and not registry.projects() and not there:
             return _nothing_known()
+        if there:
+            return {
+                "untrusted": "the projects' records",
+                "data": f"On this PC: {_list_words(found)} {there}",
+            }
         return _list_words(found)
     if action == "find_new":
         if not policy.folders():
@@ -281,11 +291,14 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
         )
     if action == "github":
         return _github(name)
+    if action == "status":
+        agent = agents.pick(_text(args, "agent")) if _text(args, "agent") else ""
+        if agent != "opencode" and (there := _status_there(name, agent)) is not None:
+            return there
     project = registry.find(name)
     if action == "conversation":
         return _conversation(project)
     if action == "status":
-        agent = agents.pick(_text(args, "agent")) if _text(args, "agent") else ""
         said = status.words(status.report(project), agent=agent)
         mine = assign.latest(project["id"])
         if mine and not agent:
@@ -310,6 +323,10 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
                 "alive, but it isn't listening on a port."
             )
         return f"No. I see no program of {project['name']} listening on a port."
+    if action == "demo":
+        policy.require("commands")
+        policy.require("desktop")
+        return {"untrusted": f"the app {project['name']}", "data": demo.show(project)}
     if action in ("test", "build", "lint", "dev"):
         return _gate(
             "commands", f"I'd run {project['name']}'s own {action} command.",
@@ -330,6 +347,40 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
     if action == "watch_claude":
         return _watch_claude(project)
     return f"Unknown action: {action}"
+
+
+_LATEST = (
+    "latest", "last", "current", "project", "projects", "my project", "my projects", "all",
+)  # fmt: skip
+
+
+def _elsewhere(name: str = "") -> str:
+    """The user's work with Claude on claude.ai, or ""."""
+    return elsewhere.words(elsewhere.look(), name)
+
+
+def _status_there(name: str, agent: str) -> Any:
+    """How things stand when claude.ai has a part in it. None when it has none."""
+    if name.lower() in _LATEST:
+        name = ""
+    there = _elsewhere(name)
+    if not there:
+        return None
+    try:
+        # With no name every project counts, not only the one last touched here.
+        found = [registry.find(name)] if name else registry.projects()[:4]
+    except ValueError:
+        found = []
+    here = []
+    for project in found:
+        said = status.words(status.report(project), agent=agent)
+        if not agent and (mine := assign.latest(project["id"])):
+            said = f"{assign.words(mine)} {said}"
+        here.append(said)
+    return {
+        "untrusted": "the projects' records",
+        "data": " ".join([*here, there]),
+    }
 
 
 def _github(name: str) -> Any:
@@ -1108,6 +1159,11 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
      {"action": "running"}),
     (r"is (?:my |the )(?:app|application|site|dev server) (?:still )?running", "projects",
      {"action": "running"}),
+    (r"(?:(?:give|show) me |let'?s see |do |start |run )?(?:a |the )?(?:live |quick |full )*demo"
+     r"(?: (?:of|for) (?:the |my )?(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?",
+     "projects", {"action": "demo"}),
+    (r"(?:show me|demo) (?:the |my )?(?P<project>[\w .\-]{1,40}?)(?: (?:project|app))?"
+     r" (?:live|running|working|in action|at work)", "projects", {"action": "demo"}),
     (r"undo (?:that|the)(?: last)? (?:file )?(?:change|move|delete)", "project_files",
      {"action": "undo"}),
     (r"(?:implement|approve) (?:all|them all|all (?:of )?(?:the |them|its )?findings|everything)"
@@ -1166,6 +1222,8 @@ def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
                 args[key] = value.strip()
         if fixed["action"] == "merge" and not _something_to_merge():
             return None  # it may be about Ultron's own code
+        if fixed["action"] == "demo" and not _about_a_project(args):
+            return None  # a demo of something else
         if tool == "manage_project" and not _about_a_job(args):
             return None
         if fixed["action"] == "approve_findings" and not _something_to_approve():
@@ -1252,6 +1310,13 @@ def in_task(draft: dict[str, Any]) -> bool:
         return False
 
 
+def same_step(action: str, args: dict[str, Any]) -> str:
+    """Names one command, to know it again when a model asks for it twice."""
+    if action not in ("command", "project_run"):
+        return ""
+    return f"{action} {json.dumps(args, sort_keys=True)}"
+
+
 def take_on(goal: str, words: str, draft: dict[str, Any] | None) -> str | None:
     """The user authorized a whole task. Its answer when Ultron carries it out by
     himself, or None when the chat goes on with it."""
@@ -1282,7 +1347,10 @@ def frame(goal: str) -> str:
         f"{', '.join(' '.join(c) for c in project['commands'].values()) or 'none'}. "
         "Reading, searching and checking need no yes. When something fails, find out why "
         "and try another way before you answer. Say what you did, what failed and what "
-        "is proven, and nothing that no tool showed."
+        "is proven, and nothing that no tool showed. Choose the step that brings the "
+        "request itself further, not one that only looks busy. For work that takes real "
+        "thought or changes in several files, give it to Claude with agent_task or "
+        "manage_project instead of trying small commands."
     )
 
 
@@ -1333,8 +1401,10 @@ _NOT_STATUS = re.compile(
     re.I,
 )
 _MY_PROJECT = re.compile(
-    r"\W*(?:(?:please |can you )?(?:tell me|check|see) )?(?:on )?(?:how|what)(?:'s|’s| is| are|"
-    r" about)? (?:the status of )?my projects?\b.{0,30}",
+    r"\W*(?:(?:ultron|hey|please|can you|could you),? ){0,3}"
+    r"(?:(?:tell me|check|see|give me|show me) )?(?:on )?"
+    r"(?:(?:how|what)(?:'?s|’s| is| are| about)? (?:the (?:status|state) (?:of|on) )?"
+    r"|(?:the )?(?:status|state) (?:of|on) (?:all )?)my projects?\b.{0,30}",
     re.I,
 )
 
@@ -1388,6 +1458,13 @@ def _about_a_job(args: dict[str, Any]) -> bool:
         elif args["action"] == "grade":
             manage.find()
         return True
+    except ValueError:
+        return False
+
+
+def _about_a_project(args: dict[str, Any]) -> bool:
+    try:
+        return bool(registry.find(args.get("project", "")))
     except ValueError:
         return False
 
