@@ -73,7 +73,8 @@ def test_starts_it_opens_it_and_tells_what_it_saw(show):
     assert len(opened) == 1 and opened[0].endswith("/")
     assert "“Up & running”" in said and "/api/monitors gives 3 item(s)" in said
     assert "status: ok" in said and "hunter2" not in said
-    assert "want a sign-in: /secret" in said and "/broken (error 500: No database)" in said
+    assert "want a sign-in: /secret" in said
+    assert "/broken (error 500: No database)" in said
     assert "logout" not in (app / "asked.txt").read_text()
     again = start()
     assert (
