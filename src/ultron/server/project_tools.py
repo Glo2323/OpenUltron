@@ -218,7 +218,11 @@ def _projects(action: str, args: dict[str, Any]) -> Any:
         if action == "add" and policy.is_approved(path):
             return execute("add", {"folder": str(path), "name": name})
         path = policy.check_folder(folder)
-        then = " and add it as a project" if action == "add" else ""
+        then = (
+            " and add it as a project"
+            if action == "add"
+            else " and add the projects I find there"
+        )
         return _ask(
             f"I'd like to work in {path}: read and change its files, and run its own "
             f"tests and builds. I'll approve that folder{then}.",
@@ -783,9 +787,20 @@ def execute(action: str, args: dict[str, Any]) -> Any:
         if not policy.is_approved(folder):
             policy.approve_folder(folder)
         if action == "approve_folder":
-            found = registry.discover()
-            more = f" I see {len(found)} project(s) there: {', '.join(Path(f).name for f in found[:10])}. Shall I add them?"  # noqa: E501
-            return f"I can work in {folder}.{more if found else ''}"
+            here = folder.resolve()
+            found = [f for f in registry.discover() if Path(f).is_relative_to(here)]
+            if not found:
+                return (
+                    f"I can work in {folder}, but I see no project there yet. Name one "
+                    "and I'll create it."
+                )
+            names = [registry.register(f)["name"] for f in found[:10]]
+            rest = (
+                f" There are {len(found) - 10} more; the Projects page lists them."
+                if len(found) > 10
+                else ""
+            )
+            return f"I can work in {folder}. I added {', '.join(names)}.{rest}"
         project = registry.register(folder, name=args.get("name") or "")
         stack = ", ".join(project["languages"] + project["frameworks"]) or "no code yet"
         return f"Added {project['name']}: {stack}."
@@ -907,8 +922,13 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
 _COMPILED = [(re.compile(p + _END, re.I), t, a) for p, t, a in _PHRASES]
 
 
-def phrase(text: str) -> tuple[str, dict[str, Any]] | None:
-    """The tool call a plain sentence means, or None for the model to decide."""
+def phrase(text: str, said: str = "") -> tuple[str, dict[str, Any]] | None:
+    """The tool call a plain sentence means, or None for the model to decide.
+
+    `said` is the sentence before "please" and "Ultron" were cut from its ends: a
+    path is read from it, or M:\\OpenUltron would become M:\\Open."""
+    if folder := _folder_named(said or text):
+        return folder
     for pattern, tool, fixed in _COMPILED:
         match = pattern.fullmatch(text.strip())
         if not match:
@@ -923,6 +943,34 @@ def phrase(text: str) -> tuple[str, dict[str, Any]] | None:
             return None
         return tool, args
     return _status_question(text)
+
+
+_FOLDER = re.compile(
+    r"(?:(?:hey |ok )?ultron\W+)?"
+    r"(?:(?:my |the )?(?:projects?|code|apps?) (?:is|are|live|lives) (?:in|at|under) "
+    r"|it(?:'s|’s| is) (?:in|at) |they(?:'re|’re| are) in "
+    r"|(?:look in|use|add|approve|open up) (?:the |my )?(?:projects? |folder |in )*)?"
+    r"[\"'“`]?(?P<path>[a-z]:[\\/][^\"“”<>|?*`\n]+|~?/[^\"“”`\n]+)",
+    re.I,
+)
+
+
+def _folder_named(text: str) -> tuple[str, dict[str, Any]] | None:
+    """The answer to "which folder are your projects in?": a path, alone or in a
+    short sentence. A project's own folder is added; one that holds projects is
+    approved and searched. Both ask first."""
+    match = _FOLDER.fullmatch(text.strip().rstrip("\"'”.!"))
+    if not match:
+        return None
+    path = Path(match["path"].strip()).expanduser()
+    try:
+        if not path.is_dir():
+            return None
+    except OSError:
+        return None
+    own = any((path / marker).exists() for marker in registry.MARKERS)
+    action = "add" if own else "approve_folder"
+    return "projects", {"action": action, "folder": str(path), "direct": True}
 
 
 # "cloud" is how speech recognition often writes "Claude"; "the cloud" is the real one.

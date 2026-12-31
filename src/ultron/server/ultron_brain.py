@@ -2460,7 +2460,7 @@ def _instant(conv: str, said: str) -> str | None:
         text = "restart yourself"
     from ultron.server import project_tools
 
-    wanted = project_tools.phrase(text)
+    wanted = project_tools.phrase(text, said)
     if wanted:
         name, args = wanted
         if args["action"] == "stop_everything":
@@ -3051,7 +3051,7 @@ def _reply_events(
 
     # Ultron tells the user what to say ("say release the emergency stop"), so those
     # words coming back are the user. The risky ones still wait for a yes.
-    asked_for = project_tools.phrase(_FILLER.sub("", last.strip()))
+    asked_for = project_tools.phrase(_FILLER.sub("", last.strip()), last)
     if not asked_for and assistant_tools.is_own_echo(
         last
     ):  # the mic caught Ultron (either app)
