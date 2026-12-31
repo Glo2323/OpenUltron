@@ -37,6 +37,8 @@ class ExecutionResult:
     returncode: int | None = None
     timed_out: bool = False
     permission_required: bool = False
+    # Something only the user can settle, such as signing in. In their words.
+    blocked_reason: str = ""
     resource_limited: bool = False
     peak_memory_mb: float = 0.0
     cpu_seconds: float = 0.0
@@ -76,6 +78,8 @@ class OpenCodeExecutor:
         self.local_providers = _LOCAL_PROVIDERS | configured | self.local_providers
 
     def validate_model(self, model: str) -> None:
+        if model == "opencode/default":
+            return  # the user chose OpenCode itself: its own default model
         provider, separator, model_name = str(model or "").partition("/")
         if not separator or not provider.strip() or not model_name.strip():
             raise ValueError(
@@ -122,7 +126,7 @@ class OpenCodeExecutor:
             f"Milestone: {task.milestone}\n"
             f"Task: {task.title}\n\n{task.prompt}"
         )
-        if task.attempts > 1 and task.error.strip():
+        if task.attempts >= 1 and task.error.strip():
             prompt += (
                 "\n\nYour previous attempt did not pass: "
                 f"{task.error[-1600:]}\n"
@@ -137,9 +141,9 @@ class OpenCodeExecutor:
             "json",
             "--agent",
             project.agent,
-            "--model",
-            project.model,
         ]
+        if project.model != "opencode/default":
+            command.extend(["--model", project.model])
         if task.opencode_session:
             command.extend(["--session", task.opencode_session])
         else:

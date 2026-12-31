@@ -23,6 +23,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -47,6 +48,8 @@ _SHELL_PATHS = {
     "/apple-touch-icon.png",
 }
 _SHELL_PREFIXES = ("/assets/", "/sentinel/", "/support/", "/vision-tracker/")
+# Whether the request being answered came from the phone, not from this PC.
+from_phone: ContextVar[bool] = ContextVar("from_phone", default=False)
 _PHONE_PREFIXES = ("/v1/ultron/", "/v1/speech/")
 _PHONE_PATHS = {"/v1/chat/completions"}
 

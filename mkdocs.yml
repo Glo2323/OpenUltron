@@ -195,6 +195,7 @@ nav:
       - Memory: user-guide/memory.md
       - External MCP Servers: user-guide/mcp-external-servers.md
       - Scheduler: user-guide/scheduler.md
+      - Projects and coding agents: user-guide/projects.md
       - Controlled OpenCode Autonomy: user-guide/autonomy.md
       - Telemetry: user-guide/telemetry.md
       - Evaluations: user-guide/evaluations.md
@@ -206,5 +207,7 @@ nav:
       - LLM-guided spec search: user-guide/llm-guided-spec-search.md
   - Roadmap: development/roadmap.md
   - Development:
+      - "Projects: architecture": development/projects-architecture.md
+      - "Projects: verified report": development/projects-report.md
       - Mining: development/mining.md
       - Pearl Model Enablement: development/pearl-model-enablement.md

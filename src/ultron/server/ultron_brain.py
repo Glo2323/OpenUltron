@@ -823,6 +823,10 @@ _GUARD_OUTRO = (
     "project is RUNNING with a live worker. If no active project is RUNNING with a live worker, "
     "say plainly that you are not working on a project right now; never claim background progress "
     "the persisted status does not show. "
+    "The user's software projects are in projects: ask it before you say anything about one. "
+    "Claude, OpenCode and local models get real work only through agent_task; never say an agent "
+    "was asked, is working or has finished unless a tool said so in this turn, and keep what the "
+    "agent claims apart from what was checked. "
     "Never say done unless a tool did it in this turn. "
     "Talk like a capable assistant in a spoken conversation: answer the question first, naturally and "
     "directly, in one to three short sentences unless the user asks for detail or a list. If the request "
@@ -873,9 +877,11 @@ def _modules() -> tuple[Any, ...]:
         opencode_bridge,
         pc_control,
         project_control,
+        project_tools,
         self_dev,
         sentinel_mode,
         video_learn,
+        window_control,
     )
 
     modules: list[Any] = [
@@ -886,6 +892,7 @@ def _modules() -> tuple[Any, ...]:
         self_dev,
         opencode_bridge,
         project_control,
+        project_tools,
         game_mode,
         video_learn,
         meeting_scheduler,
@@ -893,7 +900,7 @@ def _modules() -> tuple[Any, ...]:
     if desktop_control_enabled():
         from ultron.server import desktop_control
 
-        modules.insert(2, desktop_control)
+        modules[2:2] = [desktop_control, window_control]
     if _bugbounty_enabled():
         from ultron.server import bugbounty
 
@@ -1520,6 +1527,11 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
 
     if not owner_lock.allowed(name):
         return "Owner lock is on: only you can change me. Turn it off in Settings to allow this."
+    from ultron.projects import policy
+
+    refused = policy.tool_refusal(name)
+    if refused:
+        return refused
     if (
         name == "self_dev"
         and args.get("action") in ("start", "go", "apply", "note")
@@ -1719,6 +1731,11 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
             mod = next((m for m in _modules() if m.__name__ == mod_name), None)
             if mod is None:
                 return "That action is disabled."
+            from ultron.projects import policy
+
+            refused = policy.tool_refusal(tool)
+            if refused:
+                return refused
             try:
                 result = mod.execute(draft["action"], draft["args"])
             except Exception as exc:
@@ -2111,6 +2128,10 @@ def _forget_voice() -> str:
 
 
 def _pilot(on: bool) -> str:
+    from ultron.projects import policy
+
+    if on and (policy.stopped() or policy.mode("desktop") == policy.DENY):
+        return "Pilot is off: controlling apps isn't allowed right now."
     if on and not desktop_control_enabled():
         return "Pilot mode needs desktop control, which is off or not on Windows here."
     from ultron.server import pilot_mode
@@ -2173,7 +2194,10 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         re.compile(
             r"(?!.*\b(progress|status|result|done|report|percent)\b)"
             r"(?=.*\b(what|which|list|explain|describe)\b)"
-            r"(?=.*\b(regression|tests?|checks?)\b).{5,300}",
+            r"(?=.*\b(regression|tests?|checks?)\b)"
+            # about Ultron's own checks, not "check what Claude is working on"
+            r"(?=.*\b(you|yourself|your|self.?tests?|regression)\b)"
+            r"(?!.*\b(claude|opencode|projects?|apps?|applications?)\b).{5,300}",
             re.I | re.S,
         ),
         lambda m: ("self_dev", {"action": "list"}),
@@ -2426,6 +2450,18 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 def _instant(conv: str, said: str) -> str | None:
     text = _FILLER.sub("", said.strip())
+    from ultron.server import project_tools
+
+    wanted = project_tools.phrase(text)
+    if wanted:
+        name, args = wanted
+        if args["action"] == "stop_everything":
+            # Never behind a switch, a lock or a model.
+            return project_tools.stop_everything()
+        result = _run_tool(conv, name, args, said)
+        if conv in _DRAFTS and result.startswith("Prepared but NOT"):
+            return _announce(_DRAFTS[conv])
+        return _FINAL.pop(conv, result)
     for pat, act in _INSTANT:
         m = pat.fullmatch(text)
         if not m:
@@ -3003,9 +3039,14 @@ def _reply_events(
     )
     if previous:
         meta["previous_reply"] = str(previous)[:1500]
-    from ultron.server import assistant_tools
+    from ultron.server import assistant_tools, project_tools
 
-    if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
+    # Ultron tells the user what to say ("say release the emergency stop"), so those
+    # words coming back are the user. The risky ones still wait for a yes.
+    asked_for = project_tools.phrase(_FILLER.sub("", last.strip()))
+    if not asked_for and assistant_tools.is_own_echo(
+        last
+    ):  # the mic caught Ultron (either app)
         logger.info("Ignored Ultron's own voice: %s", last[:80])
         meta["skip_learn"] = True
         return
@@ -3605,6 +3646,7 @@ def _check(request: Request, json_body: bool = False) -> None:
     if not local and not phone:
         raise HTTPException(status_code=403, detail="Host not allowed")
 
+    phone_link.from_phone.set(not local)
     owner_lock.owner_ok.set(owner_lock.verify(request.headers.get("x-ultron-owner")))
     if json_body and not request.headers.get("content-type", "").lower().startswith(
         "application/json"

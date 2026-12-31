@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ultron.autonomy import processes
 from ultron.autonomy.models import (
     Project,
     Task,
@@ -371,8 +372,13 @@ class TaskMemory:
         *,
         worker_pid: int,
         worker_started_at: float,
+        through_launcher: bool = False,
     ) -> Project:
-        """Record the live worker owning a project across task boundaries."""
+        """Record the live worker owning a project across task boundaries.
+
+        *through_launcher*: the caller starts a worker or is one, so a recorded
+        parent or child of it is the same worker, not a second one.
+        """
         now = _now()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -407,7 +413,17 @@ class TaskMemory:
                             "Could not verify the recorded project worker; refusing "
                             "to start another."
                         ) from exc
-                    if alive:
+                    if (
+                        alive
+                        and through_launcher
+                        and processes.launched(worker_pid, existing_pid)
+                    ):  # the worker itself was faster than whoever started it
+                        self._conn.execute("COMMIT")
+                        return self.get_project(project_id)  # type: ignore[return-value]
+                    if alive and not (
+                        through_launcher
+                        and processes.launched(existing_pid, worker_pid)
+                    ):
                         raise RuntimeError(
                             f"Another worker is already active for project "
                             f"{project_id} (PID {existing_pid})."
@@ -786,6 +802,16 @@ class TaskMemory:
             updated = self._task_row_locked(task_id)
             return self._task_from_row(updated)
 
+    def save_output(self, task_id: str, result: str, session: str | None) -> None:
+        """Keep a running task's answer while its checks still run."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """UPDATE autonomy_tasks SET result=?,
+                   opencode_session=COALESCE(?, opencode_session), updated_at=?
+                   WHERE id=? AND state=?""",
+                (result, session, _now(), task_id, TaskState.RUNNING.value),
+            )
+
     def set_project_terminal_status(self, project_id: str, status: str) -> None:
         if status not in {"completed", "blocked"}:
             raise ValueError(f"Unsupported terminal project status: {status}")
@@ -907,13 +933,7 @@ class TaskMemory:
         import psutil
 
         try:
-            process = psutil.Process(int(process_id))
-            return (
-                process.is_running()
-                and abs(process.create_time() - float(process_started_at)) < 1.0
-            )
-        except psutil.NoSuchProcess:
-            return False
+            return processes.matches(process_id, process_started_at)
         except (psutil.Error, OSError):
             # An uninspectable worker must not be treated as a confirmed exit.
             raise RuntimeError(

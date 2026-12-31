@@ -29,6 +29,7 @@ from typing import Any, Callable
 import psutil
 from filelock import FileLock, Timeout
 
+from ultron.autonomy import processes
 from ultron.autonomy.autonomy_engine import AutonomyEngine, EngineResult
 from ultron.autonomy.progress_reporter import ProgressReporter
 from ultron.autonomy.task_manager import TaskManager
@@ -91,6 +92,7 @@ class ProjectWorkerLease:
             self.project_id,
             worker_pid=self.pid,
             worker_started_at=self.started_at,
+            through_launcher=True,
         )
         self._thread = threading.Thread(
             target=self._beat,
@@ -218,8 +220,10 @@ def _detached_popen(
             "env": {**os.environ, "PYTHONUNBUFFERED": "1"},
         }
         if os.name == "nt":
+            # Not DETACHED_PROCESS: a virtual environment's launcher would then open
+            # a console window for the real Python.
             kwargs["creationflags"] = getattr(
-                subprocess, "DETACHED_PROCESS", 0
+                subprocess, "CREATE_NO_WINDOW", 0
             ) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             kwargs["start_new_session"] = True
@@ -430,6 +434,7 @@ class ProjectWorkerController:
                 project.id,
                 worker_pid=pid,
                 worker_started_at=started_at,
+                through_launcher=True,
             )
             lease_acquired = True
             deadline = time.monotonic() + self.startup_wait_seconds
@@ -477,7 +482,12 @@ class ProjectWorkerController:
                 project_id=project.id,
                 message=f"Could not start a project worker: {exc}",
             )
+        if isinstance(proc, subprocess.Popen):
+            processes.reap(proc)
         status = self._status(project.id)
+        if status.get("worker_pid"):  # the worker's own, when a launcher started it
+            pid = int(status["worker_pid"])
+            started_at = status.get("worker_started_at") or started_at
         return self._result(
             "start",
             ok=True,
@@ -626,6 +636,42 @@ class ProjectWorkerController:
             message=(
                 f"Stop recorded for project {project.id}. An in-flight task may "
                 "finish before the worker exits; stopped projects cannot resume."
+            ),
+        )
+
+    def cancel(self, project_id: str) -> dict[str, Any]:
+        """Stop now, in the middle of a task: the worker and what it started end.
+
+        The interrupted task is left for review, never counted as done.
+        """
+        project = self.memory.get_project(project_id)
+        if project is None:
+            return self._result(
+                "cancel",
+                ok=False,
+                project_id=project_id,
+                message="That task isn't stored.",
+            )
+        if project.status in ("authorized", "paused"):
+            project = _manager(self.memory).stop(project_id)
+        worker = processes.stop_tree(project.worker_pid, project.worker_started_at)
+        # The executor is a child of the worker, but a dead worker may have left it.
+        try:
+            self.memory.recover_interrupted_tasks(project_id)
+        except RuntimeError as exc:
+            return self._result(
+                "cancel", ok=False, project_id=project_id, message=str(exc)
+            )
+        ok = worker not in ("access_denied", "still_running")
+        return self._result(
+            "cancel",
+            ok=ok,
+            project_id=project_id,
+            worker=worker,
+            message=(
+                "Cancelled. Its worker is no longer running."
+                if ok
+                else "I recorded the cancel, but couldn't end its worker."
             ),
         )
 

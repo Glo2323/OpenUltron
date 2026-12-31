@@ -67,7 +67,7 @@ class NativeAgentExecutor:
                     "\n\nPrevious attempt failed verification or execution: "
                     f"{task.error[-1600:]}\nCorrect the issue and apply the requested "
                     "changes; do not only describe them."
-                    if task.attempts > 1 and task.error.strip()
+                    if task.attempts >= 1 and task.error.strip()
                     else ""
                 )
             ),

@@ -40,6 +40,10 @@ class RecoveryManager:
         execution: ExecutionResult | None = None,
         verification: VerificationResult | None = None,
     ) -> RecoveryDecision:
+        if execution and execution.blocked_reason:
+            return RecoveryDecision(
+                TaskState.WAITING_APPROVAL, reason=execution.blocked_reason
+            )
         if execution and execution.timed_out:
             return RecoveryDecision(
                 TaskState.WAITING_APPROVAL,

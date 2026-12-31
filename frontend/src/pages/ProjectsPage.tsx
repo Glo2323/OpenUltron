@@ -1,0 +1,467 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { ArrowLeft, CircleStop, FolderPlus, GitBranch, Play, RefreshCw } from 'lucide-react';
+import {
+  ago, call, checkText, ProjectError,
+  type Agent, type Card, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
+} from '../lib/projects';
+
+const COLOR: Record<State, string> = {
+  Running: 'var(--color-accent)',
+  Verified: 'var(--color-success)',
+  Completed: 'var(--color-success)',
+  Blocked: 'var(--color-warning)',
+  Unknown: 'var(--color-warning)',
+  Failed: 'var(--color-error)',
+  Queued: 'var(--color-text-secondary)',
+  'Not started': 'var(--color-text-tertiary)',
+  Cancelled: 'var(--color-text-tertiary)',
+};
+const box = { background: 'var(--color-surface)', border: '1px solid var(--color-border)' };
+const field = { background: 'var(--color-input-bg)', border: '1px solid var(--color-input-border)', color: 'var(--color-text)' };
+const dim = { color: 'var(--color-text-secondary)' };
+
+type Act = (work: () => Promise<unknown>) => Promise<void>;
+
+function Badge({ state }: { state: State }) {
+  return (
+    <span className="text-xs font-medium inline-flex items-center gap-1.5 shrink-0" style={{ color: COLOR[state] }}>
+      <span aria-hidden className="w-2 h-2 rounded-full" style={{ background: COLOR[state] }} />
+      {state}
+    </span>
+  );
+}
+
+function Button({ children, onClick, tone, disabled }: { children: ReactNode; onClick: () => void; tone?: 'main' | 'danger'; disabled?: boolean }) {
+  const style = tone === 'main'
+    ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: '1px solid transparent' }
+    : { background: 'var(--color-bg-secondary)', color: tone === 'danger' ? 'var(--color-error)' : 'var(--color-text)', border: '1px solid var(--color-border)' };
+  return (
+    <button
+      type="button" onClick={onClick} disabled={disabled} style={style}
+      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-default"
+    >
+      {children}
+    </button>
+  );
+}
+
+function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+  return (
+    <section className="rounded-xl p-4 min-w-0" style={box}>
+      <h2 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>{title}</h2>
+      {note && <p className="text-xs mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>{note}</p>}
+      <div className="mt-3 text-sm flex flex-col gap-2" style={dim}>{children}</div>
+    </section>
+  );
+}
+
+export function ProjectCard({ card, onOpen }: { card: Card; onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen} className="rounded-xl p-4 text-left cursor-pointer flex flex-col gap-2 min-w-0" style={box}>
+      <span className="flex items-center justify-between gap-3 w-full">
+        <span className="font-semibold truncate" style={{ color: 'var(--color-text)' }}>{card.name}</span>
+        <Badge state={card.state} />
+      </span>
+      <span className="text-xs truncate w-full" style={{ color: 'var(--color-text-tertiary)' }} title={card.path}>{card.path}</span>
+      <span className="text-xs" style={dim}>{[...card.languages, ...card.frameworks].slice(0, 5).join(', ') || 'No code found yet'}</span>
+      <span className="text-xs" style={dim}>
+        {card.missing ? 'Its folder is gone.' : `Tests: ${checkText(card.test)}.`}
+        {card.open_tasks > 0 && ` ${card.open_tasks} open task${card.open_tasks === 1 ? '' : 's'}.`}
+        {card.failed_tasks > 0 && ` ${card.failed_tasks} failed.`}
+      </span>
+      <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Active {ago(card.last_activity)}</span>
+    </button>
+  );
+}
+
+export function TaskCard({ task, act, busy }: { task: Task; act: Act; busy: boolean }) {
+  const [picked, setPicked] = useState<number[]>([]);
+  const open = ['Queued', 'Running', 'Blocked', 'Unknown', 'Not started'].includes(task.state);
+  const stuck = task.state === 'Blocked' || task.state === 'Unknown';
+  const send = (action: string, body: unknown = {}) => () => void act(() => call(`tasks/${task.id}/${action}`, body));
+  return (
+    <article className="rounded-lg p-3 flex flex-col gap-2" style={{ background: 'var(--color-bg-secondary)' }}>
+      <div className="flex items-start justify-between gap-3">
+        <span className="min-w-0 break-words" style={{ color: 'var(--color-text)' }}>{task.agent}: {task.title}</span>
+        <Badge state={task.state} />
+      </div>
+      {task.why && <p className="text-xs break-words">{task.why}</p>}
+      {task.checks.length > 0 && (
+        <p className="text-xs">
+          Checked by Ultron: {task.checks.map((c) => `${c.check} ${c.passed ? 'passed' : 'did not pass'}`).join(', ')}.
+        </p>
+      )}
+      {task.files.length > 0 && (
+        <p className="text-xs break-words">
+          {task.files.length} file{task.files.length === 1 ? '' : 's'} changed: {task.files.slice(0, 6).join(', ')}
+          {task.merged ? '. In your project.' : task.branch ? `. On branch ${task.branch}, not in your project yet.` : '.'}
+        </p>
+      )}
+      {task.findings.length > 0 && (
+        <fieldset className="flex flex-col gap-1.5">
+          <legend className="text-xs mb-1">What {task.agent} reports. Tick what you want implemented:</legend>
+          {task.findings.map((f, i) => (
+            <label key={i} className="text-xs flex gap-2 items-start cursor-pointer">
+              <input
+                type="checkbox" checked={picked.includes(i + 1)} className="mt-0.5"
+                onChange={(e) => setPicked(e.target.checked ? [...picked, i + 1] : picked.filter((n) => n !== i + 1))}
+              />
+              <span className="min-w-0 break-words">
+                <b>{f.severity}</b> {f.file}{f.line ? `:${f.line}` : ''}{f.located === false && ' (that place doesn’t exist)'}: {f.problem}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {task.agent_said && (
+        <details className="text-xs">
+          <summary className="cursor-pointer">What {task.agent} says (not checked)</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words">{task.agent_said}</p>
+        </details>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {stuck && <Button tone="main" disabled={busy} onClick={send('retry')}>Go on</Button>}
+        {open && <Button disabled={busy} onClick={send('cancel')}>Cancel</Button>}
+        {task.can_merge && <Button tone="main" disabled={busy} onClick={send('merge')}>Merge into my project</Button>}
+        {picked.length > 0 && (
+          <>
+            <Button tone="main" disabled={busy} onClick={send('approve', { findings: picked, agent: task.next_agent || 'opencode' })}>
+              Give to {task.next_agent === 'claude' ? 'Claude' : task.next_agent === 'local' ? 'the local model' : 'OpenCode'}
+            </Button>
+            {task.next_agent !== 'claude' && <Button disabled={busy} onClick={send('approve', { findings: picked, agent: 'claude' })}>Give to Claude</Button>}
+          </>
+        )}
+        {!open && task.branch && !task.dropped && (
+          <Button
+            tone="danger" disabled={busy}
+            onClick={() => {
+              const lost = task.merged ? '' : ' It was never merged, so the work is lost.';
+              if (window.confirm(`Delete the separate copy of “${task.title}”?${lost}`)) send('discard')();
+            }}
+          >
+            Delete its copy
+          </Button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function NewTask({ report, agents, act, busy }: { report: Report; agents: Agent[]; act: Act; busy: boolean }) {
+  const [agent, setAgent] = useState('claude');
+  const [kind, setKind] = useState<'review' | 'build'>('review');
+  const [then, setThen] = useState('');
+  const [request, setRequest] = useState('');
+  const chosen = agents.find((a) => a.agent === agent);
+  const send = () => act(async () => {
+    const body = { project_id: report.project.id, agent, kind, request, next_agent: kind === 'review' ? then : '' };
+    try {
+      await call('tasks', body);
+    } catch (e) {
+      if (!(e instanceof ProjectError && e.status === 409 && window.confirm(`${e.message} Go on?`))) throw e;
+      await call('tasks', { ...body, in_place: true });
+    }
+    setRequest('');
+  });
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-2 text-xs items-center">
+        <select aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)} className="rounded-lg px-2 py-1.5" style={field}>
+          {agents.map((a) => <option key={a.agent} value={a.agent}>{a.name}</option>)}
+        </select>
+        <select aria-label="Kind of task" value={kind} onChange={(e) => setKind(e.target.value as 'review' | 'build')} className="rounded-lg px-2 py-1.5" style={field}>
+          <option value="review">Review, changes nothing</option>
+          <option value="build">Change files, on its own branch</option>
+        </select>
+        {kind === 'review' && (
+          <select aria-label="Who implements what you approve" value={then} onChange={(e) => setThen(e.target.value)} className="rounded-lg px-2 py-1.5" style={field}>
+            <option value="">Then nothing</option>
+            {agents.map((a) => <option key={a.agent} value={a.agent}>Then {a.name} implements what I approve</option>)}
+          </select>
+        )}
+      </div>
+      <textarea
+        aria-label="What to do" value={request} onChange={(e) => setRequest(e.target.value)} rows={3} maxLength={6000}
+        placeholder={kind === 'review' ? 'What should it look at?' : 'What should it change?'}
+        className="rounded-lg px-3 py-2 text-sm w-full" style={field}
+      />
+      {chosen && !chosen.ready && <p className="text-xs" style={{ color: 'var(--color-warning)' }}>{chosen.why}</p>}
+      <div><Button tone="main" disabled={busy || !request.trim() || (chosen ? !chosen.ready : false)} onClick={() => void send()}>Give the task</Button></div>
+    </div>
+  );
+}
+
+function RunRow({ run, act, busy }: { run: Run; act: Act; busy: boolean }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="min-w-0 break-words">{run.command} (process {run.pid ?? 'starting'}, since {ago(run.started ?? run.created)})</span>
+      <Button disabled={busy} onClick={() => void act(() => call(`runs/${run.id}/stop`, {}))}>Stop</Button>
+    </div>
+  );
+}
+
+export function Detail({ report, agents, act, busy, onBack }: { report: Report; agents: Agent[]; act: Act; busy: boolean; onBack: () => void }) {
+  const [log, setLog] = useState<Run | null>(null);
+  const [note, setNote] = useState('');
+  const { project, repository: repo } = report;
+  const kinds = ['test', 'build', 'lint', 'dev'].filter((k) => project.commands[k]);
+  const labels: Record<string, string> = { test: 'Run tests', build: 'Build', lint: 'Check code', dev: 'Start app' };
+  const ran = report.processes.filter((p) => p.ports.length > 0);
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <button type="button" onClick={onBack} className="text-xs inline-flex items-center gap-1 cursor-pointer mb-1" style={dim}><ArrowLeft size={12} /> All projects</button>
+          <h1 className="text-lg font-semibold flex items-center gap-3" style={{ color: 'var(--color-text)' }}>{project.name} <Badge state={report.state} /></h1>
+          <p className="text-xs break-all" style={{ color: 'var(--color-text-tertiary)' }}>{project.path}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {kinds.map((k) => (
+            <Button key={k} disabled={busy} onClick={() => void act(() => call(`projects/${project.id}/run`, { kind: k }))}><Play size={12} /> {labels[k]}</Button>
+          ))}
+        </div>
+      </div>
+      {report.blockers.length > 0 && (
+        <div className="rounded-xl p-4 mb-4 text-sm" style={{ ...box, borderColor: 'var(--color-warning)', color: 'var(--color-text)' }}>
+          <b>In the way</b>
+          <ul className="list-disc pl-5 mt-1">{report.blockers.map((b, i) => <li key={i} className="break-words">{b}</li>)}</ul>
+        </div>
+      )}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Section title="Checked by Ultron" note="Tests and builds Ultron ran itself, and whether they still fit the code.">
+          {(['test', 'build', 'lint'] as const).filter((k) => project.commands[k] || report.checks[k]).map((k) => {
+            const run = report.checks[k];
+            return (
+              <div key={k} className="flex items-center justify-between gap-3">
+                <span>{{ test: 'Tests', build: 'Build', lint: 'Code check' }[k]}: {checkText(run)}</span>
+                {run && <Button onClick={() => void act(async () => setLog(await call<Run>(`runs/${run.id}`)))}>Output</Button>}
+              </div>
+            );
+          })}
+          {!project.commands.test && <p>I found no test command in this project.</p>}
+          {log && <pre className="text-xs whitespace-pre-wrap break-words rounded-lg p-3 max-h-72 overflow-auto" style={{ background: 'var(--color-code-bg)' }}>{log.log || 'No output.'}</pre>}
+        </Section>
+        <Section title="In the repository" note="What the files and Git show now.">
+          {repo.git ? (
+            <>
+              <p><GitBranch size={12} className="inline mr-1" />{repo.branch || 'No branch'}, {repo.changed_count ? `${repo.changed_count} uncommitted file${repo.changed_count === 1 ? '' : 's'}` : 'nothing uncommitted'}{repo.not_pushed ? `, ${repo.not_pushed} not pushed` : ''}</p>
+              {repo.commits?.map((c) => <p key={c.id} className="text-xs break-words">{c.id} {c.text} ({c.author}, {ago(c.ts)})</p>)}
+            </>
+          ) : <p>This project isn’t in Git, so there is no history to look at.</p>}
+        </Section>
+        <Section title="Running now" note="Processes that are alive at this moment.">
+          {report.runs.map((r) => <RunRow key={r.id} run={r} act={act} busy={busy} />)}
+          {ran.map((p) => <p key={p.pid}>{p.name} on port {p.ports.join(', ')} (process {p.pid})</p>)}
+          {report.runs.length + ran.length === 0 && <p>Nothing of this project is running.</p>}
+          {report.claude && (
+            <p className="text-xs">
+              {report.claude.live.length > 0
+                ? `Claude Code has ${report.claude.live.length} session(s) open here. That doesn’t say how far the work is.`
+                : report.claude.asked ? 'Claude Code has no session open here.' : `Claude’s sessions can’t be read: ${report.claude.why}`}
+              {report.claude.last_seen && ` Its last conversation here was written ${ago(report.claude.last_seen.ts)}.`}
+            </p>
+          )}
+        </Section>
+        <Section title="Give an agent a task" note="Ultron tracks it, checks the result and tells you.">
+          <NewTask report={report} agents={agents} act={act} busy={busy} />
+        </Section>
+      </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <Section title="Agent tasks" note="The state is Ultron’s own finding. What an agent claims is shown apart.">
+          {report.tasks.length === 0 && <p>No agent has worked here yet.</p>}
+          {report.tasks.map((t) => <TaskCard key={t.id} task={t} act={act} busy={busy} />)}
+        </Section>
+        <div className="flex flex-col gap-4 min-w-0">
+          <Section title="Remembered">
+            {report.facts.map((f) => (
+              <div key={f.id} className="flex items-start justify-between gap-3">
+                <span className="min-w-0 break-words"><b>{f.kind}</b> {f.text}</span>
+                <Button onClick={() => void act(() => call(`facts/${f.id}`, undefined, 'DELETE'))}>Forget</Button>
+              </div>
+            ))}
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => { e.preventDefault(); void act(async () => { await call(`projects/${project.id}/facts`, { text: note }); setNote(''); }); }}
+            >
+              <input aria-label="Something to remember" value={note} onChange={(e) => setNote(e.target.value)} placeholder="A decision, a problem, a goal" className="rounded-lg px-3 py-1.5 text-sm flex-1 min-w-0" style={field} />
+              <Button disabled={!note.trim()} onClick={() => void act(async () => { await call(`projects/${project.id}/facts`, { text: note }); setNote(''); })}>Remember</Button>
+            </form>
+          </Section>
+          <Section title="Activity">
+            {report.activity.length === 0 && <p>Nothing yet.</p>}
+            {report.activity.slice(0, 20).map((a) => (
+              <p key={a.id} className="text-xs break-words"><b>{{ agent: 'Agent says', repository: 'Repository', process: 'Process', check: 'Checked', user: 'You' }[a.source] ?? a.source}</b> {a.text} ({ago(a.ts)})</p>
+            ))}
+          </Section>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Settings({ act, busy }: { act: Act; busy: boolean }) {
+  const [perms, setPerms] = useState<Permissions | null>(null);
+  const [notes, setNotes] = useState<Notifications | null>(null);
+  useEffect(() => {
+    void act(async () => {
+      setPerms(await call<Permissions>('permissions'));
+      setNotes(await call<Notifications>('notifications'));
+    });
+  }, [act]);
+  const change = (body: unknown) => act(async () => {
+    const { settings } = await call<{ settings: Notifications['settings'] }>('notifications', body);
+    setNotes((n) => n && { ...n, settings });
+  });
+  const names: Record<string, string> = { allow: 'Allow', ask: 'Ask me first', deny: 'Off' };
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Section title="What Ultron may do" note="More rights can only be given on the PC itself. Off works from anywhere.">
+        {perms?.broken && <p style={{ color: 'var(--color-warning)' }}>The settings file couldn’t be read, so Ultron asks for everything.</p>}
+        {perms?.permissions.map((p) => (
+          <label key={p.name} className="flex items-center justify-between gap-3">
+            <span className="min-w-0"><span style={{ color: 'var(--color-text)' }}>{p.title}</span><br /><span className="text-xs">{p.about}</span></span>
+            <select
+              value={p.mode} disabled={busy} className="rounded-lg px-2 py-1 text-xs shrink-0" style={field}
+              onChange={(e) => void act(async () => setPerms(await call<Permissions>('permissions', { name: p.name, mode: e.target.value })))}
+            >
+              {p.choices.map((c) => <option key={c} value={c}>{names[c]}</option>)}
+            </select>
+          </label>
+        ))}
+      </Section>
+      <div className="flex flex-col gap-4 min-w-0">
+        <Section title="Folders Ultron may work in">
+          {perms?.folders.length === 0 && <p>None yet.</p>}
+          {perms?.folders.map((f) => (
+            <div key={f} className="flex items-center justify-between gap-3">
+              <span className="break-all">{f}</span>
+              <Button disabled={busy} onClick={() => void act(async () => setPerms(await call<Permissions>('folders', { folder: f, approve: false })))}>Take back</Button>
+            </div>
+          ))}
+        </Section>
+        {notes && (
+          <Section title="Tell me about">
+            {Object.entries(notes.kinds).map(([k, label]) => (
+              <label key={k} className="flex gap-2 items-center"><input type="checkbox" checked={notes.settings.kinds[k]} onChange={(e) => void change({ kinds: { [k]: e.target.checked } })} /> {label}</label>
+            ))}
+            <b className="mt-2" style={{ color: 'var(--color-text)' }}>Where</b>
+            {Object.entries(notes.channels).map(([k, label]) => (
+              <label key={k} className="flex gap-2 items-center"><input type="checkbox" checked={notes.settings.channels[k]} onChange={(e) => void change({ channels: { [k]: e.target.checked } })} /> {label}</label>
+            ))}
+            <label className="flex gap-2 items-center">
+              <input type="checkbox" checked={notes.settings.quiet !== null} onChange={(e) => void change({ quiet: e.target.checked ? [22, 7] : null })} />
+              Quiet from {notes.settings.quiet?.[0] ?? 22}:00 to {notes.settings.quiet?.[1] ?? 7}:00
+            </label>
+          </Section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AddFolder({ data, act, busy }: { data: Overview; act: Act; busy: boolean }) {
+  const [folder, setFolder] = useState('');
+  const approve = () => void act(async () => { await call('folders', { folder }); setFolder(''); });
+  return (
+    <Section title={data.projects.length ? 'Add projects' : 'Where are your projects?'} note="Ultron only works in folders you approve. It can then read and change files there, and run the projects’ own tests and builds.">
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); approve(); }}>
+        <input aria-label="Folder" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="Full path, such as D:\Projects" className="rounded-lg px-3 py-1.5 text-sm flex-1 min-w-0" style={field} />
+        <Button tone="main" disabled={busy || !folder.trim()} onClick={approve}><FolderPlus size={12} /> Approve folder</Button>
+      </form>
+      {data.found.map((f) => (
+        <div key={f} className="flex items-center justify-between gap-3">
+          <span className="break-all">{f}</span>
+          <Button disabled={busy} onClick={() => void act(() => call('projects', { folder: f }))}>Add</Button>
+        </div>
+      ))}
+    </Section>
+  );
+}
+
+export function ProjectsPage() {
+  const [data, setData] = useState<Overview | null>(null);
+  const [report, setReport] = useState<Report | null>(null);
+  const [openId, setOpenId] = useState('');
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [settings, setSettings] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const [all, one] = await Promise.all([
+      call<Overview>('projects'),
+      openId ? call<Report>(`projects/${openId}`) : null,
+    ]);
+    setData(all);
+    setReport(one);
+  }, [openId]);
+
+  const act: Act = useCallback(async (work) => {
+    setBusy(true);
+    setError('');
+    try {
+      await work();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [load]);
+
+  useEffect(() => {
+    let live = true;
+    const tick = () => {
+      if (!document.hidden) load().catch((e: Error) => live && setError(e.message));
+    };
+    tick();
+    const timer = setInterval(tick, 5000);
+    return () => { live = false; clearInterval(timer); };
+  }, [load]);
+  useEffect(() => { call<{ agents: Agent[] }>('agents-ready').then((r) => setAgents(r.agents)).catch(() => {}); }, []);
+
+  const shown = report && report.project.id === openId ? report : null;
+  return (
+    <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-10">
+      <div className="max-w-6xl mx-auto w-full">
+        <div className="flex flex-wrap items-center justify-end gap-2 mb-4">
+          <Button onClick={() => void act(async () => {})} disabled={busy}><RefreshCw size={12} /> Refresh</Button>
+          <Button onClick={() => setSettings(!settings)}>{settings ? 'Back to projects' : 'Permissions and alerts'}</Button>
+          {data?.stopped
+            ? <Button tone="main" disabled={busy} onClick={() => void act(() => call('emergency-stop/release', {}))}>Let Ultron work again</Button>
+            : <Button tone="danger" onClick={() => void act(() => call('emergency-stop', {}))}><CircleStop size={12} /> Stop everything</Button>}
+        </div>
+        {error && <p role="alert" className="rounded-xl p-3 mb-4 text-sm" style={{ ...box, borderColor: 'var(--color-error)', color: 'var(--color-error)' }}>{error}</p>}
+        {data?.stopped && <p role="status" className="rounded-xl p-3 mb-4 text-sm" style={{ ...box, borderColor: 'var(--color-warning)', color: 'var(--color-text)' }}>Everything is stopped. No agent, command or automation runs until you let it.</p>}
+        {settings ? <Settings act={act} busy={busy} />
+          : openId ? (shown
+            ? <Detail report={shown} agents={agents} act={act} busy={busy} onBack={() => setOpenId('')} />
+            : <p className="text-sm" style={dim}>Looking at the project…</p>)
+          : data ? (
+            <>
+              <h1 className="text-lg font-semibold mb-4" style={{ color: 'var(--color-text)' }}>Projects</h1>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 mb-4">
+                {data.projects.map((p) => <ProjectCard key={p.id} card={p} onOpen={() => setOpenId(p.id)} />)}
+              </div>
+              <div className="grid gap-4 lg:grid-cols-2">
+                <AddFolder data={data} act={act} busy={busy} />
+                <Section title="Agents">
+                  {agents.length === 0 && <p>Asking them…</p>}
+                  {agents.map((a) => <p key={a.agent}><b style={{ color: 'var(--color-text)' }}>{a.name}</b> {a.version} {a.ready ? 'is ready.' : a.why}</p>)}
+                </Section>
+                <Section title="Running now">
+                  {data.runs.map((r) => <RunRow key={r.id} run={r} act={act} busy={busy} />)}
+                  {data.tasks.filter((t) => t.state === 'Running').map((t) => <p key={t.id}>{t.agent}: {t.title}</p>)}
+                  {data.runs.length + data.tasks.filter((t) => t.state === 'Running').length === 0 && <p>Nothing.</p>}
+                </Section>
+                <Section title="Latest news">
+                  {data.alerts.length === 0 && <p>Nothing yet.</p>}
+                  {data.alerts.slice(0, 8).map((a) => <p key={a.id} className="break-words"><b style={{ color: 'var(--color-text)' }}>{a.title}</b> {a.text} ({ago(a.ts)})</p>)}
+                </Section>
+              </div>
+            </>
+          ) : !error && <p className="text-sm" style={dim}>Loading your projects…</p>}
+      </div>
+    </div>
+  );
+}
