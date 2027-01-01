@@ -1070,8 +1070,9 @@ def _manage(action: str, args: dict[str, Any], said: str = "") -> Any:
             return f"I'm already on it. {manage.words(job, store)}"
         manage.again(job, _text(args, "comment") or said, store)
         return (
-            f"I'm on it again: “{job['goal'][:200]}”. I look first why it didn't "
-            "work with {agents.NAMES[agents.partner(store)]}, then plans another way. I tell you after each step."
+            f"I'm on it again: “{job['goal'][:200]}”. "
+            f"{agents.NAMES[agents.partner(store)]} looks first why it didn't work, "
+            "then plans another way. I tell you after each step."
         )
     if action == "partner":
         named = {

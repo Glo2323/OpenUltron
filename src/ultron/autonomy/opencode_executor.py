@@ -89,12 +89,20 @@ def spellings(line: str) -> list[str]:
     return found
 
 
-def limits(build: bool, commands: list[str]) -> dict[str, Any]:
-    """OpenCode's permission rules for one task. The last rule that fits counts."""
+def limits(build: bool, commands: list[str], inside: str = "") -> dict[str, Any]:
+    """OpenCode's permission rules for one task. The last rule that fits counts.
+
+    OpenCode 2 compares changes with their full path, and its tools that make and
+    remove Git worktrees count as changes too. *inside*, the task's own folder, keeps
+    those away from other copies of the project. Version 1 compares short paths."""
     shell: dict[str, str] = {"*": "deny"}
     if build:
         shell.update({x: "allow" for line in commands for x in spellings(line)})
-    change = "allow" if build else "deny"
+    change: Any = "allow" if build else "deny"
+    if build and inside:
+        change = {"*": "deny"}
+        for folder in (inside, inside.replace("\\", "/")):
+            change[f"{folder}{'/' if '/' in folder else os.sep}*"] = "allow"
     return {
         "*": "deny",
         "read": {
@@ -108,15 +116,16 @@ def limits(build: bool, commands: list[str]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def environment(build: bool, commands: list[str]) -> dict[str, str]:
-    """OpenCode's providers may need the user's own variables, so those stay."""
+def environment(build: bool, commands: list[str], inside: str = "") -> dict[str, str]:
+    """OpenCode's providers may need the user's own variables, so those stay.
+    *inside* is for OpenCode 2, see ``limits``."""
     env = dict(os.environ)
     try:
         config = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
     except ValueError:
         config = {}
     config = config if isinstance(config, dict) else {}
-    rules = limits(build, commands)
+    rules = limits(build, commands, inside)
     config.update(permission=rules, share="disabled")
     # An agent's own rules win over the general ones, so they get the same.
     own = config.get("agent") if isinstance(config.get("agent"), dict) else {}
@@ -130,6 +139,13 @@ def environment(build: bool, commands: list[str]) -> dict[str, str]:
             for name in ("build", "plan")
         },
     }
+    if inside:
+        # The user's own MCP servers are refused anyway, so don't start them.
+        own_policies = config.get("policies")
+        config["policies"] = [
+            *(own_policies if isinstance(own_policies, list) else []),
+            {"action": "mcp.use", "resource": "*", "effect": "deny"},
+        ]
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     # The project's own settings could add tools, hooks or wider rights: leave them out.
     env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
@@ -235,7 +251,9 @@ class OpenCodeProjectExecutor:
                 timeout=task.timeout_seconds,
                 max_memory_mb=project.max_memory_mb,
                 on_started=on_started,
-                env=environment(build, commands),
+                env=environment(
+                    build, commands, str(workspace) if _runs_alone(cli) else ""
+                ),
                 input_text=prompt,
                 on_line=heard,
                 quiet_s=QUIET_S,

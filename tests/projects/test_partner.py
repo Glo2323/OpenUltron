@@ -1,6 +1,7 @@
 """OpenCode as the main partner, and switching between it and Claude. The real queue,
 worker and checks run; only the two agents' programs are stand-ins."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,8 @@ def test_opencode_does_it_all_by_default(project, app, db, opencode, claude):  #
     assert plan["args"][:5] == ["run", "--format", "json", "--standalone", "--agent"]
     assert plan["args"][5] == "plan" and build["args"][5] == "build"
     assert "--auto" not in build["args"] and "Multiply too" in plan["prompt"]
-    assert plan["rules"]["edit"] == "deny" and build["rules"]["edit"] == "allow"
+    assert plan["rules"]["edit"] == "deny" and build["rules"]["edit"]["*"] == "deny"
+    assert f"{build['cwd']}{os.sep}*" in build["rules"]["edit"]
     assert plan["rules"]["shell"] == {"*": "deny"}
     allowed = [k for k, v in build["rules"]["shell"].items() if v == "allow"]
     assert allowed and all("pytest" in x for x in allowed)
@@ -192,3 +194,30 @@ def test_the_projects_own_rules_cant_widen_it():
     assert config["agent"]["build"]["permission"] == config["permission"]
     assert config["agent"]["plan"]["permission"]["*"] == "deny"
     assert env["OPENCODE_DISABLE_PROJECT_CONFIG"] == "1"
+
+
+def test_only_the_tasks_own_folder_can_be_changed(tmp_path):
+    # OpenCode 2's worktree tools count as changes, and can remove other copies.
+    copy = str(tmp_path / "copy")
+    env = opencode_executor.environment(True, ["pytest"], copy)
+    config = opencode_executor.json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    for tool in ("edit", "write", "patch"):
+        rule = config["agent"]["build"]["permission"][tool]
+        assert next(iter(rule.items())) == ("*", "deny")
+        allowed = [folder for folder, effect in rule.items() if effect == "allow"]
+        assert allowed and all(
+            Path(folder[:-2]) == Path(copy) and folder[-1] == "*" for folder in allowed
+        )
+    assert {"action": "mcp.use", "resource": "*", "effect": "deny"} in config[
+        "policies"
+    ]
+    assert opencode_executor.limits(False, [], copy)["edit"] == "deny"
+
+
+def test_going_on_names_the_partner(project, db, opencode):  # noqa: F811
+    opencode({"say": "no plan"})
+    job = run(manage.start(project, "Look", db), db)
+    assert job["state"] == manage.STUCK
+    told = project_tools.run("manage_project", {"action": "again"}, "go on")
+    told = told["final"] if isinstance(told, dict) else told
+    assert "OpenCode looks first why" in told and "{" not in told

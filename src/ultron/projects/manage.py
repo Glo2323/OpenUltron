@@ -297,9 +297,11 @@ def _blocked(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> Non
 def name_of(job: dict[str, Any], store: ProjectStore) -> str:
     """Who works on it: the agent of its task, or the one that gets the next."""
     d = store.get("delegations", job["task"]) if job["task"] else None
+    result = job["result"]
     return agents.NAMES[
-        d["agent"] if d else job["result"].get("agent") or agents.partner(store)
-    ]
+        d["agent"] if d
+        else result.get("agent") or result.get("stand_in") or agents.partner(store)
+    ]  # fmt: skip
 
 
 def switch(agent: str, store: ProjectStore | None = None) -> dict[str, Any] | None:
