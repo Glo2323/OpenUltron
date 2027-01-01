@@ -73,6 +73,41 @@ export function soundsFinished(text: string): boolean {
   return /[.!?…।。！？؟۔]["”'’»」]?$/.test(t) && !/(\.\.\.|…)["”'’»」]?$/.test(t) && !UNFINISHED.test(t);
 }
 
+/** Does this stop in the middle ("a status of", "give me the l-")? With a full stop behind
+ *  it, as in "Turn it on.", it may well be a whole sentence. */
+export function stopsMidway(text: string): boolean {
+  const t = text.trim();
+  return /[\p{L}\p{M}]-$|(\.\.\.|…)$/u.test(t) || (UNFINISHED.test(t) && !/[.!?।。！？؟۔]["”'’»」]?$/.test(t));
+}
+
+const MIDWAY_MS = 1200;
+
+/** How long to stay quiet before the sentence is answered. `draft` is what was written down
+ *  so far: null when nothing is being written, without `text` while that still runs (the
+ *  answer needs it anyway, so waiting a little for it costs nothing). */
+export function pauseFor(pauseMs: number, draft: { text?: string } | null): number {
+  if (!draft) return pauseMs;
+  if (draft.text === undefined || stopsMidway(draft.text)) return pauseMs + MIDWAY_MS;
+  return soundsFinished(draft.text) ? finishedPauseMs(pauseMs) : pauseMs;
+}
+
+const SOFT_MS = 1500;
+
+/** Is the voice still there? Starting needs a clear voice, but the last words of a sentence
+ *  are often softer, so less is enough to go on. Only for a moment after the last clear
+ *  word: noise of that level must not keep a sentence open. `room` is the noise from just
+ *  before the voice: the first syllables raise `floor`. */
+export function voiceHeard(
+  level: number,
+  threshold: number,
+  vad: { floor: number; room: number; speech: boolean; loudAt: number },
+  now: number,
+): 'clear' | 'soft' | '' {
+  if (level > Math.max(threshold, vad.floor * 3)) return 'clear';
+  const soft = Math.max(threshold * 0.5, vad.room * 1.5);
+  return vad.speech && level > soft && now - vad.loudAt < SOFT_MS ? 'soft' : '';
+}
+
 /** The first part of a reply to say, if a long first sentence has a natural break: its
  *  voice is ready sooner than the whole sentence's. '' when there is none yet. */
 export function firstClause(text: string): string {

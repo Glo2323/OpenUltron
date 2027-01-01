@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { finishedPauseMs, firstClause, onlyEnglish, oneAtATime, ringSlice, soundsFinished, sttLanguage, toWav16k, type Ring } from './utterance';
+import { finishedPauseMs, firstClause, onlyEnglish, oneAtATime, pauseFor, ringSlice, soundsFinished, stopsMidway, sttLanguage, toWav16k, voiceHeard, type Ring } from './utterance';
 
 const ring = (size: number, written: number): Ring => {
   const r: Ring = { buf: new Float32Array(size), pos: written, rate: 16000, stop: () => undefined };
@@ -83,4 +83,38 @@ it('never runs two drafts at once', async () => {
   finish.second(true);
   expect(await second).toBe('second');
   await vi.waitFor(() => expect(drafts.busy()).toBe(false));
+});
+
+describe('a sentence that stops in the middle', () => {
+  it.each(['you should be able to ask Claude for a status of', 'I told you to give me the l-', 'So I was...'])('is one: %s', (t) =>
+    expect(stopsMidway(t)).toBe(true),
+  );
+  it.each(['Turn it on.', 'What is it for?', 'give me a status report', ''])('is none: %s', (t) => expect(stopsMidway(t)).toBe(false));
+
+  it('gets more time, and a whole one no more than before', () => {
+    expect(pauseFor(1600, { text: 'ask Claude for a status of' })).toBe(2800);
+    expect(pauseFor(1600, {})).toBe(2800); // still being written down
+    expect(pauseFor(1600, { text: 'What time is it?' })).toBe(640);
+    expect(pauseFor(1600, { text: 'give me a status report' })).toBe(1600);
+    expect(pauseFor(1600, { text: '' })).toBe(1600); // writing it down failed
+    expect(pauseFor(1600, null)).toBe(1600);
+  });
+});
+
+describe('voiceHeard', () => {
+  const quiet = { floor: 0.009, room: 0.003, speech: true, loudAt: 1000 };
+  it('goes on for the soft end of a sentence, but not forever', () => {
+    expect(voiceHeard(0.04, 0.018, quiet, 1200)).toBe('clear');
+    expect(voiceHeard(0.012, 0.018, quiet, 1200)).toBe('soft');
+    expect(voiceHeard(0.012, 0.018, quiet, 2600)).toBe(''); // noise of that level
+    expect(voiceHeard(0.004, 0.018, quiet, 1200)).toBe(''); // the room
+  });
+  it('needs a clear voice to begin', () => {
+    expect(voiceHeard(0.012, 0.018, { ...quiet, speech: false }, 1200)).toBe('');
+  });
+  it('tells soft words from a noisy room', () => {
+    const noisy = { ...quiet, floor: 0.03, room: 0.03 };
+    expect(voiceHeard(0.03, 0.018, noisy, 1200)).toBe('');
+    expect(voiceHeard(0.06, 0.018, noisy, 1200)).toBe('soft');
+  });
 });
