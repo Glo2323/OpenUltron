@@ -236,6 +236,18 @@ def _show_quietly(hwnd: int) -> None:
     _user32().ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE: the user keeps the keyboard
 
 
+def _front() -> int:
+    return int(_user32().GetForegroundWindow() or 0)
+
+
+def _give_back(front: int, hwnd: int) -> None:
+    """Return the keyboard to the user's window if Outlook took it."""
+    if front and front != hwnd and _front() in (hwnd, 0) and not _minimized(front):
+        from ultron.server import desktop_control
+
+        desktop_control.focus(front)
+
+
 def _minimize(hwnd: int) -> None:
     _user32().ShowWindow(hwnd, 7)  # SW_SHOWMINNOACTIVE
 
@@ -255,6 +267,9 @@ def _launch() -> None:
 
 @contextmanager
 def _automation() -> Iterator[None]:
+    # First: it sets how this thread talks to Windows, which can't be changed after.
+    from ultron.server import desktop_control  # noqa: F401, I001
+
     import uiautomation as auto
 
     with auto.UIAutomationInitializerInThread():
@@ -316,7 +331,7 @@ class Page:
         import uiautomation as auto
 
         top = auto.ControlFromHandle(self.hwnd)
-        for node, _depth in auto.WalkControl(top, maxDepth=6):
+        for node, _depth in auto.WalkControl(top, maxDepth=12):
             if node.ClassName == "Chrome_RenderWidgetHostHWND":
                 for message in (0x0100, 0x0101):  # key down, key up
                     _user32().PostMessageW(node.NativeWindowHandle, message, 0x1B, 0)
@@ -360,7 +375,7 @@ def _look(page: Any, name: str, kind: str = "Button") -> Any:
     want = re.compile(name)
     return next(
         (n for n in page.nodes()
-         if (not kind or _kind(n) == kind) and want.fullmatch(_name(n))), None
+         if want.fullmatch(_name(n)) and _kind(n) == kind), None
     )  # fmt: skip
 
 
@@ -388,6 +403,24 @@ def _press(
             time.sleep(0.3)
 
 
+def _days_of(names: list[str]) -> tuple[date, date] | None:
+    """The days on the page, from the button above it."""
+    return next(
+        (days for n in names if ", Jump to " in n and (days := parse_range(n))), None
+    )
+
+
+def _events_of(named: list[tuple[str, Any]]) -> list[tuple[dict[str, Any], Any]]:
+    """The events among these controls. The chosen empty slot looks like one."""
+    return [
+        (event, node)
+        for name, node in named
+        if (event := parse_event(name))
+        and _kind(node) == "Button"
+        and not str(node.AutomationId or "").startswith("selectedInterval")
+    ]
+
+
 class Calendar:
     """Outlook's calendar page, and the way back to how the user left it."""
 
@@ -400,22 +433,10 @@ class Calendar:
     # reading
 
     def range(self) -> tuple[date, date] | None:
-        for node in self.page.nodes():
-            name = _name(node)
-            if ", Jump to " in name and (days := parse_range(name)):
-                return days
-        return None
+        return _days_of([_name(node) for node in self.page.nodes()])
 
     def events(self) -> list[tuple[dict[str, Any], Any]]:
-        found = []
-        for node in self.page.nodes():
-            if _kind(node) != "Button":
-                continue
-            if str(node.AutomationId or "").startswith("selectedInterval"):
-                continue  # the chosen empty slot, not an event
-            if event := parse_event(_name(node)):
-                found.append((event, node))
-        return found
+        return _events_of([(_name(node), node) for node in self.page.nodes()])
 
     def settled(self) -> list[tuple[dict[str, Any], Any]]:
         """The events once the page has loaded: Outlook's own count and dates agree
@@ -424,14 +445,15 @@ class Calendar:
         before, same = "", 0
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            names = [_name(n) for n in self.page.nodes()]
+            named = [(_name(n), n) for n in self.page.nodes()]  # one walk: it is slow
+            names = [name for name, _n in named]
             says = next((m for n in names if (m := _LOADED.fullmatch(n))), None)
             loading = any(n.startswith("Loading your events") for n in names)
-            events = self.events()
+            events = _events_of(named)
             now = str((says and says[0], sorted(str(e) for e, _n in events)))
             same = same + 1 if now == before else 0
             before = now
-            if says and not loading and parse_range(says[2]) == self.range():
+            if says and not loading and parse_range(says[2]) == _days_of(names):
                 missing = int(says[1]) - len(events)
                 if same >= (1 if events and not missing else 4):
                     self.unread = max(0, missing)  # names that I can't read yet
@@ -474,7 +496,8 @@ class Calendar:
     def _turn(self, way: int) -> None:
         before = self.range()
         where = "next" if way > 0 else "previous"
-        _press(self.page, rf"Go to {where} .*", f"the {where} page")
+        # "week": the small month calendar at the side has such buttons too
+        _press(self.page, rf"Go to {where} week .*", f"the {where} page")
         if not _until(lambda: (now := self.range()) and now != before, 8):
             raise OutlookError("Outlook didn't turn the page.")
         self.steps += way
@@ -515,6 +538,7 @@ def session() -> Iterator[Calendar]:
     with _LOCK, _automation():
         windows = _main_windows()
         opened = not windows
+        front = _front()
         if opened:
             _launch()
             windows = _until(_main_windows, 60, every=0.5)
@@ -545,6 +569,8 @@ def session() -> Iterator[Calendar]:
                 _close(hwnd)
             elif was_minimized:
                 _minimize(hwnd)
+            time.sleep(0.3)  # the last press may still bring it forward
+            _give_back(front, hwnd)
 
 
 # -- reading the schedule -----------------------------------------------------------
@@ -704,9 +730,9 @@ def _discard(form: Page, before: set[int]) -> None:
         return
     try:
         _close(form.hwnd)
-        _until(lambda: not _title(form.hwnd) or _look(form, r"Discard.*|Don.t save"), 4)
-        if _title(form.hwnd):
-            _press(form, r"Discard.*|Don.t save", "the Discard button")
+        _until(lambda: not _title(form.hwnd) or _look(form, "OK"), 4)
+        if _title(form.hwnd):  # "Are you sure you want to discard this event?"
+            _press(form, "OK", "the OK button")
     except Exception:
         logger.warning("An event window stayed open", exc_info=True)
 
@@ -740,10 +766,21 @@ def _set_times(form: Page, day: date, start: str, end: str, check: bool = True) 
         form.fill(box, text)
         time.sleep(0.4)  # Outlook moves the other fields along
     want = f"{when} {start} - {end}"
+    if check:
+        _close_panel(form)
     if check and not _until(
         lambda: any(want in _name(n).replace("–", "-") for n in form.nodes()), 5
     ):
         raise OutlookError("Outlook didn't take the date or time.")
+
+
+def _close_panel(form: Page) -> None:
+    """Close the date panel, which hides the date line and Save while it is open."""
+    for _ in range(3):  # a month picker on top of it takes the first Escape
+        if not _look(form, "Start date", "ComboBox"):
+            return
+        form.escape()
+        _until(lambda: not _look(form, "Start date", "ComboBox"), 2)
 
 
 def _verified(calendar: Calendar, title: str, day: date, start: str) -> None:
@@ -798,6 +835,7 @@ def create(
             _set_times(form, start_date, start_time, end_time, check=not weekly)
             if weekly:
                 _set_repeat(form, weekdays, repeat_until, no_end_date)
+                _close_panel(form)
             if notes:
                 form.fill(_need(form, "Event body", "the notes field", "Edit"), notes)
             _save(form)
@@ -819,8 +857,27 @@ def _set_repeat(
         if _look(form, "Remove end date"):
             _press(form, "Remove end date", "“Remove end date”")
     elif until:
-        box = _need(form, "End date", "the end date field", "ComboBox")
-        form.fill(box, f"{until.month}/{until.day}/{until.year}")
+        _press(form, r"Occurs every .* until .*", "the repeat's end date")
+        _pick_month(form, until)
+        day = rf"{until.day}, {until:%B}, {until.year}"
+        _press(form, day, f"{until:%d %B %Y} in the month")
+        ends = rf"Occurs every .* until {until:%b} {until.day}, {until.year}"
+        if not _until(lambda: _look(form, ends), 5):
+            raise OutlookError("Outlook didn't take the end date.")
+
+
+def _pick_month(form: Page, want: date) -> None:
+    """Turn the open month picker to this month."""
+    head = r"([A-Z][a-z]+ \d{4}), select to change the month"
+    for _ in range(MAX_STEPS):
+        name = _name(_need(form, head, "the month picker"))
+        shown = datetime.strptime(name.split(",")[0], "%B %Y").date()
+        if shown == want.replace(day=1):
+            return
+        where = "next" if shown < want else "previous"
+        _press(form, rf"Go to {where} month .*", f"the {where} month")
+        _until(lambda n=name: not _look(form, re.escape(n)), 4)
+    raise OutlookError(f"{want:%d %B %Y} is too far away for me to pick.")
 
 
 def change(

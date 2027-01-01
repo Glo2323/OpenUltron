@@ -3,9 +3,11 @@
 import re
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
+from tests.desktop_fakes import fake_desktop_control
 from ultron.server import (
     assistant_tools,
     meeting_scheduler,
@@ -61,7 +63,7 @@ class Outlook:
         self.title = "Calendar - ME - Outlook" if open_ else ""
         self.minimized, self.log = False, []
         self.card = self.menu = self.dialog = self.form = None
-        self.guests = False
+        self.guests = self.sure = False
 
     def days(self):
         size = {"Work week": 4, "Week": 6, "Day": 0}[self.view]
@@ -92,6 +94,7 @@ class Outlook:
 
     def save(self):
         f, self.form = self.form, None
+        self.saved = f
         e = f["event"] or Event("", self.first)
         if not f["event"]:
             self.events.append(e)
@@ -108,6 +111,7 @@ class Outlook:
             Node(f"{span(first, last)}, Jump to a specific date or date range."),
             Node(f"Loaded {len(shown)} events in 5 selected calendars "
                  f"{span(first, last)}.", "Text"),
+            Node("Go to next month X", act=lambda: 1 / 0),  # at the side
             Node("Go to next week X", act=lambda: self.turn(step)),
             Node("Go to previous week X", act=lambda: self.turn(-step)),
             Node("New event", act=self.new),
@@ -132,12 +136,36 @@ class Outlook:
             return []
         d = f["Start date"]
         when = f"{d:%a} {d.month}/{d.day}/{d.year} {f['Start time']} - {f['End time']}"
-        out = [Node("Add title", "Edit"),
-               Node(when, act=lambda: f.update(open=True)),
-               Node("Send" if self.guests else "Save", act=self.save)]  # fmt: skip
-        if f["open"]:
+        if self.sure:
+            return [Node("OK", act=lambda: self.set(form=None, sure=False))]
+        if not f["open"]:
+            return [
+                Node("Add title", "Edit"),
+                Node("Series", "RadioButton", lambda: f.update(series=set())),
+                Node(when, act=lambda: f.update(open=True)),
+                Node("Send" if self.guests else "Save", act=self.save),
+            ]
+        out = [Node(n, "ComboBox") for n in ("Start date", "Start time", "End time")]
+        if "series" in f:
+
+            def flip(name):
+                f["series"] ^= {name}
+
+            for n in meeting_scheduler._DAY_NAMES:
+                out.append(Node(n, "ListItem", lambda n=n: flip(n), n in f["series"]))
+            until = f.get("until", date(2027, 6, 1))
+            line = f"Occurs every week until {until:%b} {until.day}, {until.year}"
+            out.append(Node(line, act=lambda: f.update(month=date(2027, 1, 1))))
+        if month := f.get("month"):
+            later = (month + timedelta(days=31)).replace(day=1)
+            pick = f.update
             out += [
-                Node(n, "ComboBox") for n in ("Start date", "Start time", "End time")
+                Node(f"{month:%B %Y}, select to change the month"),
+                Node("Go to next month X", act=lambda: pick(month=later)),
+                Node(
+                    f"18, {month:%B}, {month.year}",
+                    act=lambda: pick(until=month.replace(day=18), month=None),
+                ),
             ]
         return out
 
@@ -166,6 +194,9 @@ class Page:
         return node.on
 
     def escape(self):
+        if self.hwnd == 2:
+            self.app.form.update(open=False)
+            return
         self.app.card = self.app.menu = None
 
 
@@ -181,7 +212,7 @@ def outlook(monkeypatch):
 
         def close(hwnd):
             app.log.append(f"close {hwnd}")
-            app.set(**({"title": ""} if hwnd == 1 else {"form": None}))
+            app.set(**({"title": ""} if hwnd == 1 else {"sure": True}))
 
         def launch():
             app.log.append("open")
@@ -195,6 +226,8 @@ def outlook(monkeypatch):
             "_show_quietly": lambda h: app.log.append("show"),
             "_minimize": lambda h: app.log.append("minimize"),
             "_close": close,
+            "_front": lambda: 9,
+            "_give_back": lambda *a: None,
             "_launch": launch,
         }.items():
             monkeypatch.setattr(outlook_calendar, name, fake)
@@ -360,3 +393,22 @@ def test_schedule_questions_dont_read_the_screen(outlook, monkeypatch):
     monkeypatch.setattr(ultron_brain, "_run_tool", lambda *a: asked.append(a) or "")
     assert ultron_brain._prefetch("c", "what's my next meeting?") is None
     assert not asked
+
+
+def test_a_weekly_meeting_gets_its_days_and_its_end(outlook):
+    app = outlook()
+    ask = {"title": "Class", "date": "2027-01-05", "start": "9:00", "repeat": "weekly",
+           "repeat_days": ["TU", "TH"], "repeat_until": "2027-03-18"}  # fmt: skip
+    assert "Tuesday, Thursday" in meeting_scheduler.run("schedule_meeting", ask, "")
+    assert app.saved["series"] == {"Tuesday", "Thursday"}
+    assert app.saved["until"] == date(2027, 3, 18)
+
+
+def test_the_keyboard_goes_back_to_the_user(monkeypatch):
+    focused = []
+    fake_desktop_control(monkeypatch, SimpleNamespace(focus=focused.append))
+    monkeypatch.setattr(outlook_calendar, "_minimized", lambda h: False)
+    for now, count in ((9, 0), (1, 1)):  # the user's own window, then Outlook
+        monkeypatch.setattr(outlook_calendar, "_front", lambda now=now: now)
+        outlook_calendar._give_back(9, 1)
+        assert len(focused) == count
