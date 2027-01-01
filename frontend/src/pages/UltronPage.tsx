@@ -14,7 +14,7 @@ import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusa
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
 import { SupportBill } from '../components/SupportBill';
 import { billDue, billShown, loadBill, type Bill } from '../lib/supportStats';
-import { firstClause, oneAtATime, onlyEnglish, pauseFor, ringSlice, sttLanguage, toWav16k, voiceHeard, type Ring } from '../lib/utterance';
+import { firstClause, nextFloor, oneAtATime, onlyEnglish, pauseFor, ringSlice, sttLanguage, toWav16k, voiceHeard, type Ring } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { addLines, statusWord, withPast, type Line, type ServerLine, type Work } from '../lib/transcript';
 import { useSupporter } from '../lib/early';
@@ -688,7 +688,7 @@ export function UltronPage() {
   const earsOnRef = useRef(false); // the local ears are waiting for a sentence
   const draftRef = useRef<Draft | null>(null); // the sentence so far, written down during the pause
   const draftsRef = useRef(oneAtATime()); // a dropped draft still runs to its end on the server
-  const vadRef = useRef({ floor: 0.01, room: 0.01, aboveSince: 0, belowSince: 0, loudAt: 0, speech: false, speechStart: 0, speechFrom: 0, earsAt: 0, peak: 0 });
+  const vadRef = useRef({ floor: 0.01, floorAt: 0, room: 0.01, aboveSince: 0, belowSince: 0, loudAt: 0, speech: false, speechStart: 0, speechFrom: 0, earsAt: 0, peak: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
   // Phone: the prompt the PC is working on. cut: give up its stream, not the work.
@@ -1956,7 +1956,8 @@ export function UltronPage() {
         v.peak = Math.max(v.peak, micLevel);
         const heard = voiceHeard(micLevel, THRESHOLDS[settingsRef.current.sensitivity - 1] ?? 0.018, v, t);
         const room = v.floor;
-        if (!v.speech) v.floor = v.floor * 0.98 + Math.min(micLevel, 0.05) * 0.02;
+        if (!v.speech) v.floor = nextFloor(v.floor, micLevel, t - v.floorAt, heard !== '');
+        v.floorAt = t;
         if (heard) {
           if (heard === 'clear') v.loudAt = t;
           v.belowSince = 0;

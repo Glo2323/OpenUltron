@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { finishedPauseMs, firstClause, onlyEnglish, oneAtATime, pauseFor, ringSlice, soundsFinished, stopsMidway, sttLanguage, toWav16k, voiceHeard, type Ring } from './utterance';
+import { finishedPauseMs, firstClause, nextFloor, onlyEnglish, oneAtATime, pauseFor, ringSlice, soundsFinished, stopsMidway, sttLanguage, toWav16k, voiceHeard, type Ring } from './utterance';
 
 const ring = (size: number, written: number): Ring => {
   const r: Ring = { buf: new Float32Array(size), pos: written, rate: 16000, stop: () => undefined };
@@ -116,5 +116,21 @@ describe('voiceHeard', () => {
     const noisy = { ...quiet, floor: 0.03, room: 0.03 };
     expect(voiceHeard(0.03, 0.018, noisy, 1200)).toBe('');
     expect(voiceHeard(0.06, 0.018, noisy, 1200)).toBe('soft');
+  });
+});
+
+describe('nextFloor', () => {
+  const after = (hz: number, level: number, voice: boolean, ms = 1000) => {
+    let floor = 0.01;
+    for (let t = 0; t < ms; t += 1000 / hz) floor = nextFloor(floor, level, 1000 / hz, voice);
+    return floor;
+  };
+  it('learns the room equally fast on every screen', () => {
+    expect(after(60, 0.002, false)).toBeCloseTo(after(180, 0.002, false), 4);
+    expect(after(60, 0.002, false)).toBeLessThan(0.005);
+  });
+  it('does not take the start of a sentence for noise', () => {
+    expect(after(180, 0.08, true, 300) * 3).toBeLessThan(0.04); // well under the voice itself
+    expect(after(180, 0.08, true, 20000)).toBeGreaterThan(0.03); // steady noise is learned in the end
   });
 });

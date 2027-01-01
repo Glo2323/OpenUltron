@@ -91,6 +91,12 @@ export function pauseFor(pauseMs: number, draft: { text?: string } | null): numb
   return soundsFinished(draft.text) ? finishedPauseMs(pauseMs) : pauseMs;
 }
 
+/** The room's noise, followed in time and not in frames: a 180 Hz screen learned it three
+ *  times as fast. A level that may be a voice counts ten times less, or the first syllables
+ *  of a sentence raise the limit that the sentence has to pass. */
+export const nextFloor = (floor: number, level: number, ms: number, voice: boolean): number =>
+  floor + (Math.min(level, 0.05) - floor) * (1 - 0.98 ** ((Math.min(Math.max(ms, 0), 100) * 60) / 1000 / (voice ? 10 : 1)));
+
 const SOFT_MS = 1500;
 
 /** Is the voice still there? Starting needs a clear voice, but the last words of a sentence
