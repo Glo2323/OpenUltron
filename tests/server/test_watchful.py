@@ -4,10 +4,11 @@ import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from tests.projects.conftest import app, db, home, until, work  # noqa: F401
-from ultron.projects import assign, commands, notify, registry
+from ultron.projects import assign, commands, monitor, notify, registry
 from ultron.server import assistant_tools, news, ultron_brain, watchful
 
 NOW = datetime(2027, 1, 4, 14, 0, tzinfo=timezone.utc)
@@ -86,6 +87,21 @@ def test_an_app_that_goes_down_is_noticed(app, db):  # noqa: F811
     watchful.apps(db)
     assert len(texts()) == 1 and "no longer answers" in texts()[0]
     commands.stop(db.get("runs", run["id"]), db)
+
+
+def test_an_app_that_ended_with_ultron_is_told_once_and_calmly(app, db):  # noqa: F811
+    project = registry.register(app)
+    run = commands.start([sys.executable, "-c", "import time; time.sleep(60)"], app,
+                         project_id=project["id"], kind="dev", timeout=0)  # fmt: skip
+    run = until(lambda: db.get("runs", run["id"])["pid"] and db.get("runs", run["id"]))
+    db.meta(f"app-up:{run['id']}", "3000")
+    psutil.Process(run["supervisor_pid"]).kill()
+    until(lambda: commands.refresh(run, db)["state"] == commands.LOST)
+    watchful.apps(db)
+    monitor.Monitor(db).runs()
+    watchful.apps(db)
+    assert len(notify.recent(20)) == 1 and "isn't running any more" in texts()[0]
+    assert "find the error" not in texts()[0]
 
 
 def test_an_app_the_user_stopped_is_no_news(app, db):  # noqa: F811

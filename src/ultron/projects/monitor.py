@@ -176,8 +176,11 @@ class Monitor:
                 run["note"].startswith(("for d_", "for a_"))
                 or run["state"] == commands.STOPPED
                 or run["kind"] == "demo"
+                or (run["kind"] == "dev" and run["state"] == commands.LOST)
             ):
-                continue  # part of an agent's task, ended by the user, or a demo
+                # Part of an agent's task, ended by the user, a demo, or an app that
+                # ended together with Ultron: watchful.apps says that once.
+                continue
             passed = run["state"] == commands.PASSED
             what = " ".join([commands.program(run["argv"]), *run["argv"][1:]])[:80]
             kind = "command_ended"

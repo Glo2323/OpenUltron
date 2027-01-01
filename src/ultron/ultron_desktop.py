@@ -370,7 +370,30 @@ def ensure_services() -> list[str]:
     return problems
 
 
-def stop_server() -> None:
+# Work that Ultron's server started to outlive it: the supervisor of a command, such as
+# a project's app, and the worker of a coding agent.
+_OUTLIVES = ("ultron.projects.supervisor", "ultron.autonomy.project_worker")
+
+
+def _below(process, keep_work: bool) -> list:
+    """What *process* started. With *keep_work* without the work that outlives a
+    restart and everything that work started."""
+    import psutil
+
+    found = process.children(recursive=True)
+    if not keep_work:
+        return found
+    kept: set[int] = set()
+    for child in found:
+        try:
+            if any(name in child.cmdline() for name in _OUTLIVES):
+                kept |= {child.pid, *(c.pid for c in child.children(recursive=True))}
+        except psutil.Error:
+            continue
+    return [c for c in found if c.pid not in kept]
+
+
+def stop_server(keep_work: bool = False) -> None:
     """Stop Ultron's own server on its port (to load new code), whoever started it."""
     import psutil
 
@@ -380,22 +403,23 @@ def stop_server() -> None:
             try:
                 proc = psutil.Process(c.pid)
                 if "ultron.cli" in " ".join(proc.cmdline()):  # never another app's
+                    below = _below(proc, keep_work)  # e.g. a self-dev agent
                     for parent in proc.parents():  # the venv launcher above it
                         if "ultron.cli" in " ".join(parent.cmdline()):
                             parent.terminate()
-                    for child in proc.children(recursive=True):  # e.g. a self-dev agent
+                    for child in below:
                         child.terminate()
                     proc.terminate()
             except psutil.Error:
                 pass
 
 
-def stop_services() -> None:
+def stop_services(keep_work: bool = False) -> None:
     import psutil
 
     for p in _CHILDREN:
         try:
-            for c in psutil.Process(p.pid).children(recursive=True):
+            for c in _below(psutil.Process(p.pid), keep_work):
                 c.terminate()
             p.terminate()
         except psutil.Error:
@@ -1626,13 +1650,14 @@ class UltronApp:
     def _restart(self) -> None:
         """Finish speaking, stop the services this app started, and exit: the watchdog
         starts a fresh copy, which starts the server again on the current code.
+        The user's apps and the coding agents go on meanwhile.
         ponytail: a server this app didn't start keeps running its old code."""
         end = time.time() + 15
         while self.mouth.speaking and time.time() < end:
             time.sleep(0.2)
         log.info("Restarting on request")
-        stop_services()
-        stop_server()
+        stop_services(keep_work=True)
+        stop_server(keep_work=True)
         os._exit(3)  # nonzero: the watchdog restarts us
 
     # -- updates --
