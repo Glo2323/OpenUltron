@@ -281,7 +281,7 @@ def test_false_working_claim_is_replaced_when_no_live_worker_exists(
     )
     assert "I'm working on the project" not in output
     assert "not working on an active project" in output
-    assert "no project worker is verifiably running" in output
+    assert "nothing of mine is running" in output
 
 
 def test_truthful_working_claim_is_kept_when_a_verified_worker_is_live(

@@ -8,6 +8,7 @@ import pytest
 from tests.projects.test_elsewhere import job, note  # noqa: F401
 from tests.projects.test_monitor import project  # noqa: F401
 from ultron.autonomy import progress_reporter
+from ultron.projects import registry
 from ultron.server import learning_memory, self_dev, ultron_brain
 
 OLD = {"state": "COMPLETED", "project": {"id": "prj1"}, "message": "An old job."}
@@ -48,6 +49,16 @@ def test_a_named_project_is_reported_alone(note, project):  # noqa: F811
     assert "calc" in answer and "Fix the window" not in answer
     answer = ultron_brain._instant("t", "What's the status on the open ultron project?")
     assert "Fix the window" in answer and "calc" not in answer
+
+
+def test_no_project_goes_missing(note, project, tmp_path):  # noqa: F811
+    note(job())
+    names = [f"thing{i}" for i in range(14)]
+    for name in names:
+        registry.create(name)
+    answer = ultron_brain._instant("t", "give me a status report on all my projects")
+    told = sum(bool(re.search(rf"\b{n}\b", answer)) for n in [*names, "calc"])
+    assert told == 12 and "and 3 more" in answer
 
 
 @pytest.mark.parametrize(

@@ -261,8 +261,11 @@ def _text(args: dict[str, Any], key: str) -> str:
 def _list_words(found: list[dict[str, Any]]) -> str:
     if not found:
         return "There are none."
+    # Those without any work are only named, so that none goes missing in a long list.
+    untouched = [p for p in found if p["state"] == delegate.NOT_STARTED and not p["test"]]
+    worked = [p for p in found if p not in untouched]
     lines = []
-    for p in found[:12]:
+    for p in worked[:12]:
         line = f"{p['name']}: {p['state'].lower()}"
         if p["open_tasks"]:
             line += f", {p['open_tasks']} open task(s)"
@@ -270,6 +273,12 @@ def _list_words(found: list[dict[str, Any]]) -> str:
         if test and test["state"] == commands.FAILED:
             line += ", tests failed"
         lines.append(f"{line}, last active {status.ago(p['last_activity'])}")
+    if len(worked) > 12:
+        lines.append(f"{len(worked) - 12} more have work too")
+    if untouched:
+        names = ", ".join(p["name"] for p in untouched[:12])
+        more = f" and {len(untouched) - 12} more" if len(untouched) > 12 else ""
+        lines.append(f"I haven't worked on {names}{more} yet")
     return ". ".join(lines) + "."
 
 
@@ -418,7 +427,7 @@ def _status_there(name: str, agent: str) -> Any:
         return None
     try:
         # With no name every project counts, not only the one last touched here.
-        found = [registry.find(name)] if name else registry.projects()[:4]
+        found = [registry.find(name)] if name else registry.projects()
     except ValueError:
         found = []
     if len(found) > 1:

@@ -56,10 +56,7 @@ NAMES = {"project_control"}
 def _status_text() -> str:
     items = active_projects_snapshot()
     if not items:
-        return (
-            "No active project is running right now; no project worker is "
-            "verified alive."
-        )
+        return "I'm not working on any project right now."
     lines = []
     for item in items:
         pid = item.get("worker_pid")

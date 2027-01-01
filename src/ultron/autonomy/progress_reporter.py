@@ -381,7 +381,7 @@ class ProgressReporter:
         if state == ExecutionState.COMPLETED:
             if not total:
                 return f"{job} is done."
-            return f"{job} is done, and its checks passed."
+            return f"{job} is done."
         if state == ExecutionState.UNKNOWN:
             unsure = f"I can't confirm how the job “{objective}” stands."
             if unknown := first(TaskState.UNKNOWN):

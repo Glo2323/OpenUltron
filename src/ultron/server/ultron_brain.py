@@ -2169,8 +2169,8 @@ def _active_work_status(m: re.Match[str]) -> str:
         items = []
     if not items:
         return (
-            "I'm not working on any project right now; no active project worker "
-            "is verified alive."
+            "I'm not working on any project right now. Ask me for a status report "
+            "to hear how each one stands."
         )
     return " ".join(str(item.get("message") or "") for item in items)
 
@@ -2255,8 +2255,7 @@ def _work_claim_replacement(include_generic: bool = False) -> str | None:
         details = " ".join(str(item.get("message") or "") for item in items)
         return f"I'm not working on an active project right now. {details}"
     return (
-        "I'm not working on an active project right now; no project worker is "
-        "verifiably running."
+        "I'm not working on an active project right now: nothing of mine is running."
     )
 
 
