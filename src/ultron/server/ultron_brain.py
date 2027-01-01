@@ -444,7 +444,7 @@ TOOLS = [
                     "location": {
                         "type": "string",
                         "description": (
-                            "City, region or country, e.g. Hyderabad or Kerala. Omit "
+                            "City, region or country that the user named. Omit "
                             "for the home city the user saved (or ULTRON_HOME_CITY); "
                             "if there is none the tool asks which city."
                         ),

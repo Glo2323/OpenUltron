@@ -47,6 +47,8 @@ def brief(monkeypatch, **args):
         "You got my location wrong, I live in Dallas",
         "change my city to Dallas",
         "Ultron, remember that I live in Dallas",
+        "morning brief was nice but my location is wrong I'm in Dallas",
+        "You have the wrong city again. I’m in Dallas.",
     ],
 )
 def test_a_correction_counts_from_then_on(monkeypatch, said):
@@ -69,6 +71,9 @@ def test_a_correction_counts_from_then_on(monkeypatch, said):
         "I live in Nowhereville",
         "I'm in Dallas this week",
         "what's the weather in Dallas",
+        "my location is wrong, I'm in a meeting",
+        "the weather was wrong yesterday. My parents said it is in Dallas",
+        "my location is wrong, I'm in Dallas so give me the brief again",
     ],
 )
 def test_other_sentences_change_nothing(said):
@@ -91,6 +96,13 @@ def test_a_model_saves_only_what_the_user_named():
     assert home_city.get() == ""
     told = run("set_home_city", {"city": "Garland, Texas"}, "it's garland texas buddy")
     assert "Garland, Texas" in told and home_city.get() == PLACES["garland, texas"]
+
+
+def test_no_tool_text_has_a_city_to_copy():
+    """With none saved, a model told the weather of the example city."""
+    weather = [t for t in ultron_brain.TOOLS if "weather" in t["function"]["name"]]
+    texts = json.dumps([weather, assistant_tools.TOOLS])
+    assert "Hyderabad" not in texts and "Kerala" not in texts
 
 
 def test_forgetting_it(monkeypatch):

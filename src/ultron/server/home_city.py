@@ -37,6 +37,16 @@ _SAID = [
         _IM + r" (?:actually )?(?:located|based) in " + _PLACE,
     )
 ]  # fmt: skip
+# The same inside a longer sentence, if that says what is wrong: "the brief was nice but
+# my location is wrong I'm in Dallas Texas". It must end with the place.
+_WRONG = re.compile(
+    r"\b(?:(?:my|the|your) (?:city|location|place|weather) (?:is|was) "
+    r"(?:\w+ )?(?:wrong|incorrect|not right)|wrong (?:city|location|place))\b"
+    r".{0,30}?\b(?:" + _IM + r"|i live) in (?P<place>[^.,;:!?]{2,60}"
+    r"(?:, ?[^.,;:!?]{2,30})?)\W*$",
+    re.I,
+)
+_MORE = re.compile(r"\b(?:and|but|so|or|not|then|please|now|because)\b", re.I)
 _NO_PLACE = re.compile(r"(?:an?|the|my|our|your|this|that|fear|wrong|right)\b", re.I)
 _LIVES = re.compile(
     r"\W*(?:remember )?(?:that )?(?:(?:i|the user|user|they) (?:currently |now )?"
@@ -57,6 +67,14 @@ def heard(text: str) -> str:
                 return ""
             if not _NO_PLACE.match(place) and len(place.split()) <= 6:
                 return place
+    found = _WRONG.search(text.strip())
+    if found:
+        place = found["place"].strip()
+        # More words than a place: another request, which the model has to read.
+        if not (
+            _NO_PLACE.match(place) or _MORE.search(place) or len(place.split()) > 5
+        ):
+            return place
     return ""
 
 
