@@ -104,6 +104,8 @@ def test_says_why_it_cannot(show):
         ("give me a live demo", True),
         ("show me calc running", True),
         ("give me a demo of the new iPhone", False),
+        ("present me a demo of calc", True),
+        ("present the news", False),
         ("show me the news live", False),
     ],
 )
@@ -152,6 +154,18 @@ def test_it_tells_what_the_readme_says(tmp_path):
     assert can == ["Checks every minute", "Sends mail"]
 
 
+def test_a_long_point_ends_at_a_word(tmp_path):
+    (tmp_path / "README.md").write_text(f"## API\n\n- `GET`, `POST` {'word ' * 40}\n")
+    [point] = demo.about(tmp_path)[1]
+    assert point.startswith("GET, POST word") and point.endswith("word…")
+
+
+def test_an_error_names_its_problems():
+    assert demo._why('{"status": "bad", "problems": ["no_worker", "x"]}') == (
+        "no_worker, x"
+    )
+
+
 def test_pages_only_the_readme_names(tmp_path):
     (tmp_path / "README.md").write_text(
         "- `GET /ops`: page\n- GET /users/:id\n- POST /monitors\n- GET /logout\n"
@@ -165,7 +179,7 @@ def test_pages_only_the_readme_names(tmp_path):
 def waiting(show, app, project, db, monkeypatch):  # noqa: F811
     """Finished work on a branch: a new page, a sign-in and a database."""
     start, opened, _ = show
-    (app / ".env.example").write_text("DATABASE_URL=postgres://a:b@h/x\nOPS_TOKEN=\n")
+    (app / ".env.example").write_text("DATABASE_URL=postgres://a:b@h/x\n# OPS_TOKEN=\n")
     git(app, "add", "-A")
     git(app, "commit", "-qm", "the app")
     (app / ".env").write_text("DATABASE_URL=postgres://me:hunter2@localhost/mine\n")
@@ -238,7 +252,7 @@ def test_finished_work_is_shown_before_the_merge(waiting, app, project, db):  # 
     told = project_tools.run("projects", {"action": "stop_demo"}, "stop the demo")
     assert "closed" in str(told) and not copy.exists() and not preview._open(db)
     assert not commands.live_runs(db)
-    assert ("rm", "-f", entry["container"]) in asked
+    assert ("rm", "-f", "-v", entry["container"]) in asked
 
 
 def test_the_current_version_on_request(waiting, db):
@@ -271,6 +285,8 @@ def test_a_demo_that_ended_is_cleaned_up(waiting, db):
     [
         "give me a live demo of the changes and how they work",
         "demo the new version",
+        "present to me a live demo of the changes and how they work",
+        "i want to see a demo of the changes",
         "show me a demo of the new work in calc",
     ],
 )

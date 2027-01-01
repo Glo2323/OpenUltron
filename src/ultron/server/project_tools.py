@@ -1330,6 +1330,10 @@ def execute(action: str, args: dict[str, Any]) -> Any:
 _AGENT = r"(?P<agent>claude|opencode|open code)"
 _NAMED = r"(?:the |my )?(?P<project>[\w .\-]{1,40}?)"
 _END = r"(?: please| now| right now)?[.!?]?"
+_SHOW = (
+    r"(?:(?:give|show|present)(?: to)? me |let'?s see |do |start |run |present |"
+    r"i(?: want|'?d like| would like|'?d love) (?:to see )?)?"
+)
 _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
     (r"(?:emergency stop|(?:stop|halt|cancel|kill) (?:everything|all (?:the |your )?"
      r"(?:tasks|agents|work|automation)))", "ultron_safety", {"action": "stop_everything"}),
@@ -1367,7 +1371,7 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
      {"action": "running"}),
     (r"is (?:my |the )(?:app|application|site|dev server) (?:still )?running", "projects",
      {"action": "running"}),
-    (r"(?:(?:give|show) me |let'?s see |do |start |run )?(?:a |the )?(?:live |quick |full )*demo"
+    (rf"{_SHOW}(?:a |the )?(?:live |quick |full )*demo"
      r" (?:of|for) (?:the |your |my )?(?:new |current |old |finished |latest |last )*"
      r"(?:changes|version|work|features?)(?: (?:of|in|for|on) (?:the |my )?"
      r"(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?(?: and how (?:they|it) works?)?|"
@@ -1375,7 +1379,7 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
      r"(?: (?:live|running|working|in action))?", "projects", {"action": "demo"}),
     (r"(?:stop|close|end|quit) (?:the |this |that )?(?:live )*demo", "projects",
      {"action": "stop_demo"}),
-    (r"(?:(?:give|show) me |let'?s see |do |start |run )?(?:a |the )?(?:live |quick |full )*demo"
+    (rf"{_SHOW}(?:a |the )?(?:live |quick |full )*demo"
      r"(?: (?:of|for) (?:the |my )?(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?"
      r"(?:,? (?:and |while |by )?(?:explain|show|tell|walk|go|with|includ)\w*\b.{0,200})?",
      "projects", {"action": "demo"}),

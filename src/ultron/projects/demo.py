@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import textwrap
 import time
 import urllib.error
 import urllib.request
@@ -137,8 +138,14 @@ def _why(text: str) -> str:
         return ""
     while isinstance(data, dict):
         data = next(
-            (data[k] for k in ("message", "error", "detail") if data.get(k)), ""
-        )
+            (
+                data[k] for k in ("message", "error", "detail", "problems")
+                if data.get(k)
+            ),
+            "",
+        )  # fmt: skip
+    if isinstance(data, list) and all(isinstance(x, str) for x in data):
+        data = ", ".join(data)
     return " ".join(data.split())[:120].rstrip(".") if isinstance(data, str) else ""
 
 
@@ -148,6 +155,12 @@ def _ports(project: dict[str, Any], store: ProjectStore) -> list[int]:
         if run["kind"] == "dev":
             found |= set(assign.ports_of(run))
     return sorted(found)
+
+
+def _host(port: int) -> str:
+    """Where to ask it. Windows needs two seconds to give up on the other one, for
+    every page."""
+    return "127.0.0.1" if _get(f"http://127.0.0.1:{port}/")[0] else "localhost"
 
 
 def _speaks(ports: list[int]) -> list[int]:
@@ -193,7 +206,8 @@ def about(folder: Path) -> tuple[str, list[str]]:
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
 
     def plain(line: str) -> str:
-        return " ".join(re.sub(r"[*`_|]+", " ", line).split())
+        text = " ".join(re.sub(r"[*`_|]+", " ", line).split())
+        return re.sub(r" (?=[,.;:])", "", text)
 
     what, can, wanted = "", [], False
     for block in re.split(r"\n\s*\n|\n(?=#)|(?<=\n)(?=\s*[-*] )", text):
@@ -204,7 +218,8 @@ def about(folder: Path) -> tuple[str, list[str]]:
             block = block.strip()
         if point := re.match(r"[-*] +(.+)", block, re.S):
             if wanted and len(can) < 8:
-                can.append(plain(point[1])[:140].rstrip(". "))
+                point = plain(point[1]).rstrip(". ")
+                can.append(textwrap.shorten(point, 140, placeholder="…"))
         elif block and not what and block[0].isalnum():
             what = plain(block)[:300]
     return what, can
@@ -227,7 +242,10 @@ def _whats_new(
         )
         + ". Your own version and your data aren't touched."
     ]
-    steps = [s["title"].rstrip(".") for s in job["steps"] if s["state"] == "done"]
+    steps = [
+        s["title"].rstrip(".") for s in job["steps"]
+        if s["state"] == "done" and not s["title"].startswith("Repair ")
+    ]  # fmt: skip
     if steps:
         more = f"; and {len(steps) - 10} more" if len(steps) > 10 else ""
         said.append(
@@ -278,11 +296,13 @@ def show(
     off: list[str] = []
     pages = pages_of(folder)
     for port in ports[:3]:
+        host = _host(port)
         for page in pages:
-            code, kind, text = _get(f"http://localhost:{port}{page}")
+            code, kind, text = _get(f"http://{host}:{port}{page}")
             if code in (401, 403) and new and new["code"]:
-                again = _get(f"http://localhost:{port}{page}", new["code"])
-                code, kind, text = again if again[0] == 200 else (code, kind, text)
+                again = _get(f"http://{host}:{port}{page}", new["code"])
+                if again[0] not in (0, 401, 403):
+                    code, kind, text = again
             address = f"http://localhost:{port}{page}"
             if 200 <= code < 300 and kind:
                 seen.append((address, kind, _says(kind, text)))

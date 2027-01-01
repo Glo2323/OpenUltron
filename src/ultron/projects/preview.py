@@ -33,6 +33,7 @@ _OWN_CODE = re.compile(
 )
 _POSTGRES_NAMES = re.compile(r"(?:PG|POSTGRES_|DB_|DATABASE_)HOST")
 _OTHER_STORES = ("mysql", "mariadb", "mongodb", "redis", "rediss", "amqp", "mssql")
+_OFFERED = re.compile(r"^#[ \t]*([A-Z][A-Z0-9_]*)=", re.M)
 _LOCK = threading.Lock()
 
 
@@ -84,7 +85,12 @@ def _settings(project: Path, copy: Path) -> tuple[dict[str, str], list[str], boo
             f"It needs {', '.join(other)}, and I can only make an empty PostgreSQL "
             "database for a demo."
         )
-    codes = {name: CODE for name in named if _OWN_CODE.fullmatch(name)}
+    # A sign-in the app can do without is often only a comment in the sample.
+    optional: list[str] = []
+    if path := secrets.sample(copy):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        optional = _OFFERED.findall(text)
+    codes = {name: CODE for name in [*named, *optional] if _OWN_CODE.fullmatch(name)}
     needs = bool(addresses) or any(_POSTGRES_NAMES.fullmatch(n) for n in named)
     return codes, addresses, needs
 
@@ -218,7 +224,9 @@ def close(entry: dict[str, Any], store: ProjectStore | None = None) -> None:
     folder = Path(entry["folder"]) if entry["folder"] else None
     if entry["container"]:
         try:
-            _docker(Path.home(), "rm", "-f", entry["container"], timeout=30)
+            _docker(
+                Path.home(), "rm", "-f", "-v", entry["container"], timeout=30
+            )  # with the volume its image makes
         except PreviewError:
             logger.info("The demo's database ends by itself", exc_info=True)
     if folder is not None:
