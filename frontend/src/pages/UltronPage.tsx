@@ -1984,7 +1984,9 @@ export function UltronPage() {
           const quiet = v.belowSince ? t - v.belowSince : 0;
           if (quiet > DRAFT_MS && isSynced() && !draftRef.current && !draftsRef.current.busy()) draftRef.current = transcribe();
           const done = quiet > pauseFor(pauseMs, draftRef.current);
-          if (done || t - v.speechStart > MAX_UTTERANCE_MS) void finishUtterance();
+          const tooLong = t - v.speechStart > MAX_UTTERANCE_MS;
+          if (tooLong) v.floor = Math.min(micLevel, 0.05); // steady noise, most likely: learn it at once
+          if (done || tooLong) void finishUtterance();
         } else if (v.peak === 0 && t - v.earsAt > SILENT_MS && onWebPhone()) {
           stopMicRef.current(); // even a quiet room is not exactly zero
           say({ role: 'system', text: SILENT });

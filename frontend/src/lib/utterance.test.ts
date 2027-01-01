@@ -86,10 +86,10 @@ it('never runs two drafts at once', async () => {
 });
 
 describe('a sentence that stops in the middle', () => {
-  it.each(['you should be able to ask Claude for a status of', 'I told you to give me the l-', 'So I was...'])('is one: %s', (t) =>
+  it.each(['you should be able to ask Claude for a status of', 'I told you to give me the l-', 'So I was...', 'ask Claude for a status of.', 'What is the'])('is one: %s', (t) =>
     expect(stopsMidway(t)).toBe(true),
   );
-  it.each(['Turn it on.', 'What is it for?', 'give me a status report', ''])('is none: %s', (t) => expect(stopsMidway(t)).toBe(false));
+  it.each(['Turn it on.', 'What is it for?', 'Mach das Licht an.', 'give me a status report', ''])('is none: %s', (t) => expect(stopsMidway(t)).toBe(false));
 
   it('gets more time, and a whole one no more than before', () => {
     expect(pauseFor(1600, { text: 'ask Claude for a status of' })).toBe(2800);

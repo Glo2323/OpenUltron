@@ -73,11 +73,14 @@ export function soundsFinished(text: string): boolean {
   return /[.!?…।。！？؟۔]["”'’»」]?$/.test(t) && !/(\.\.\.|…)["”'’»」]?$/.test(t) && !UNFINISHED.test(t);
 }
 
+/** English words that hardly ever end a sentence. Whisper writes a full stop behind them too. */
+const NEVER_LAST = /\b(?:a|the|my|your|of|and|because)[.…]*$/i;
+
 /** Does this stop in the middle ("a status of", "give me the l-")? With a full stop behind
  *  it, as in "Turn it on.", it may well be a whole sentence. */
 export function stopsMidway(text: string): boolean {
   const t = text.trim();
-  return /[\p{L}\p{M}]-$|(\.\.\.|…)$/u.test(t) || (UNFINISHED.test(t) && !/[.!?।。！？؟۔]["”'’»」]?$/.test(t));
+  return NEVER_LAST.test(t) || /[\p{L}\p{M}]-$|(\.\.\.|…)$/u.test(t) || (UNFINISHED.test(t) && !/[.!?।。！？؟۔]["”'’»」]?$/.test(t));
 }
 
 const MIDWAY_MS = 1200;
