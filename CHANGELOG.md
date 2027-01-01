@@ -43,6 +43,10 @@ is too. When one can't work, the other stands in.
 its own port and with an empty database of its own, and tells what was done. Your version
 and your data aren't touched.
 
+**A restart of Ultron no longer ends your apps.** "Ultron, restart" used to stop the apps
+he had started for you and agents in the middle of a task, and then reported that an app
+"lost its supervisor". They now keep running. Quitting Ultron still ends them.
+
 **Work by coding agents is no longer thrown away.** Their copies are in Ultron's private
 folder, and a safety check took every changed file for a secret, so he said that no file
 was changed. A managed job now also tries another way after a failed step, goes on in

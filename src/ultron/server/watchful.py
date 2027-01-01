@@ -166,6 +166,15 @@ def apps(store: ProjectStore | None = None) -> None:
             continue
         project = store.get("projects", run["project_id"])
         name = project["name"] if project else "An app"
+        if run["state"] == commands.LOST:
+            notify.alert(
+                "heads_up", f"{name} isn't running",
+                f"{name} isn't running any more. It ended without an error of its own, "
+                "most likely when Ultron or your PC was closed. Ask me to start it "
+                "when you need it.",
+                project_id=run["project_id"], dedupe=f"{run['id']}:down", store=store,
+            )  # fmt: skip
+            continue
         notify.alert(
             "heads_up", f"{name} went down",
             f"{name} no longer answers on port {known.removeprefix('gone:')}. Say find "
