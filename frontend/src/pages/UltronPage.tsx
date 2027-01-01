@@ -14,7 +14,7 @@ import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusa
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
 import { SupportBill } from '../components/SupportBill';
 import { billDue, billShown, loadBill, type Bill } from '../lib/supportStats';
-import { finishedPauseMs, firstClause, oneAtATime, onlyEnglish, ringSlice, soundsFinished, sttLanguage, toWav16k, type Ring } from '../lib/utterance';
+import { evenFor, firstClause, nextFloor, oneAtATime, onlyEnglish, pauseFor, ringSlice, sttLanguage, toWav16k, voiceHeard, type Ring } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { addLines, statusWord, withPast, type Line, type ServerLine, type Work } from '../lib/transcript';
 import { useSupporter } from '../lib/early';
@@ -130,6 +130,7 @@ const DEFAULTS: Settings = {
 const LOCAL_MODEL = 'qwen3.5:2b';
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
+const STEADY_MS = 2000; // as loud as a voice and even for this long: a fan or a car
 const DRAFT_MS = 300; // this quiet: start writing the sentence down
 const PRE_ROLL_S = 0.5; // audio kept from before the voice was noticed
 const RING_S = MAX_UTTERANCE_MS / 1000 + 2;
@@ -142,8 +143,8 @@ const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
-/** A sentence being written down; `finished` once it reads like a whole one. */
-type Draft = { finished: boolean; heard: Promise<{ said: string; ignored: boolean; owner: Verdict }> };
+/** A sentence being written down; `text` is there once that is done. */
+type Draft = { text?: string; heard: Promise<{ said: string; ignored: boolean; owner: Verdict }> };
 
 /** Ask the server whether samples [from, to) of the ring are the owner talking.
  * Raw 16-bit PCM, no encoding: the check takes ~0.3 s. Fails open. Short clips go
@@ -688,7 +689,7 @@ export function UltronPage() {
   const earsOnRef = useRef(false); // the local ears are waiting for a sentence
   const draftRef = useRef<Draft | null>(null); // the sentence so far, written down during the pause
   const draftsRef = useRef(oneAtATime()); // a dropped draft still runs to its end on the server
-  const vadRef = useRef({ floor: 0.01, aboveSince: 0, belowSince: 0, speech: false, speechStart: 0, speechFrom: 0, earsAt: 0, peak: 0 });
+  const vadRef = useRef({ floor: 0.01, floorAt: 0, room: 0.01, aboveSince: 0, belowSince: 0, loudAt: 0, steady: { lo: 0, hi: 0, from: 0 }, speech: false, speechStart: 0, speechFrom: 0, earsAt: 0, peak: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
   // Phone: the prompt the PC is working on. cut: give up its stream, not the work.
@@ -803,7 +804,7 @@ export function UltronPage() {
     if (!streamRef.current) return;
     earsOnRef.current = true;
     draftRef.current = null;
-    Object.assign(vadRef.current, { speech: false, aboveSince: 0, belowSince: 0, earsAt: performance.now(), peak: 0 });
+    Object.assign(vadRef.current, { speech: false, aboveSince: 0, belowSince: 0, steady: { lo: 0, hi: 0, from: 0 }, earsAt: performance.now(), peak: 0 });
   }, []);
 
   /** Both kinds of ears off. */
@@ -834,17 +835,16 @@ export function UltronPage() {
             throw /not configured/i.test(e.message) ? new Error(PC_DEAF) : e;
           });
     const draft: Draft = {
-      finished: false,
       // Only the owner's voice gets answered here too (a no-op until a voice is learned).
       heard: Promise.all([
         draftsRef.current.run(hear),
         alone ? { owner: true, short: false } : isOwnerVoice(ring, speechFrom, ring.pos),
       ]).then(([{ text, ignored }, owner]) => {
-        draft.finished = soundsFinished(text || '');
+        draft.text = text || '';
         return { said: (text || '').trim(), ignored: !!ignored, owner };
       }),
     };
-    draft.heard.catch(() => undefined); // reported by finishUtterance, if it is used at all
+    draft.heard.catch(() => void (draft.text = '')); // reported by finishUtterance, if it is used at all
     return draft;
   }, []);
 
@@ -1955,12 +1955,28 @@ export function UltronPage() {
       if (p === 'listening' && earsOnRef.current) {
         const v = vadRef.current;
         v.peak = Math.max(v.peak, micLevel);
-        const thr = Math.max(THRESHOLDS[settingsRef.current.sensitivity - 1] ?? 0.018, v.floor * 3);
-        if (!v.speech) v.floor = v.floor * 0.98 + Math.min(micLevel, 0.05) * 0.02;
-        if (micLevel > thr) {
+        const heard = voiceHeard(micLevel, THRESHOLDS[settingsRef.current.sensitivity - 1] ?? 0.018, v, t);
+        const room = v.floor;
+        if (!v.speech) v.floor = nextFloor(v.floor, micLevel, t - v.floorAt, heard !== '');
+        v.floorAt = t;
+        const even = evenFor(v.steady, micLevel, t);
+        if (heard && even > STEADY_MS) {
+          // Learn this noise. With words before it, it counts as quiet now and the sentence
+          // ends; if there was nothing but noise, listen again.
+          v.floor = v.room = Math.min(micLevel, 0.05);
+          v.steady.from = 0;
+          if (v.speech && t - v.speechStart < even + 500) Object.assign(v, { speech: false, aboveSince: 0, belowSince: 0 });
+          draftRef.current = null;
+          return;
+        }
+        if (heard) {
+          if (heard === 'clear') v.loudAt = t;
           v.belowSince = 0;
           draftRef.current = null; // still talking: that wasn't the end
-          if (!v.aboveSince) v.aboveSince = t;
+          if (!v.aboveSince) {
+            v.aboveSince = t;
+            if (!v.speech) v.room = room;
+          }
           if (!v.speech && t - v.aboveSince > ONSET_MS) {
             const ring = pcmRef.current;
             v.speech = true;
@@ -1973,13 +1989,15 @@ export function UltronPage() {
         }
         if (v.speech) {
           // Write it down during the pause, not after it. A sentence that reads as
-          // finished is answered right then; "remind me to..." gets the full pause.
+          // finished is answered right then; "remind me to" gets more than the full pause.
           // (Away from the PC each draft would be a request to Google: one at the end is enough.)
           const { pauseMs } = settingsRef.current;
           const quiet = v.belowSince ? t - v.belowSince : 0;
           if (quiet > DRAFT_MS && isSynced() && !draftRef.current && !draftsRef.current.busy()) draftRef.current = transcribe();
-          const done = quiet > (draftRef.current?.finished ? finishedPauseMs(pauseMs) : pauseMs);
-          if (done || t - v.speechStart > MAX_UTTERANCE_MS) void finishUtterance();
+          const done = quiet > pauseFor(pauseMs, draftRef.current);
+          const tooLong = t - v.speechStart > MAX_UTTERANCE_MS;
+          if (tooLong) v.floor = Math.min(micLevel, 0.05); // steady noise, most likely: learn it at once
+          if (done || tooLong) void finishUtterance();
         } else if (v.peak === 0 && t - v.earsAt > SILENT_MS && onWebPhone()) {
           stopMicRef.current(); // even a quiet room is not exactly zero
           say({ role: 'system', text: SILENT });

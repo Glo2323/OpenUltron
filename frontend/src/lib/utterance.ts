@@ -73,6 +73,63 @@ export function soundsFinished(text: string): boolean {
   return /[.!?…।。！？؟۔]["”'’»」]?$/.test(t) && !/(\.\.\.|…)["”'’»」]?$/.test(t) && !UNFINISHED.test(t);
 }
 
+/** English words that hardly ever end a sentence. Whisper writes a full stop behind them too. */
+const NEVER_LAST = /\b(?:a|the|my|your|of|and|because)[.…]*$/i;
+
+/** Does this stop in the middle ("a status of", "give me the l-")? With a full stop behind
+ *  it, as in "Turn it on.", it may well be a whole sentence. */
+export function stopsMidway(text: string): boolean {
+  const t = text.trim();
+  return NEVER_LAST.test(t) || /[\p{L}\p{M}]-$|(\.\.\.|…)$/u.test(t) || (UNFINISHED.test(t) && !/[.!?।。！？؟۔]["”'’»」]?$/.test(t));
+}
+
+const MIDWAY_MS = 1200;
+
+/** How long to stay quiet before the sentence is answered. `draft` is what was written down
+ *  so far: null when nothing is being written, without `text` while that still runs (the
+ *  answer needs it anyway, so waiting a little for it costs nothing). */
+export function pauseFor(pauseMs: number, draft: { text?: string } | null): number {
+  if (!draft) return pauseMs;
+  if (draft.text === undefined || stopsMidway(draft.text)) return pauseMs + MIDWAY_MS;
+  return soundsFinished(draft.text) ? finishedPauseMs(pauseMs) : pauseMs;
+}
+
+/** The room's noise, followed in time and not in frames: a 180 Hz screen learned it three
+ *  times as fast. A level that may be a voice counts ten times less, or the first syllables
+ *  of a sentence raise the limit that the sentence has to pass. */
+export const nextFloor = (floor: number, level: number, ms: number, voice: boolean): number =>
+  floor + (Math.min(level, 0.05) - floor) * (1 - 0.98 ** ((Math.min(Math.max(ms, 0), 100) * 60) / 1000 / (voice ? 10 : 1)));
+
+/** The level since it was last uneven: its lowest and highest, and when that began. */
+export type Steady = { lo: number; hi: number; from: number };
+const UNEVEN = 2.5; // in 2 s, speech varies by a factor of 5 and more, a fan by less than 1.5
+
+/** How long (ms) the level has been even. Its size says little: noise right at the limit
+ *  dips below it all the time, and a loud voice stays above it for 3 s. */
+export function evenFor(s: Steady, level: number, t: number): number {
+  s.lo = Math.min(s.lo, level);
+  s.hi = Math.max(s.hi, level);
+  if (!s.from || s.hi > s.lo * UNEVEN) Object.assign(s, { lo: level, hi: level, from: t });
+  return t - s.from;
+}
+
+const SOFT_MS = 1500;
+
+/** Is the voice still there? Starting needs a clear voice, but the last words of a sentence
+ *  are often softer, so less is enough to go on. Only for a moment after the last clear
+ *  word: noise of that level must not keep a sentence open. `room` is the noise from just
+ *  before the voice: the first syllables raise `floor`. */
+export function voiceHeard(
+  level: number,
+  threshold: number,
+  vad: { floor: number; room: number; speech: boolean; loudAt: number },
+  now: number,
+): 'clear' | 'soft' | '' {
+  if (level > Math.max(threshold, vad.floor * 3)) return 'clear';
+  const soft = Math.max(threshold * 0.5, vad.room * 1.5);
+  return vad.speech && level > soft && now - vad.loudAt < SOFT_MS ? 'soft' : '';
+}
+
 /** The first part of a reply to say, if a long first sentence has a natural break: its
  *  voice is ready sooner than the whole sentence's. '' when there is none yet. */
 export function firstClause(text: string): string {

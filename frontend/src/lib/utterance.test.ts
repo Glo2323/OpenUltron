@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { finishedPauseMs, firstClause, onlyEnglish, oneAtATime, ringSlice, soundsFinished, sttLanguage, toWav16k, type Ring } from './utterance';
+import { evenFor, finishedPauseMs, firstClause, nextFloor, onlyEnglish, oneAtATime, pauseFor, ringSlice, soundsFinished, stopsMidway, sttLanguage, toWav16k, voiceHeard, type Ring } from './utterance';
 
 const ring = (size: number, written: number): Ring => {
   const r: Ring = { buf: new Float32Array(size), pos: written, rate: 16000, stop: () => undefined };
@@ -83,4 +83,66 @@ it('never runs two drafts at once', async () => {
   finish.second(true);
   expect(await second).toBe('second');
   await vi.waitFor(() => expect(drafts.busy()).toBe(false));
+});
+
+describe('a sentence that stops in the middle', () => {
+  it.each(['you should be able to ask Claude for a status of', 'I told you to give me the l-', 'So I was...', 'ask Claude for a status of.', 'What is the'])('is one: %s', (t) =>
+    expect(stopsMidway(t)).toBe(true),
+  );
+  it.each(['Turn it on.', 'What is it for?', 'Mach das Licht an.', 'give me a status report', ''])('is none: %s', (t) => expect(stopsMidway(t)).toBe(false));
+
+  it('gets more time, and a whole one no more than before', () => {
+    expect(pauseFor(1600, { text: 'ask Claude for a status of' })).toBe(2800);
+    expect(pauseFor(1600, {})).toBe(2800); // still being written down
+    expect(pauseFor(1600, { text: 'What time is it?' })).toBe(640);
+    expect(pauseFor(1600, { text: 'give me a status report' })).toBe(1600);
+    expect(pauseFor(1600, { text: '' })).toBe(1600); // writing it down failed
+    expect(pauseFor(1600, null)).toBe(1600);
+  });
+});
+
+describe('voiceHeard', () => {
+  const quiet = { floor: 0.009, room: 0.003, speech: true, loudAt: 1000 };
+  it('goes on for the soft end of a sentence, but not forever', () => {
+    expect(voiceHeard(0.04, 0.018, quiet, 1200)).toBe('clear');
+    expect(voiceHeard(0.012, 0.018, quiet, 1200)).toBe('soft');
+    expect(voiceHeard(0.012, 0.018, quiet, 2600)).toBe(''); // noise of that level
+    expect(voiceHeard(0.004, 0.018, quiet, 1200)).toBe(''); // the room
+  });
+  it('needs a clear voice to begin', () => {
+    expect(voiceHeard(0.012, 0.018, { ...quiet, speech: false }, 1200)).toBe('');
+  });
+  it('tells soft words from a noisy room', () => {
+    const noisy = { ...quiet, floor: 0.03, room: 0.03 };
+    expect(voiceHeard(0.03, 0.018, noisy, 1200)).toBe('');
+    expect(voiceHeard(0.06, 0.018, noisy, 1200)).toBe('soft');
+  });
+});
+
+describe('nextFloor', () => {
+  const after = (hz: number, level: number, voice: boolean, ms = 1000) => {
+    let floor = 0.01;
+    for (let t = 0; t < ms; t += 1000 / hz) floor = nextFloor(floor, level, 1000 / hz, voice);
+    return floor;
+  };
+  it('learns the room equally fast on every screen', () => {
+    expect(after(60, 0.002, false)).toBeCloseTo(after(180, 0.002, false), 4);
+    expect(after(60, 0.002, false)).toBeLessThan(0.005);
+  });
+  it('does not take the start of a sentence for noise', () => {
+    expect(after(180, 0.08, true, 300) * 3).toBeLessThan(0.04); // well under the voice itself
+    expect(after(180, 0.08, true, 20000)).toBeGreaterThan(0.03); // steady noise is learned in the end
+  });
+});
+
+describe('evenFor', () => {
+  const after = (levels: (i: number) => number) => {
+    const s = { lo: 0, hi: 0, from: 0 };
+    let even = 0;
+    for (let i = 0; i < 180; i++) even = evenFor(s, levels(i), 1000 + i * 16);
+    return even;
+  };
+  it('knows a fan by its even level', () => expect(after((i) => 0.03 + 0.003 * Math.sin(i))).toBeGreaterThan(2000));
+  it('is never long in speech, also in a loud voice', () => expect(after((i) => 0.03 + 0.1 * Math.abs(Math.sin(i / 8)))).toBeLessThan(500));
+  it('starts again after a click', () => expect(after((i) => (i === 100 ? 0.2 : 0.03))).toBeLessThan(1400));
 });
