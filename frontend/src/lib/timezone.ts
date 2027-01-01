@@ -68,3 +68,10 @@ export function utcOffsetLabel(zone: string, at: Date = new Date()): string {
     return '';
   }
 }
+
+/** A moment as people write it: "Dec 31, 4:23 PM", in the device's own zone. */
+export function spokenTime(iso: string, zone = deviceTimeZone()): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return '';
+  return at.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: zone });
+}

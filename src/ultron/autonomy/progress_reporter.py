@@ -43,6 +43,28 @@ def _display_time(value: str | None, zone: tzinfo | None) -> str | None:
     return local.isoformat(timespec="seconds")
 
 
+def said_time(value: str, now: datetime | None = None) -> str:
+    """A local ISO time as people say it: "yesterday at 4:23 PM"."""
+    at = datetime.fromisoformat(value)
+    days = ((now or datetime.now(at.tzinfo)).date() - at.date()).days
+    clock = f"{at:%I:%M %p}".lstrip("0")
+    if days == 0:
+        day = "today"
+    elif days == 1:
+        day = "yesterday"
+    elif 1 < days < 7:
+        day = f"on {at:%A}"
+    else:
+        day = f"on {at:%B} {at.day}"
+        if days > 300 or days < 0:
+            day += f", {at.year}"
+    return f"{day} at {clock}"
+
+
+def _steps(count: int) -> str:
+    return f"{count} step{'s' * (count != 1)}"
+
+
 def _epoch_utc(value: float | None) -> str | None:
     if value is None:
         return None
@@ -235,10 +257,7 @@ class ProgressReporter:
             _display_time(latest_event["created_at"], zone) if latest_event else None
         )
         if latest_event and latest_event_local:
-            message += (
-                f" Last recorded event: {latest_event_local} ({timezone_label}); "
-                f"UTC {latest_event['created_at']}."
-            )
+            message += f" Last activity: {said_time(latest_event_local)}."
         payload: dict[str, Any] = {
             "state": data["state"].value,
             "message": message,
@@ -326,99 +345,76 @@ class ProgressReporter:
 
     @staticmethod
     def status_message(data: dict[str, Any]) -> str:
+        """Where the job stands, in words to say aloud: no ids, no process numbers."""
         project: Project = data["project"]
         tasks: list[Task] = data["tasks"]
         state: ExecutionState = data["state"]
         completed = data["counts"][TaskState.COMPLETED.value]
         total = len(tasks)
         active: Task | None = data["active_task"]
-        objective = " ".join(project.objective.split())
+        objective = " ".join(project.objective.split()).rstrip(".")
         if len(objective) > 120:
             objective = objective[:117].rstrip() + "..."
-        identity = f"{project.id} ({objective})"
-        worker_alive = bool(data.get("project_worker_alive"))
-        worker_note = (
-            f" Live project worker PID {project.worker_pid} is confirmed active."
-            if worker_alive and project.worker_pid is not None
-            else ""
-        )
+        job = f"The job “{objective}”"
+
+        def first(wanted: TaskState) -> Task | None:
+            effective = ProgressReporter._effective_task_state
+            return next((t for t in tasks if effective(t) == wanted), None)
+
+        def why(task: Task) -> str:
+            reason = " ".join(task.error.split())[:240].rstrip(".")
+            return f": {reason}." if reason else "."
+
         if state == ExecutionState.RUNNING and active:
             return (
-                f"Project {identity} is RUNNING on "
-                f"{active.task_key}: {active.title} ({active.milestone}); "
-                f"{completed}/{total} tasks are verified complete.{worker_note}"
+                f"{job} is running. Now: {active.title}. "
+                f"{completed} of {_steps(total)} done and checked."
             )
         if state == ExecutionState.RUNNING:
-            return (
-                f"Project {identity} is RUNNING: a live worker process is "
-                f"confirmed; no task is currently executing.{worker_note}"
-            )
+            return f"{job} is running, between two steps."
         if state == ExecutionState.QUEUED:
+            waiting = data["counts"][TaskState.QUEUED.value]
             return (
-                f"Project {identity} has "
-                f"{data['counts'][TaskState.QUEUED.value]} queued task(s); "
-                "an active worker has not been confirmed."
+                f"{job} is queued: {_steps(waiting)} waiting, and nothing is "
+                "running for it yet."
             )
         if state == ExecutionState.COMPLETED:
-            return (
-                f"Project {identity} is COMPLETED: "
-                f"all {total} task(s) have persisted verification results."
-            )
+            if not total:
+                return f"{job} is done."
+            return f"{job} is done, and its checks passed."
         if state == ExecutionState.UNKNOWN:
-            unknown = next(
-                (
-                    task
-                    for task in tasks
-                    if ProgressReporter._effective_task_state(task) == TaskState.UNKNOWN
-                ),
-                None,
-            )
-            if unknown:
+            unsure = f"I can't confirm how the job “{objective}” stands."
+            if unknown := first(TaskState.UNKNOWN):
+                reason = " ".join(unknown.error.split())[:240].rstrip(".")
                 return (
-                    f"Project {identity} is UNKNOWN at {unknown.task_key}: "
-                    f"{unknown.error or 'successful verifier evidence is missing'}"
+                    f"{unsure} “{unknown.title}”: "
+                    f"{reason or 'no check shows that it is done'}."
                 )
-            return f"Project {identity} is UNKNOWN: {data['reason']}"
+            return f"{unsure} {data['reason']}"
         if state == ExecutionState.FAILED:
-            failed = next(
-                (task for task in tasks if task.state == TaskState.FAILED), None
+            failed = first(TaskState.FAILED)
+            return (
+                f"{job} failed at “{failed.title}”{why(failed)}"
+                if failed
+                else f"{job} failed."
             )
-            detail = f" at {failed.task_key}: {failed.error[:240]}" if failed else ""
-            return f"Project {identity} is FAILED{detail}."
         if state == ExecutionState.BLOCKED:
-            stale = data["stale_running_tasks"]
-            if stale:
-                task = stale[0]
+            if stale := data["stale_running_tasks"]:
                 return (
-                    f"Project {identity} is BLOCKED: "
-                    f"{task.task_key} is persisted as RUNNING, but its "
-                    "worker process is not verifiably alive; recovery review "
-                    "is required."
+                    f"{job} is stuck: “{stale[0].title}” was running, but its "
+                    "program is gone. It needs a look before it goes on."
                 )
-            waiting = next(
-                (task for task in tasks if task.state == TaskState.WAITING_APPROVAL),
-                None,
-            )
-            if waiting:
-                return (
-                    f"Project {identity} is BLOCKED waiting "
-                    f"for approval of {waiting.task_key}: {waiting.title}."
-                )
-            blocked = next(
-                (task for task in tasks if task.state == TaskState.BLOCKED), None
-            )
-            if blocked:
-                return (
-                    f"Project {identity} is BLOCKED at "
-                    f"{blocked.task_key}: {blocked.error[:240]}"
-                )
-            return f"Project {identity} is BLOCKED: {data['reason']}"
+            if waiting := first(TaskState.WAITING_APPROVAL):
+                return f"{job} waits for your approval of “{waiting.title}”."
+            if blocked := first(TaskState.BLOCKED):
+                return f"{job} is stuck at “{blocked.title}”{why(blocked)}"
+            return f"{job} is stuck. {data['reason']}"
         detail = {
-            "draft": "the plan is not authorized",
-            "paused": "the project is paused",
-            "stopped": "the project is stopped",
-        }.get(project.status, "no task is active")
-        return f"Project {identity} is IDLE: {detail}."
+            "draft": "its plan isn't approved yet",
+            "paused": "it is paused",
+            "stopped": "it is stopped",
+        }.get(project.status, "no step is active")
+        return f"{job} isn't running: {detail}."
 
     @staticmethod
     def _worker_is_alive(task: Task) -> bool:
@@ -659,7 +655,7 @@ def unknown_status_payload() -> dict[str, Any]:
         "state": ExecutionState.UNKNOWN.value,
         "project": None,
         "message": (
-            "Persisted autonomy status is unavailable; execution state is UNKNOWN."
+            "I can't read my job records right now, so how they stand is UNKNOWN."
         ),
         "worker_active": False,
         "worker_alive": False,
@@ -682,6 +678,7 @@ def unknown_status_payload() -> dict[str, Any]:
 
 __all__ = [
     "ProgressReporter",
+    "said_time",
     "live_status_snapshot",
     "unknown_status_payload",
 ]

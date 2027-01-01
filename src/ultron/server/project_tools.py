@@ -406,7 +406,7 @@ _LATEST = (
 
 def _elsewhere(name: str = "") -> str:
     """The user's work with Claude on claude.ai, or ""."""
-    return elsewhere.words(elsewhere.look(), name)
+    return elsewhere.words(elsewhere.look(), name, finished=5)
 
 
 def _status_there(name: str, agent: str) -> Any:
@@ -1842,23 +1842,49 @@ _MY_PROJECT = re.compile(
 )
 
 
+# "Awesome. Can you now go ...": what stands before the question itself.
+_LEAD = re.compile(
+    r"\W*(?:(?:awesome|great|good|nice|perfect|cool|thanks?|thank you|ok(?:ay)?|yes|yeah|"
+    r"hey|ultron|sir|so|and|but|then|now|please|just|can you|could you|will you|would you|"
+    r"i (?:want|need) you to|go(?: and| ahead and)?)\b\W*)*",
+    re.I,
+)
+# These mean the same wherever they stand in the sentence.
+_ASKS_STATUS = re.compile(
+    rf"\bask {_AGENT_WORD} (?:for|about|how|what)\b|"
+    r"\b(?:status|progress|updates?|report) (?:report |update )?(?:on|of|for|about|from) "
+    r"(?:[\w.\-]+ ){0,6}projects?\b|"
+    r"\babout (?:all )?(?:of )?my other projects?\b",
+    re.I,
+)
+
+
 def _status_question(text: str) -> tuple[str, dict[str, Any]] | None:
     """A question about an agent's work or the user's project, in looser words. Left to a
     model, it can end on Claude's website, which knows nothing of the work here."""
-    if len(text) > 140 or _NOT_STATUS.search(text):
+    other = re.sub(r"\bopen (?:ultron|code)\b", "", text, flags=re.I)  # not "open"
+    if len(text) > 140 or _NOT_STATUS.search(other):
         return None
     agent = re.search(_AGENT_WORD, text, re.I)
-    if not (agent and _ASKS.match(text) and _ABOUT_WORK.search(text)):
-        if not _MY_PROJECT.fullmatch(text.strip()):
+    asked = text[_LEAD.match(text).end() :]
+    if not (agent and _ASKS.match(asked) and _ABOUT_WORK.search(text)):
+        if not (_MY_PROJECT.fullmatch(text.strip()) or _ASKS_STATUS.search(text)):
             return None
     args: dict[str, Any] = {"action": "status", "direct": True}
     if agent:
         args["agent"] = "opencode" if "code" in agent[0].lower() else "claude"
-    for project in registry.projects():
-        if re.search(rf"\b{re.escape(project['name'])}\b", text, re.I):
-            args["project"] = project["name"]
-            break
+    if project := named_in(text):
+        args["project"] = project["name"]
+    elif there := elsewhere.named_in(text):
+        args["project"] = there
     return "projects", args
+
+
+def status_of_all() -> tuple[str, dict[str, Any]] | None:
+    """The answer to a bare "status report", when there are projects to report on."""
+    if not registry.projects() and elsewhere.known() is None:
+        return None
+    return "projects", {"action": "status", "direct": True}
 
 
 def wrong_agent(tool: str, said: str) -> str:

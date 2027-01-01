@@ -2076,6 +2076,24 @@ def _self_awareness() -> str:
     )
 
 
+_STATUS_WORDS = frozenset(
+    "a about ahead all an and any are can claude code could current do doing done far for "
+    "from full get give go going have how i in is it job jobs latest let me my now of on "
+    "opencode our please progress project projects quick report reports result results s "
+    "see show sir so state status summary task tasks tell that the then things this "
+    "ultron up update us we what where with work working yet you your finished percent "
+    "everything".split()
+)
+
+
+def _only_status(said: str) -> bool:
+    """Whether a sentence asks how the work goes and names nothing else. A misheard
+    "Ultron" in front ("Alla Tron, status report") doesn't count."""
+    said = re.sub(r"^\W*[\w' ]{1,20},\s*", "", said)
+    words = re.findall(r"\w+", said.lower())
+    return all(word in _STATUS_WORDS for word in words)
+
+
 def _self_dev_status(
     m: re.Match[str],
 ) -> tuple[str, dict[str, Any]] | str | None:
@@ -2106,8 +2124,15 @@ def _self_dev_status(
         from ultron.autonomy.progress_reporter import unknown_status_payload
 
         autonomy = unknown_status_payload()
-    if autonomy and (autonomy.get("project") or autonomy.get("state") == "UNKNOWN"):
-        return autonomy["message"]
+    if _only_status(m[0]):
+        if autonomy.get("state") != "RUNNING":
+            # One old job's record isn't the answer while there are projects to tell of.
+            from ultron.server import project_tools
+
+            if answer := project_tools.status_of_all():
+                return answer
+        if autonomy.get("project") or autonomy.get("state") == "UNKNOWN":
+            return autonomy["message"]
     try:
         from ultron.autonomy.active_projects import active_projects_snapshot
 

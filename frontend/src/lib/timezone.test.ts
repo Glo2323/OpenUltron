@@ -5,6 +5,7 @@ import {
   deviceTimeZone,
   isValidTimeZone,
   resolveTimeZone,
+  spokenTime,
   timeZoneHeaders,
   utcOffsetLabel,
 } from './timezone';
@@ -38,5 +39,13 @@ describe('user time zone', () => {
     expect(timeZoneHeaders()).toEqual({ [TIMEZONE_HEADER]: deviceTimeZone() });
     localStorage.setItem('openjarvis-settings', JSON.stringify({ timeZone: 'Africa/Cairo' }));
     expect(timeZoneHeaders()).toEqual({ [TIMEZONE_HEADER]: 'Africa/Cairo' });
+  });
+});
+
+describe('spokenTime', () => {
+  it('is never a raw timestamp', () => {
+    const said = spokenTime('2026-12-31T22:23:18.410500+00:00', 'America/Chicago').replace(/\s/g, ' ');
+    expect(said).toBe('Dec 31, 4:23 PM');
+    expect(spokenTime('nonsense')).toBe('');
   });
 });

@@ -42,6 +42,9 @@ _LEARN = re.compile(
     r"call me|my name is|"
     r"my (?:birthday|favourite|favorite|nickname|job|timezone|time zone) is|"
     r"i live in|i'?m from|i am from|i work (?:at|as|for)|i'?m allergic to|"
+    # "when you're giving me the date, make it friendlier"
+    r"when(?:ever)? you(?:['’]?re| are)? (?:giv|tell|show|read|say|speak|talk|answer|"
+    r"repl|report|writ)\w*|"
     r"stop (?:doing|being|using|opening|saying|adding|clicking)|"
     r"use .{1,60} instead of|answer in|reply in|speak in|be (?:more|less) )\b",
     re.I,
@@ -59,6 +62,13 @@ _FACT = re.compile(
     r"my (?:birthday|favourite|favorite|nickname|job|timezone|time zone) is|"
     r"i'?m allergic to|"
     r"i have a (?:dog|cat|son|daughter|wife|husband|partner|kid|child))\b",
+    re.I,
+)
+# A complaint about how something is said. "it" needs the sentence before to make sense,
+# so the whole message goes to the extractor instead of being kept word for word.
+_COMPLAINT = re.compile(
+    r"\bi (?:don['’]?t|do not|really don['’]?t) like (?:the way|how|it when|when)\b|"
+    r"\bi (?:hate|dislike) (?:the way|how|it when|when)\b",
     re.I,
 )
 _CORRECTION = re.compile(
@@ -441,7 +451,11 @@ def observe(
         ):
             return
         correction = bool(_CORRECTION.match(user_text) and len(user_text.split()) >= 3)
-        triggered = bool(_LEARN.search(user_text) or _FACT.search(user_text))
+        triggered = bool(
+            _LEARN.search(user_text)
+            or _FACT.search(user_text)
+            or _COMPLAINT.search(user_text)
+        )
         if correction or (triggered and not items):
             _spawn_llm(user_text, assistant_text, meta)
     except Exception:

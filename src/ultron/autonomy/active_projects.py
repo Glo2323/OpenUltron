@@ -116,8 +116,8 @@ def _autonomy_entry(payload: dict[str, Any] | None, zone) -> dict[str, Any] | No
         state = "UNKNOWN"
         worker_active = False
         message = (
-            f"Project {project_id} reported RUNNING, but no live worker process "
-            "could be verified; execution state is UNKNOWN."
+            f"The job “{objective}” says it is running, but I can't find its "
+            "program, so how it stands is UNKNOWN."
         )
     started_utc = payload.get("worker_started_at_utc") or info.get(
         "worker_started_at_utc"
@@ -246,7 +246,8 @@ def active_projects_context(items: list[dict[str, Any]] | None = None) -> str:
         )
     return (
         " Verified active projects (facts only; only a RUNNING project with a live "
-        "worker means work is currently happening): " + " | ".join(parts) + "."
+        "worker means work is currently happening; say none of the ids and process "
+        "numbers): " + " | ".join(parts) + "."
     )
 
 
