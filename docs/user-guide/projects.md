@@ -84,8 +84,14 @@ It is never pushed.
 opens it in your browser and tells what it answers. He only reads, asks nothing outside
 this PC, and leaves out addresses that sound as if they change something.
 
-He shows what is in your project. If finished work still waits on a branch, he says so:
-merge it first to see it. "Review the changes" looks at that waiting work.
+When finished work still waits for your merge, he shows that new version. It runs in a copy
+of its own on a free port, and he tells what was done and which addresses are new. Nothing
+of your `.env` goes into it, so it doesn't know your database, mail or accounts. If the project needs
+PostgreSQL, it gets an empty one in Docker for the demo only, from an image that is
+already on your PC. Only the command that starts the project runs, not separate workers.
+The demo closes after an hour, or when you say "stop the demo". Say "demo of the current
+version" to see what is in your project now. Projects that need another database, or keys
+of other services, can't be shown this way yet; he then says why. "Review the changes" looks at that waiting work.
 
 **Ask for a change.** "In my-app, add a page that shows the version" goes to your main
 partner in exactly your words, or to the other one when that one can't work. It is done on a separate branch, Ultron

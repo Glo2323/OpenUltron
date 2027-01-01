@@ -24,6 +24,7 @@ from ultron.projects import (
     github,
     manage,
     notify,
+    preview,
     registry,
 )
 from ultron.projects.store import ProjectStore, default_store
@@ -46,7 +47,7 @@ class Monitor:
         """One round. A part that fails must not silence the others."""
         parts = [
             self.delegations, self.jobs, self.assignments, self.runs, self.plans,
-            notify.requeue,
+            notify.requeue, preview.tidy,
         ]  # fmt: skip
         if time.time() - self._repos_at >= REPO_EVERY_S:
             self._repos_at = time.time()
@@ -174,8 +175,9 @@ class Monitor:
             if (
                 run["note"].startswith(("for d_", "for a_"))
                 or run["state"] == commands.STOPPED
+                or run["kind"] == "demo"
             ):
-                continue  # part of an agent's task, or ended by the user
+                continue  # part of an agent's task, ended by the user, or a demo
             passed = run["state"] == commands.PASSED
             what = " ".join([commands.program(run["argv"]), *run["argv"][1:]])[:80]
             kind = "command_ended"

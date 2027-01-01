@@ -139,6 +139,9 @@ def is_link(path: Path) -> bool:
 def walk(root: Path, *, depth: int = 6, limit: int = 20_000) -> Iterator[Path]:
     """Files under *root*, without dependency folders, links or secrets."""
     seen = 0
+    # Agents' copies are in Ultron's own private folder: there only the place inside
+    # the copy says whether a file is a secret.
+    ours = root.resolve().is_relative_to((get_data_dir() / "worktrees").resolve())
     for folder, dirs, names in os.walk(root):
         level = len(Path(folder).relative_to(root).parts)
         dirs[:] = sorted(
@@ -151,7 +154,8 @@ def walk(root: Path, *, depth: int = 6, limit: int = 20_000) -> Iterator[Path]:
             if seen > limit:
                 return
             path = Path(folder) / name
-            if not path.is_symlink() and not is_sensitive_file(path):
+            judged = Path(root.anchor) / path.relative_to(root) if ours else path
+            if not path.is_symlink() and not is_sensitive_file(judged):
                 yield path
 
 

@@ -62,11 +62,13 @@ def _link(source: Path, target: Path) -> None:
         target.symlink_to(source, target_is_directory=True)
 
 
-def _make_copy(folder: Path, name: str, branch: str, onto: str = "") -> Path:
+def make_copy(folder: Path, name: str, branch: str, onto: str = "") -> Path:
+    """A working copy of the project. Without *branch* it is only to look at."""
     target = get_data_dir() / "worktrees" / name
     target.parent.mkdir(parents=True, exist_ok=True)
     git.git(
-        folder, "worktree", "add", "-b", branch, str(target), onto or "HEAD",
+        folder, "worktree", "add", *(["-b", branch] if branch else ["--detach"]),
+        str(target), onto or "HEAD",
         timeout=300,
     )  # fmt: skip
     for item in LINKED:
@@ -147,7 +149,7 @@ def start(
         name = f"{_slug(title)}-{delegation_id[-6:]}"
         branch = f"ultron/{name}"
         try:
-            workspace = _make_copy(folder, name, branch, onto)
+            workspace = make_copy(folder, name, branch, onto)
         except GitError as exc:
             raise DelegationError(f"I couldn't make a separate copy: {exc}") from exc
 
@@ -695,25 +697,33 @@ def drop_copy(d: dict[str, Any], store: ProjectStore | None = None) -> None:
     store = store or default_store()
     if not d["outcome"]:
         raise DelegationError("It is still going on. Cancel it first.")
-    folder = Path(d["workspace"])
-    root = (get_data_dir() / "worktrees").resolve()
-    if not d["branch"] or not folder.resolve().is_relative_to(root):
+    if not d["branch"]:
         raise DelegationError("That work has no separate copy.")
     project = store.get("projects", d["project_id"])
+    original = Path(project["path"]) if project is not None else None
+    remove_copy(Path(d["workspace"]), original)
+    if original is not None:
+        git.try_git(original, "branch", "-D", d["branch"])
+    store.update("delegations", d["id"], result={**d["result"], "dropped": True})
+
+
+def remove_copy(folder: Path, original: Path | None) -> None:
+    """Delete a copy made by ``make_copy``, and never what it shares."""
+    root = (get_data_dir() / "worktrees").resolve()
+    if folder.resolve() == root or not folder.resolve().is_relative_to(root):
+        raise DelegationError("That work has no separate copy.")
     for item in LINKED:  # the shared folders first, so only the links go
         link = folder / item
         if files.is_link(link):
             os.rmdir(link) if os.name == "nt" else link.unlink()
         if files.is_link(link):  # going on would delete the original's files
             raise DelegationError(f"I couldn't detach {link}, so I left the copy.")
-    if project is not None:
-        git.try_git(Path(project["path"]), "worktree", "remove", "--force", str(folder))
+    if original is not None:
+        git.try_git(original, "worktree", "remove", "--force", str(folder))
     if folder.is_dir():
         shutil.rmtree(folder, ignore_errors=True)
-    if project is not None:
-        git.try_git(Path(project["path"]), "worktree", "prune")
-        git.try_git(Path(project["path"]), "branch", "-D", d["branch"])
-    store.update("delegations", d["id"], result={**d["result"], "dropped": True})
+    if original is not None:
+        git.try_git(original, "worktree", "prune")
 
 
 def stop_everything(why: str = "", store: ProjectStore | None = None) -> dict[str, int]:

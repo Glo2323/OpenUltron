@@ -466,7 +466,7 @@ def ports_of(run: dict[str, Any]) -> list[int]:
 _HEALTH = ("/health", "/healthz", "/api/health")
 
 
-def _answers(port: int, page: str = "/") -> int:
+def answers(port: int, page: str = "/") -> int:
     """The HTTP status the app gives, or 0 when it doesn't speak HTTP."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for host in ("127.0.0.1", "[::1]"):
@@ -516,13 +516,13 @@ def _look_at_app(
             return None, "", None
         if trouble and trouble.kind in _ENVIRONMENT:
             return False, "", trouble
-        codes = {p: _answers(p) for p in ports}
+        codes = {p: answers(p) for p in ports}
         port, code = next(((p, c) for p, c in codes.items() if c), (ports[0], 0))
         if code >= 500:
             said = f"The app answers on port {port} with error {code}."
             return False, "", trouble or failures.Failure(failures.UNKNOWN, said, "")
         if code == 404:
-            well = next((h for h in _HEALTH if _answers(port, h) == 200), "")
+            well = next((h for h in _HEALTH if answers(port, h) == 200), "")
             said = f"The server is up on http://localhost:{port}. It has no start page"
             if well:
                 said += f", and http://localhost:{port}{well} says it is well"

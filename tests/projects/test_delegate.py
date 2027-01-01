@@ -334,7 +334,7 @@ def test_the_worker_may_register_before_whoever_started_it(project, db, claude):
 
 def test_only_real_secrets_are_left_out_of_the_work(app, home):
     """The copy is in Ultron's private folder: that alone makes no file a secret."""
-    copy = delegate._make_copy(app, "add-mul", "ultron/add-mul")
+    copy = delegate.make_copy(app, "add-mul", "ultron/add-mul")
     assert copy.is_relative_to(home) and home.name == ".openjarvis"
     (copy / "calc.py").write_text(MUL)
     (copy / "config").mkdir()

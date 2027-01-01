@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import textwrap
 import time
 import urllib.error
 import urllib.request
@@ -23,6 +24,7 @@ from ultron.projects import (
     environment,
     files,
     manage,
+    preview,
     secrets,
     status,
 )
@@ -80,11 +82,15 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(url: str) -> tuple[int, str, str]:
-    """(HTTP status, kind of answer, text); status 0 when nothing answers."""
+def _get(url: str, code: str = "") -> tuple[int, str, str]:
+    """(HTTP status, kind of answer, text); status 0 when nothing answers. *code* is
+    the sign-in of a demo."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _StayHere)
     try:
-        with opener.open(url, timeout=4) as reply:
+        asked = urllib.request.Request(url)
+        if code:
+            asked.add_unredirected_header("Authorization", f"Bearer {code}")
+        with opener.open(asked, timeout=4) as reply:
             kind = reply.headers.get_content_type()
             if kind == "text/event-stream":
                 return reply.status, kind, ""
@@ -132,8 +138,14 @@ def _why(text: str) -> str:
         return ""
     while isinstance(data, dict):
         data = next(
-            (data[k] for k in ("message", "error", "detail") if data.get(k)), ""
-        )
+            (
+                data[k] for k in ("message", "error", "detail", "problems")
+                if data.get(k)
+            ),
+            "",
+        )  # fmt: skip
+    if isinstance(data, list) and all(isinstance(x, str) for x in data):
+        data = ", ".join(data)
     return " ".join(data.split())[:120].rstrip(".") if isinstance(data, str) else ""
 
 
@@ -143,6 +155,12 @@ def _ports(project: dict[str, Any], store: ProjectStore) -> list[int]:
         if run["kind"] == "dev":
             found |= set(assign.ports_of(run))
     return sorted(found)
+
+
+def _host(port: int) -> str:
+    """Where to ask it. Windows needs two seconds to give up on the other one, for
+    every page."""
+    return "127.0.0.1" if _get(f"http://127.0.0.1:{port}/")[0] else "localhost"
 
 
 def _speaks(ports: list[int]) -> list[int]:
@@ -188,7 +206,8 @@ def about(folder: Path) -> tuple[str, list[str]]:
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
 
     def plain(line: str) -> str:
-        return " ".join(re.sub(r"[*`_|]+", " ", line).split())
+        text = " ".join(re.sub(r"[*`_|]+", " ", line).split())
+        return re.sub(r" (?=[,.;:])", "", text)
 
     what, can, wanted = "", [], False
     for block in re.split(r"\n\s*\n|\n(?=#)|(?<=\n)(?=\s*[-*] )", text):
@@ -199,7 +218,8 @@ def about(folder: Path) -> tuple[str, list[str]]:
             block = block.strip()
         if point := re.match(r"[-*] +(.+)", block, re.S):
             if wanted and len(can) < 8:
-                can.append(plain(point[1])[:140].rstrip(". "))
+                point = plain(point[1]).rstrip(". ")
+                can.append(textwrap.shorten(point, 140, placeholder="…"))
         elif block and not what and block[0].isalnum():
             what = plain(block)[:300]
     return what, can
@@ -208,29 +228,81 @@ def about(folder: Path) -> tuple[str, list[str]]:
 _NOT_SET_UP = re.compile(r"not (?:been )?(?:configured|enabled|set)|disabled", re.I)
 
 
+def _whats_new(
+    project: dict[str, Any], job: dict[str, Any], new: dict[str, Any]
+) -> list[str]:
+    """What the waiting work adds, from its checked steps and its pages."""
+    said = [
+        f"This is the NEW version of {project['name']}, which isn't merged "
+        f"yet. It runs in a copy of its own on port {new['ports'][0]}"
+        + (
+            ", with an empty database made for this demo, so it starts at zero"
+            if new["container"]
+            else ""
+        )
+        + ". Your own version keeps its files, and the demo got none of your settings."
+    ]
+    if judged := job["result"].get("judgement"):
+        said.append(f"The last review said: {judged[:400].rstrip('. ')}.")
+    steps = [
+        s["title"].rstrip(".") for s in job["steps"]
+        if s["state"] == "done" and not s["title"].startswith("Repair ")
+    ]  # fmt: skip
+    if steps:
+        more = f"; and {len(steps) - 5} more" if len(steps) > 5 else ""
+        said.append(
+            f"What was done, step by step: {'; '.join(steps[:5])}{more}. "
+            f"{len(job['result']['files'])} file(s) changed."
+        )
+    before = set(pages_of(Path(project["path"])))
+    added = [p for p in pages_of(Path(new["folder"])) if p not in before]
+    if added:
+        said.append(f"New addresses in it: {', '.join(added[:5])}.")
+    return said
+
+
 def show(
-    project: dict[str, Any], store: ProjectStore | None = None, *, look: bool = True
+    project: dict[str, Any],
+    store: ProjectStore | None = None,
+    *,
+    look: bool = True,
+    current: bool = False,
 ) -> str:
-    """Give a demo. *look*: open it in the browser on this PC."""
+    """Give a demo. *look*: open it in the browser on this PC. Finished work that waits
+    for a merge is what gets shown, unless *current* asks for the project as it is."""
     store = store or default_store()
     name, folder = project["name"], Path(project["path"])
-    ports, started = _speaks(_ports(project, store)), False
+    job = manage.unmerged(project["id"], store)
+    new, why_old = None, ""
+    if job and not current:
+        try:
+            new = preview.start(project, job, store)
+            folder = Path(new["folder"])
+        except preview.PreviewError as exc:
+            why_old = f"I couldn't start the new version: {str(exc).rstrip('. ')}. "
+    ports, started = new["ports"] if new else _speaks(_ports(project, store)), False
     if not ports:
         ports, why = _start(project, store)
         started = True
         if not ports:
             return (
-                f"I can't show {name} yet. {why} Say find the error in {name} and fix "
-                "it, and I'll get it running first."
+                f"{why_old}I can't show {name} yet. {why} Say find the error in "
+                f"{name} and fix it, and I'll get it running first."
             )
     seen: list[tuple[str, str, str]] = []  # address, kind, what it says
     locked: list[str] = []
     broken: list[str] = []
     off: list[str] = []
+    waits: list[str] = []
     pages = pages_of(folder)
     for port in ports[:3]:
+        host = _host(port)
         for page in pages:
-            code, kind, text = _get(f"http://localhost:{port}{page}")
+            code, kind, text = _get(f"http://{host}:{port}{page}")
+            if code in (401, 403) and new and new["code"]:
+                again = _get(f"http://{host}:{port}{page}", new["code"])
+                if again[0] not in (0, 401, 403):
+                    code, kind, text = again
             address = f"http://localhost:{port}{page}"
             if 200 <= code < 300 and kind:
                 seen.append((address, kind, _says(kind, text)))
@@ -241,15 +313,21 @@ def show(
                 if code == 503 and _NOT_SET_UP.search(why):
                     off.append(f"{page} ({why})")
                     continue
+                if code == 503 and new:
+                    waits.append(page)
+                    continue
                 broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
     said = [f"{name} is live{', I just started it' if started else ''}."]
-    if job := manage.unmerged(project["id"], store):
+    if new and job:
+        said = _whats_new(project, job, new)
+    elif job:
         said.append(
-            f"This is the version WITHOUT my finished work on “{job['goal'][:120]}”: "
+            f"{why_old}This is the version WITHOUT my finished work on "
+            f"“{job['goal'][:120]}”: "
             f"{len(job['result']['files'])} changed file(s) wait on a separate branch. "
-            "Say merge it, then ask for the demo again to see them."
+            "Ask for a demo of the new version to see them."
         )
-    what, can = about(folder)
+    what, can = ("", []) if new else about(folder)  # then the news is what counts
     if what:
         said.append(f"Its README says: {what.rstrip('.')}.")
     if can:
@@ -287,8 +365,20 @@ def show(
             "Switched off until you set it up, which is no fault: "
             f"{', '.join(off[:4])}."
         )
+    if waits:
+        said.append(
+            f"{', '.join(waits[:4])} says that parts aren't running. A demo starts "
+            "only the main program, so that can be why."
+        )
     if broken:
         said.append(f"These fail: {', '.join(broken[:4])}. I can find out why.")
+    if new:
+        if new["code"]:
+            said.append(f"If a page asks you to sign in, type {preview.CODE}.")
+        said.append(
+            "It closes by itself within an hour, or say stop the demo. Say merge it "
+            "when you like it, or tell me what to change."
+        )
     return secrets.hide(" ".join(said))
 
 
