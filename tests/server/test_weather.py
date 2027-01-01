@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 
 from ultron.server import ultron_brain as b
 
@@ -76,6 +77,12 @@ class _Resp:
 
     def json(self) -> Any:
         return self._payload
+
+
+@pytest.fixture(autouse=True)
+def _nothing_saved(tmp_path, monkeypatch) -> None:
+    """The city the user of this PC saved has no say in these tests."""
+    monkeypatch.setattr("ultron.server.ultron_safety.DB_PATH", tmp_path / "ultron.db")
 
 
 def _fake_httpx(
