@@ -14,7 +14,7 @@ import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusa
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
 import { SupportBill } from '../components/SupportBill';
 import { billDue, billShown, loadBill, type Bill } from '../lib/supportStats';
-import { firstClause, nextFloor, oneAtATime, onlyEnglish, pauseFor, ringSlice, sttLanguage, toWav16k, voiceHeard, type Ring } from '../lib/utterance';
+import { evenFor, firstClause, nextFloor, oneAtATime, onlyEnglish, pauseFor, ringSlice, sttLanguage, toWav16k, voiceHeard, type Ring } from '../lib/utterance';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { addLines, statusWord, withPast, type Line, type ServerLine, type Work } from '../lib/transcript';
 import { useSupporter } from '../lib/early';
@@ -130,7 +130,7 @@ const DEFAULTS: Settings = {
 const LOCAL_MODEL = 'qwen3.5:2b';
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
-const STEADY_MS = 3000; // loud this long without one gap: a fan or a car, speech has gaps
+const STEADY_MS = 2000; // as loud as a voice and even for this long: a fan or a car
 const DRAFT_MS = 300; // this quiet: start writing the sentence down
 const PRE_ROLL_S = 0.5; // audio kept from before the voice was noticed
 const RING_S = MAX_UTTERANCE_MS / 1000 + 2;
@@ -689,7 +689,7 @@ export function UltronPage() {
   const earsOnRef = useRef(false); // the local ears are waiting for a sentence
   const draftRef = useRef<Draft | null>(null); // the sentence so far, written down during the pause
   const draftsRef = useRef(oneAtATime()); // a dropped draft still runs to its end on the server
-  const vadRef = useRef({ floor: 0.01, floorAt: 0, room: 0.01, aboveSince: 0, belowSince: 0, loudAt: 0, clearSince: 0, speech: false, speechStart: 0, speechFrom: 0, earsAt: 0, peak: 0 });
+  const vadRef = useRef({ floor: 0.01, floorAt: 0, room: 0.01, aboveSince: 0, belowSince: 0, loudAt: 0, steady: { lo: 0, hi: 0, from: 0 }, speech: false, speechStart: 0, speechFrom: 0, earsAt: 0, peak: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
   // Phone: the prompt the PC is working on. cut: give up its stream, not the work.
@@ -804,7 +804,7 @@ export function UltronPage() {
     if (!streamRef.current) return;
     earsOnRef.current = true;
     draftRef.current = null;
-    Object.assign(vadRef.current, { speech: false, aboveSince: 0, belowSince: 0, clearSince: 0, earsAt: performance.now(), peak: 0 });
+    Object.assign(vadRef.current, { speech: false, aboveSince: 0, belowSince: 0, steady: { lo: 0, hi: 0, from: 0 }, earsAt: performance.now(), peak: 0 });
   }, []);
 
   /** Both kinds of ears off. */
@@ -1959,12 +1959,13 @@ export function UltronPage() {
         const room = v.floor;
         if (!v.speech) v.floor = nextFloor(v.floor, micLevel, t - v.floorAt, heard !== '');
         v.floorAt = t;
-        if (heard !== 'clear') v.clearSince = 0;
-        else if (!v.clearSince) v.clearSince = t;
-        else if (t - v.clearSince > STEADY_MS) {
-          // Not a sentence: learn this noise and listen again.
-          v.floor = Math.min(micLevel, 0.05);
-          Object.assign(v, { speech: false, aboveSince: 0, belowSince: 0, clearSince: 0 });
+        const even = evenFor(v.steady, micLevel, t);
+        if (heard && even > STEADY_MS) {
+          // Learn this noise. With words before it, it counts as quiet now and the sentence
+          // ends; if there was nothing but noise, listen again.
+          v.floor = v.room = Math.min(micLevel, 0.05);
+          v.steady.from = 0;
+          if (v.speech && t - v.speechStart < even + 500) Object.assign(v, { speech: false, aboveSince: 0, belowSince: 0 });
           draftRef.current = null;
           return;
         }

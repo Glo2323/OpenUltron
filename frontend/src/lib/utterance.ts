@@ -100,6 +100,19 @@ export function pauseFor(pauseMs: number, draft: { text?: string } | null): numb
 export const nextFloor = (floor: number, level: number, ms: number, voice: boolean): number =>
   floor + (Math.min(level, 0.05) - floor) * (1 - 0.98 ** ((Math.min(Math.max(ms, 0), 100) * 60) / 1000 / (voice ? 10 : 1)));
 
+/** The level since it was last uneven: its lowest and highest, and when that began. */
+export type Steady = { lo: number; hi: number; from: number };
+const UNEVEN = 2.5; // in 2 s, speech varies by a factor of 5 and more, a fan by less than 1.5
+
+/** How long (ms) the level has been even. Its size says little: noise right at the limit
+ *  dips below it all the time, and a loud voice stays above it for 3 s. */
+export function evenFor(s: Steady, level: number, t: number): number {
+  s.lo = Math.min(s.lo, level);
+  s.hi = Math.max(s.hi, level);
+  if (!s.from || s.hi > s.lo * UNEVEN) Object.assign(s, { lo: level, hi: level, from: t });
+  return t - s.from;
+}
+
 const SOFT_MS = 1500;
 
 /** Is the voice still there? Starting needs a clear voice, but the last words of a sentence

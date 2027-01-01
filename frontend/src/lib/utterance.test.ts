@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { finishedPauseMs, firstClause, nextFloor, onlyEnglish, oneAtATime, pauseFor, ringSlice, soundsFinished, stopsMidway, sttLanguage, toWav16k, voiceHeard, type Ring } from './utterance';
+import { evenFor, finishedPauseMs, firstClause, nextFloor, onlyEnglish, oneAtATime, pauseFor, ringSlice, soundsFinished, stopsMidway, sttLanguage, toWav16k, voiceHeard, type Ring } from './utterance';
 
 const ring = (size: number, written: number): Ring => {
   const r: Ring = { buf: new Float32Array(size), pos: written, rate: 16000, stop: () => undefined };
@@ -133,4 +133,16 @@ describe('nextFloor', () => {
     expect(after(180, 0.08, true, 300) * 3).toBeLessThan(0.04); // well under the voice itself
     expect(after(180, 0.08, true, 20000)).toBeGreaterThan(0.03); // steady noise is learned in the end
   });
+});
+
+describe('evenFor', () => {
+  const after = (levels: (i: number) => number) => {
+    const s = { lo: 0, hi: 0, from: 0 };
+    let even = 0;
+    for (let i = 0; i < 180; i++) even = evenFor(s, levels(i), 1000 + i * 16);
+    return even;
+  };
+  it('knows a fan by its even level', () => expect(after((i) => 0.03 + 0.003 * Math.sin(i))).toBeGreaterThan(2000));
+  it('is never long in speech, also in a loud voice', () => expect(after((i) => 0.03 + 0.1 * Math.abs(Math.sin(i / 8)))).toBeLessThan(500));
+  it('starts again after a click', () => expect(after((i) => (i === 100 ? 0.2 : 0.03))).toBeLessThan(1400));
 });
