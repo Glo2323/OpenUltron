@@ -88,6 +88,9 @@ _TOOL_PERMISSION = {
     "close_app": "desktop",
     "open_file": "desktop",
     "windows": "desktop",
+    "schedule_meeting": "desktop",
+    "change_meeting": "desktop",
+    "cancel_meeting": "desktop",
 }
 # Where these older tools can't ask first, a newer one can.
 _ASKS_THROUGH = {"opencode": "agent_task", "files_write": "project_files"}

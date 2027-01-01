@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Ultron manages your schedule in the Outlook app.** With the new Outlook for Windows
+signed in, he reads your calendar, adds meetings (also weekly ones), moves or renames them
+and deletes them after your yes. The briefs and meeting heads-ups use it too. No calendar
+link or extra sign-in is needed. He opens Outlook if it is closed and closes it again; if it
+was open, it stays open. Meetings with other people are left alone, because changing them
+sends mail. It reads Outlook's English (US) screen texts, and the PC must be on.
+
 **Projects and coding agents.** Ultron keeps track of your projects, runs their tests,
 gives work to Claude Code, OpenCode or a local model on separate copies, and checks the
 outcome itself. There is a Projects page, voice and chat commands, alerts, one place for

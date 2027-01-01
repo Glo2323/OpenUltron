@@ -834,7 +834,7 @@ _GUARD_DESKTOP = (
 )
 _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
-    "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
+    "the user's calendar (calendar_events; add_calendar_event for Google), morning_brief, read_screen (private, local), "
     "media_control, set_brightness, files (find_files, open_file, move_file), and local_filesystem. "
     "local_filesystem is Desktop-only: it can create folders, create new UTF-8 text files without overwriting, "
     "and read requested text files; it cannot delete, move, overwrite or run files. Use it for explicit "
@@ -869,7 +869,10 @@ _GUARD_MEETINGS = (
     "end, optional weekly repeat_days and repeat_until) instead of clicking through "
     "the Outlook New event window yourself. It creates the event on the user's own "
     "calendar with no attendees/invitations -- never ask for an attendee's email "
-    "unless the user explicitly asked to invite someone. Use add_calendar_event only "
+    "unless the user explicitly asked to invite someone. calendar_events reads the "
+    "Outlook app's calendar, change_meeting moves or renames a meeting and "
+    "cancel_meeting deletes one. They open Outlook when it is closed and close it "
+    "again, so don't open it first. Use add_calendar_event only "
     "for a connected Google Calendar. "
 )
 _GUARD_PHONE = (
@@ -980,6 +983,7 @@ def _modules() -> tuple[Any, ...]:
         meeting_scheduler,
         news,
         opencode_bridge,
+        outlook_calendar,
         pc_control,
         project_control,
         project_tools,
@@ -1001,6 +1005,7 @@ def _modules() -> tuple[Any, ...]:
         game_mode,
         video_learn,
         meeting_scheduler,
+        outlook_calendar,
         news,
     ]
     if desktop_control_enabled():
@@ -2773,6 +2778,11 @@ _BROWSER_WORDS = re.compile(
 )
 
 
+_SCHEDULE = re.compile(r"\b(meetings?|calendar|schedule|appointments?)\b", re.I)
+# The user wants something done in a window, not to know or change their schedule.
+_BY_HAND = re.compile(r"\b(open|click|press|tap|scroll|type|select|join)\b", re.I)
+
+
 def _named_app(text: str) -> str | None:
     low = (text or "").lower()
     return next(
@@ -2788,6 +2798,11 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
     if wanted := news.ask_for(conv, ask):
         told = _run_tool(conv, "latest_news", wanted, said)
         return f"{told}\n{news.how_to_say(wanted)}"
+    if _SCHEDULE.search(ask) and not _BY_HAND.search(ask):
+        from ultron.server import outlook_calendar
+
+        if outlook_calendar.available():
+            return None  # calendar_events reads it, whatever window is open
     about_page = _OWN_PAGE.search(ask) or (
         _OWN_PAGE.search(recent) and _PAGE_ACT.search(ask)
     )
@@ -2807,7 +2822,7 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
     named_app = _named_app(ask)
     if (
         not named_app
-        and re.search(r"\b(meetings?|calendar|schedule|appointments?)\b", ask, re.I)
+        and _SCHEDULE.search(ask)
         and not os.environ.get("GOOGLE_CALENDAR_ICS")
     ):
         named_app = "Outlook"
