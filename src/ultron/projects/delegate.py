@@ -303,7 +303,9 @@ def state(delegation: dict[str, Any]) -> dict[str, str]:
             return answer(COMPLETED, "The answer arrived and could be read.")
         return answer(COMPLETED, "The files changed. There were no tests to run.")
     if plan.status == "stopped":
-        return answer(CANCELLED, "You cancelled it.")
+        other = delegation["result"].get("handed_to")
+        why = f"{other} took it over." if other else "You cancelled it."
+        return answer(CANCELLED, why)
     worker = processes.alive(plan.worker_pid, plan.worker_started_at)
     if task.state == TaskState.RUNNING:
         if not worker:

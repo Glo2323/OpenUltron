@@ -28,7 +28,8 @@ def test_opencode_does_it_all_by_default(project, app, db, opencode, claude):  #
     assert not claude.calls() and len(opencode.calls()) == 4
     assert git(app, "status", "--porcelain") == ""
 
-    plan, build, *_ = opencode.calls()
+    plan, build, *_, last = opencode.calls()
+    assert "+def mul" in last["prompt"]
     assert plan["args"][:5] == ["run", "--format", "json", "--standalone", "--agent"]
     assert plan["args"][5] == "plan" and build["args"][5] == "build"
     assert "--auto" not in build["args"] and "Multiply too" in plan["prompt"]
@@ -104,6 +105,8 @@ def test_a_used_up_limit_hands_the_job_over(project, db, opencode, claude):  # n
     assert job["state"] == manage.DONE and claude.calls()
     assert any("Claude goes on with it" in x and "rate limit" in x for x in said())
     assert not any("needs you" in x for x in said())
+    first = db.rows("delegations", tail="ORDER BY created")[0]
+    assert delegate.state(first)["why"] == "Claude took it over."
 
 
 def test_an_agent_the_user_named_is_not_replaced(project, db, claude):  # noqa: F811
