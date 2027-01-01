@@ -115,7 +115,8 @@ TOOLS = [
     ),
     _fn(
         "calendar_events",
-        "Fresh Google Calendar events for a day ('today', 'tomorrow', a weekday or YYYY-MM-DD). "
+        "Fresh events from the user's calendar (the Outlook app on this PC, or a connected "
+        "calendar link) for a day ('today', 'tomorrow', a weekday or YYYY-MM-DD). "
         "Results are in the user's local timezone, chronologically sorted, and include stable "
         "event_id values; pass event_id to revalidate/select one exact occurrence.",
         {"day": _S, "days": _I, "event_id": _S},
@@ -625,7 +626,7 @@ def _calendar() -> Any:
     url = os.environ.get("GOOGLE_CALENDAR_ICS", "").strip()
     if not url.startswith("https://"):
         raise RuntimeError(
-            "Calendar isn't connected yet: add GOOGLE_CALENDAR_ICS (the secret iCal address) to cloud-keys.env"
+            "Calendar isn't connected yet: use the new Outlook app on this PC, or add GOOGLE_CALENDAR_ICS (the secret iCal address) to cloud-keys.env"
         )
     r = httpx.get(url, timeout=20, follow_redirects=True)
     r.raise_for_status()
@@ -743,9 +744,15 @@ def _event_id(ev: Any, start: datetime, title: str, location: str) -> str:
 
 
 def calendar_events(
-    day: str | None = "today", days: int = 1, event_id: str | None = None
+    day: str | None = "today",
+    days: int = 1,
+    event_id: str | None = None,
+    max_age: float = 0,
 ) -> list[dict[str, Any]]:
-    import recurring_ical_events
+    """The user's events, from the calendar link if there is one, else from Outlook.
+
+    `max_age`: seconds for which Outlook needn't be looked at again."""
+    from ultron.server import outlook_calendar
 
     zone_name, zone = _calendar_timezone()
     selected_day = _day(day, zone=zone)
@@ -753,6 +760,16 @@ def calendar_events(
         span = max(1, min(int(days or 1), 7))
     except (TypeError, ValueError):
         span = 1
+    if not os.environ.get("GOOGLE_CALENDAR_ICS", "").strip() and (
+        outlook_calendar.available()
+    ):
+        found = [
+            outlook_calendar.public(event)
+            for event in outlook_calendar.read(selected_day, span, max_age)
+        ]
+        return [e for e in found if not event_id or e["event_id"] == event_id]
+    import recurring_ical_events
+
     end_day = selected_day + timedelta(days=span)
     start = datetime.combine(selected_day, datetime_time.min, tzinfo=zone)
     end = datetime.combine(end_day, datetime_time.min, tzinfo=zone)
@@ -1286,9 +1303,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             args.get("days") or 1,
             args.get("event_id"),
         )
+        from ultron.server import outlook_calendar
+
+        note = outlook_calendar.unread_note()
         return _untrusted(
             "the user's calendar (event titles may come from other people)",
             {
+                **({"note": note} if note else {}),
                 "status": (
                     "event_found"
                     if events
@@ -1329,7 +1350,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         parts = {
             "weather": (lambda: ultron_brain.get_weather(city)) if city else None,
             "email": lambda: ultron_brain.check_email(3),
-            "calendar": lambda: calendar_events("today"),
+            "calendar": lambda: calendar_events("today", max_age=300),
             "news": news.for_brief,
             "projects": _projects_since_yesterday,
         }

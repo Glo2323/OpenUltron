@@ -58,7 +58,8 @@ GUIDES: dict[str, str] = {
   subject. Attach files via the paperclip/"Attach file" button if asked.
 - Reply/Forward: click Reply, Reply all or Forward under the message, type the body, then
   confirm before Send.
-- Calendar: click Calendar. Find the next meeting by scanning upcoming events in time order,
+- Calendar: first prefer calendar_events to read the schedule, change_meeting to move or
+  rename a meeting and cancel_meeting to delete one. By hand: click Calendar. Find the next meeting by scanning upcoming events in time order,
   not only today. Use the date picker / "Go to date" or the next-week view for "next week".
   Click an event to see its exact start/end, attendees, location and Teams link. Read the
   exact times from the event; never invent or estimate them.

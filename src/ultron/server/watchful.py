@@ -50,7 +50,10 @@ def _say(title: str, text: str, key: str) -> None:
 
 def _events() -> list[dict[str, Any]]:
     """Today's calendar, asked for every five minutes."""
-    if not os.environ.get("GOOGLE_CALENDAR_ICS", "").strip():
+    from ultron.server import app_tracker, outlook_calendar
+
+    link = os.environ.get("GOOGLE_CALENDAR_ICS", "").strip()
+    if not link and not outlook_calendar.available():
         return []
     if not _state["calendar"] or (
         time.monotonic() - _state["calendar"] >= CALENDAR_EVERY_S
@@ -58,7 +61,18 @@ def _events() -> list[dict[str, Any]]:
         from ultron.server import assistant_tools
 
         _state["calendar"] = time.monotonic()  # also after a failure: no hammering
-        _state["events"] = assistant_tools.calendar_events("today", days=2)
+        _state["events"] = (
+            assistant_tools.calendar_events("today", days=2)
+            if link
+            else [
+                outlook_calendar.public(event)
+                for event in outlook_calendar.upcoming(
+                    datetime.now().date(),
+                    app_tracker.idle_seconds(),
+                    notify.quiet_now(),
+                )
+            ]
+        )
     return _state["events"]
 
 
@@ -201,7 +215,7 @@ def day(now: datetime | None = None) -> dict[str, Any]:
     try:
         found["tomorrow"] = [
             {"title": e["title"], "when": e.get("when") or e.get("start")}
-            for e in assistant_tools.calendar_events("tomorrow")[:5]
+            for e in assistant_tools.calendar_events("tomorrow", max_age=300)[:5]
         ]
     except Exception as exc:
         found["tomorrow"] = f"unavailable ({exc})"
