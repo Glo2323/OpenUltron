@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ago, call, checkText, type Card, type Job, type Run, type Task } from '../lib/projects';
-import { AssignmentCard, ChatLines, GitHubNews, JobCard, OnClaude, ProjectCard, TaskCard } from './ProjectsPage';
+import { AssignmentCard, ChatLines, GitHubNews, JobCard, OnClaude, Partner, ProjectCard, TaskCard } from './ProjectsPage';
 
 const fetched = vi.hoisted(() => vi.fn());
 vi.mock('../lib/api', () => ({ apiFetch: fetched }));
@@ -34,8 +34,19 @@ describe('Projects page', () => {
     const html = renderToStaticMarkup(<ChatLines chat={{ agent: 'Claude', whole: true, left_out: false, said }} />);
     expect(html.replace(/<[^>]+>/g, '|')).toMatch(/Ultron.*Add mul.*Reads calc\.py.*Claude.*Done\./);
     expect(html).not.toContain('Only the request');
-    expect(renderToStaticMarkup(<ChatLines chat={{ agent: 'OpenCode', whole: false, left_out: false, said }} />)).toContain('OpenCode keeps no chat');
+    expect(renderToStaticMarkup(<ChatLines chat={{ agent: 'The local model', whole: false, left_out: false, said }} />)).toContain('The local model keeps no chat');
     expect(show({})).toContain('Show the chat with Claude');
+  });
+
+  it('shows who the main coding partner is', () => {
+    const agent = (a: string, name: string, ready: boolean) => ({ agent: a, name, installed: ready, ready, version: '1', why: ready ? '' : 'It isn’t installed.', permission: 'allow' });
+    const now = { agents: [agent('opencode', 'OpenCode', false), agent('claude', 'Claude', true)], partner: 'opencode', model: 'p/good', models: ['p/good'] };
+    const html = (more = {}) => renderToStaticMarkup(<Partner now={{ ...now, ...more }} act={vi.fn()} busy={false} onChange={vi.fn()} />);
+    expect(html()).toMatch(/aria-checked="true"[^>]*>OpenCode/);
+    expect(html()).toContain('Until then the other one stands in');
+    expect(html()).toContain('p/good');
+    expect(html({ partner: 'claude' })).toMatch(/aria-checked="true"[^>]*>Claude/);
+    expect(html({ partner: 'claude' })).not.toContain('p/good');
   });
 
   it('keeps the agent’s words apart from what was checked', () => {

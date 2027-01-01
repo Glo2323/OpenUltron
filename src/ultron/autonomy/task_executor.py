@@ -303,8 +303,11 @@ class OpenCodeExecutor:
         on_started: Callable[[int], None] | None = None,
         env: dict[str, str] | None = None,
         input_text: str | None = None,
+        on_line: Callable[[str], None] | None = None,
+        quiet_s: float = 0,
     ) -> tuple[subprocess.CompletedProcess[str], bool, bool, float, float]:
-        """Run a bounded child while sampling its process tree and output."""
+        """Run a bounded child while sampling its process tree and output. *on_line*
+        hears each line at once; *quiet_s* without one counts as a timeout."""
         proc = subprocess.Popen(
             command,
             cwd=workspace,
@@ -321,13 +324,21 @@ class OpenCodeExecutor:
         max_capture = 2_000_000
         stdout_parts: list[str] = []
         stderr_parts: list[str] = []
+        heard_at = [started]
 
         def drain(stream: Any, parts: list[str]) -> None:
             stored = 0
+            live = on_line if parts is stdout_parts else None
             while True:
-                chunk = stream.read(8192)
+                chunk = stream.readline() if live else stream.read(8192)
                 if not chunk:
                     return
+                if live:
+                    heard_at[0] = time.monotonic()
+                    try:
+                        live(chunk)
+                    except Exception:  # a listener must not stop the pipe
+                        pass
                 if stored < max_capture:
                     keep = chunk[: max_capture - stored]
                     parts.append(keep)
@@ -379,7 +390,10 @@ class OpenCodeExecutor:
                     cpu_seconds = max(cpu_seconds, cpu)
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
-                if time.monotonic() - started > timeout:
+                now = time.monotonic()
+                if now - started > timeout or (
+                    quiet_s and now - heard_at[0] > quiet_s
+                ):
                     timed_out = True
                     OpenCodeExecutor._terminate_tree(proc, root)
                     break

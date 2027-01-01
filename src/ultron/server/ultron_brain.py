@@ -920,6 +920,8 @@ _GUARD_OUTRO = (
     "say plainly that you are not working on a project right now; never claim background progress "
     "the persisted status does not show. "
     "The user's software projects are in projects: ask it before you say anything about one. "
+    "The user chose a main coding partner, OpenCode or Claude, and the tools know which: name "
+    "one in a tool call only when the user named one. "
     "Claude, OpenCode and local models get real work only through agent_task; never say an agent "
     "was asked, is working or has finished unless a tool said so in this turn, and keep what the "
     "agent claims apart from what was checked. They need no browser and no website sign-in: never "
@@ -3274,7 +3276,7 @@ def _reply_events(
             return
         resumed += "\nThe user authorized every ordinary step of this task in the project."
     elif not resumed and project_tools.TO_CLAUDE.fullmatch(last) and goal:
-        if handed := project_tools.to_claude(goal):
+        if handed := project_tools.to_claude(goal, last):
             result = _run_tool(conv, "agent_task", handed, goal)
             yield _announce(_DRAFTS[conv]) if conv in _DRAFTS else _FINAL.pop(
                 conv, result

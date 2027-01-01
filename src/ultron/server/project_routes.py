@@ -236,7 +236,30 @@ def delete_fact(fact_id: int, request: Request) -> dict[str, Any]:
 @project_router.get("/agents-ready")
 def ready_agents(request: Request) -> dict[str, Any]:
     _guard(request)
-    return {"agents": agents.overview()}
+    store = default_store()
+    chosen = agents.opencode_model(store).partition("/")[2]
+    return {
+        "agents": agents.overview(),
+        "partner": agents.partner(store),
+        "model": "" if chosen == "default" else chosen,
+        "models": agents.opencode_models(),
+    }
+
+
+class _Partner(BaseModel):
+    agent: str | None = None
+    model: str | None = None  # of OpenCode; "" is its own default
+
+
+@project_router.post("/partner")
+def choose_partner(body: _Partner, request: Request) -> dict[str, Any]:
+    _guard(request, body=True)
+    with _said():
+        if body.model is not None:
+            agents.set_opencode_model(body.model)
+        if body.agent is not None:
+            manage.switch(body.agent)
+    return {"partner": agents.partner()}
 
 
 class _Task(BaseModel):

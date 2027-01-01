@@ -1,12 +1,12 @@
 """Ultron manages a project by himself: plan, hand out, check, report, be graded.
 
-The user gives a goal and one yes. Claude plans it, then does it step by step on
-branches of its own, each built on the last. Ultron's own checks decide whether a
-step counts; a failed one goes back once, and then Claude plans another way with what
-was learned. At the end a fresh Claude session compares the result with the goal. A big
-goal, such as "to a production level", goes on in rounds until nothing is missing.
-Nothing enters the user's project until they say merge, and nothing is published. The
-grade and comment they give go into the next plan.
+The user gives a goal. Their coding partner, OpenCode or Claude, plans it, then does it
+step by step on branches of its own, each built on the last. Ultron's own checks decide
+whether a step counts; a failed one goes back once, and then the partner plans another
+way with what was learned. At the end a fresh session of it compares the result with the
+goal. A big goal, such as "to a production level", goes on in rounds until nothing is
+missing. Nothing enters the user's project until they say merge, and nothing is
+published. The grade and comment they give go into the next plan.
 """
 
 from __future__ import annotations
@@ -56,9 +56,10 @@ def open_jobs(store: ProjectStore | None = None) -> list[dict[str, Any]]:
     )
 
 
-def ready(project: dict[str, Any], store: ProjectStore | None = None) -> None:
+def ready(
+    project: dict[str, Any], store: ProjectStore | None = None, wanted: str = ""
+) -> None:
     """Refuse now what would only get stuck later."""
-    policy.require(agents.PERMISSION["claude"])
     if busy := open_jobs(store):
         other = (store or default_store()).get("projects", busy[0]["project_id"])
         raise ManageError(
@@ -72,23 +73,27 @@ def ready(project: dict[str, Any], store: ProjectStore | None = None) -> None:
             f"{project['name']} needs Git with a first commit before I can manage it. "
             "Without that I can't keep the work apart from yours."
         )
-    state = agents.check("claude")
-    if not state["ready"]:
-        raise ManageError(f"Claude can't work now: {state['why']}")
+    try:
+        agent, _ = agents.able(wanted, store)
+    except ValueError as exc:
+        raise ManageError(f"No coding partner can work now: {exc}") from exc
+    policy.require(agents.PERMISSION[agent])
 
 
 def start(
-    project: dict[str, Any], goal: str = "", store: ProjectStore | None = None
-) -> dict[str, Any]:
+    project: dict[str, Any], goal: str = "", store: ProjectStore | None = None,
+    agent: str = "",
+) -> dict[str, Any]:  # fmt: skip
+    """*agent*: only when the user named one for this job."""
     store = store or default_store()
-    ready(project, store)
+    ready(project, store, agent)
     goal = " ".join(goal.split()) or project["objective"] or ANYTHING
     if len(goal) > 2000:
         raise ManageError("That goal is too long. Keep it under 2,000 characters.")
     job_id, now = new_id("m"), time.time()
     store.insert(
         "jobs", id=job_id, project_id=project["id"], goal=goal, state=PLANNING,
-        steps=[], result={"base": git.head(Path(project["path"]))},
+        steps=[], result={"base": git.head(Path(project["path"])), "agent": agent},
         created=now, updated=now,
     )  # fmt: skip
     store.record(project["id"], "user", "managed", f"Asked Ultron to manage: {goal}")
@@ -104,7 +109,7 @@ def again(
     project = store.get("projects", job["project_id"])
     if project is None:
         raise ManageError("Its project is no longer registered.")
-    new = start(project, job["goal"], store)
+    new = start(project, job["goal"], store, job["result"].get("agent", ""))
     old, result = job["result"], dict(new["result"])
     lines = [f"- {s['title']}: {s['state']}" for s in job["steps"]]
     failed = next((s for s in reversed(job["steps"]) if s["state"] == "failed"), {})
@@ -238,14 +243,75 @@ def _launch(job: dict[str, Any], store: ProjectStore) -> None:
     else:
         request, title = _check_request(job), "Compare the result with the goal"
     try:
+        agent, why = agents.able(job["result"].get("agent", ""), store)
+        if why and job["result"].get("stand_in") != agent:
+            _stands_in(job, agent, why, store)
         d = delegate.start(
-            project, "claude", kind, request[:6000], title=title, parent_id=job["id"],
+            project, agent, kind, request[:6000], title=title, parent_id=job["id"],
             onto=onto, store=store,
         )  # fmt: skip
     except (ValueError, policy.Refused, GitError, OSError) as exc:
         _end(job, STUCK, str(exc), store)
         return
     store.update("jobs", job["id"], task=d["id"])
+
+
+def _stands_in(job: dict[str, Any], agent: str, why: str, store: ProjectStore) -> None:
+    """Say once that the other partner does the work, as it may use another plan."""
+    result = {**job["result"], "stand_in": agent}
+    store.update("jobs", job["id"], result=result)
+    job["result"] = result
+    name = agents.NAMES[agent]
+    _tell(job, "milestone", f"{name} takes over in {{}}",
+          f"{{}}: {agents.NAMES[agents.other(agent)]} can't work now: "
+          f"{why.rstrip('. ')}. {name} goes on with it.", f"stand-in-{agent}",
+          store)  # fmt: skip
+
+
+def relief(d: dict[str, Any], store: ProjectStore) -> str:
+    """The partner that goes on when the one of this task waits for the user, for a
+    sign-in or a used-up limit. "" when they wanted this one, or both had a turn."""
+    job = store.get("jobs", d["parent_id"]) if d["parent_id"].startswith("m_") else None
+    if not job or d["agent"] not in agents.PARTNERS:
+        return ""
+    if job["result"].get("agent") or job["result"].get("stand_in"):
+        return ""
+    if delegate.state(d)["state"] != delegate.BLOCKED:
+        return ""
+    agent = agents.other(d["agent"])
+    return agent if agents.check(agent)["ready"] else ""
+
+
+def _blocked(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> None:
+    agent = relief(d, store)
+    if not agent:
+        return
+    now = delegate.state(d)
+    _stands_in(job, agent, now["why"] or "it is waiting for you", store)
+    # The job first: a cancelled task would otherwise count as the user's stop.
+    result = {**job["result"], "agent": agent}
+    _move(job, store, result=result)
+    delegate.cancel(d, store)
+
+
+def name_of(job: dict[str, Any], store: ProjectStore) -> str:
+    """Who works on it: the agent of its task, or the one that gets the next."""
+    d = store.get("delegations", job["task"]) if job["task"] else None
+    return agents.NAMES[
+        d["agent"] if d else job["result"].get("agent") or agents.partner(store)
+    ]
+
+
+def switch(agent: str, store: ProjectStore | None = None) -> dict[str, Any] | None:
+    """Make *agent* the main partner, also for the job that is going on: its next step
+    is the first one for the new partner."""
+    store = store or default_store()
+    agents.set_partner(agent, store)
+    jobs = open_jobs(store)
+    for job in jobs:
+        result = {**job["result"], "agent": "", "stand_in": ""}
+        store.update("jobs", job["id"], result=result)
+    return jobs[0] if jobs else None
 
 
 def _move(job: dict[str, Any], store: ProjectStore, **values: Any) -> None:
@@ -278,7 +344,8 @@ def advance(job: dict[str, Any], store: ProjectStore | None = None) -> None:
     if d is None:
         _end(job, STUCK, "The record of its task is gone.", store)
     elif not d["outcome"]:
-        return  # the monitor settles it, and says so when it needs the user
+        # The monitor settles it, and says so when it needs the user.
+        _blocked(job, d, store)
     elif d["outcome"] == delegate.CANCELLED:
         _end(job, STOPPED, "You cancelled its task.", store)
     elif job["state"] == PLANNING:
@@ -299,7 +366,9 @@ def _step(problem: str, fix: str) -> dict[str, Any]:
 
 def _planned(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> None:
     if d["outcome"] == delegate.FAILED:
-        _end(job, STUCK, f"Claude gave no plan I can use. {d['result']['why']}", store)
+        name = agents.NAMES[d["agent"]]
+        why = f"{name} gave no plan I can use. {d['result']['why']}"
+        _end(job, STUCK, why, store)
         return
     steps = [_step(f["problem"], f["fix"]) for f in d["result"].get("findings", [])]
     steps = steps[:MAX_STEPS]
@@ -307,7 +376,8 @@ def _planned(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> Non
         said = d["result"].get("summary") or "It gave no reason."
         _drop(d["id"], store)
         if not any(s["state"] == "done" for s in job["steps"]):
-            why = f"Claude sees nothing to do. It says: {said}"
+            name = agents.NAMES[d["agent"]]
+            why = f"{name} sees nothing to do. It says: {said}"
             _end(job, DONE, why, store)
         elif job["result"].get("unseen"):
             _move(job, store, state=CHECKING)
@@ -329,6 +399,7 @@ def _planned(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> Non
 def _worked(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> None:
     steps, at = [dict(s) for s in job["steps"]], job["at"]
     step, result = steps[at], dict(job["result"])
+    name = agents.NAMES[d["agent"]]
     step["tries"] += 1
     step["task"] = d["id"]
     if d["outcome"] == delegate.FAILED:
@@ -338,19 +409,19 @@ def _worked(job: dict[str, Any], d: dict[str, Any], store: ProjectStore) -> None
         said = d["result"].get("said", "").strip()
         step["failed"] = f"{d['result'].get('why', '')}\n{output}".strip()[-1500:]
         if said:
-            step["failed"] += f"\nWhat Claude said at the end: {said[-1200:]}"
+            step["failed"] += f"\nWhat {name} said at the end: {said[-1200:]}"
         if step["tries"] < TRIES:
             _move(job, store, steps=steps, result=result)
             return
         step["state"] = "failed"
         result["replans"] = result.get("replans", 0) + 1
-        says = f" Claude says: {in_short(said)}" if said else ""
+        says = f" {name} says: {in_short(said)}" if said else ""
         if result["replans"] <= MAX_REPLANS:
             result["trouble"] = f"Step “{step['title']}” failed. {step['failed']}"
             _move(job, store, state=PLANNING, steps=steps, result=result)
             _tell(job, "milestone", "I try {} another way",
                   f"{{}}: step {at + 1}, “{step['title']}”, didn't pass my checks: "
-                  f"{_reason(d)}.{says} I don't stop: Claude looks why and plans "
+                  f"{_reason(d)}.{says} I don't stop: {name} looks why and plans "
                   "another way.", f"replan{result['replans']}", store)  # fmt: skip
             return
         store.update("jobs", job["id"], steps=steps, result=result)
@@ -477,6 +548,21 @@ def _end(job: dict[str, Any], state: str, why: str, store: ProjectStore) -> None
     _tell(now, kind, title, words(now, store), "end", store)
 
 
+def unmerged(
+    project_id: str, store: ProjectStore | None = None
+) -> dict[str, Any] | None:
+    """The project's last job, when its work is ready but not in the project yet."""
+    store = store or default_store()
+    jobs = store.rows("jobs", "project_id=?", (project_id,), "ORDER BY created DESC")
+    for job in jobs[:5]:
+        if job["state"] in OPEN or not job["result"].get("last"):
+            continue
+        d = store.get("delegations", job["result"]["last"])
+        done = d and (d["result"].get("merged") or d["result"].get("dropped"))
+        return job if d and not done and job["result"].get("files") else None
+    return None
+
+
 def _tell(
     job: dict[str, Any], kind: str, title: str, text: str, key: str, store: ProjectStore
 ) -> None:
@@ -527,8 +613,9 @@ def grade(
             except (ManageError, policy.Refused) as exc:
                 return f"{mark} it is. I can't go on right now: {exc}"
             return (
-                f"{mark} it is, and I'm not done. I take it up again now: Claude finds "
-                "out why it failed and plans another way."
+                f"{mark} it is, and I'm not done. I take it up again now: "
+                f"{agents.NAMES[agents.partner(store)]} finds out why it failed and "
+                "plans another way."
             )
         return (
             f"{mark} it is. I tried this {MAX_AGAIN + 1} times. Tell me what to do "
@@ -585,6 +672,7 @@ def view(job: dict[str, Any], store: ProjectStore | None = None) -> dict[str, An
              "tested": bool(s.get("tested"))}
             for s in job["steps"]
         ],
+        "agent": name_of(job, store),
         "why": result.get("why", ""), "files": result.get("files", []),
         "judgement": result.get("judgement", ""), "grade": job["grade"],
         "comment": job["comment"], "created": job["created"],
@@ -596,18 +684,20 @@ def view(job: dict[str, Any], store: ProjectStore | None = None) -> dict[str, An
 
 
 def words(job: dict[str, Any], store: ProjectStore | None = None) -> str:
-    """How it is going, from the checks and not from what Claude claims."""
+    """How it is going, from the checks and not from what an agent claims."""
     store = store or default_store()
     project = store.get("projects", job["project_id"])
     name = project["name"] if project else "The project"
     steps, result = job["steps"], job["result"]
+    agent = name_of(job, store)
     done = [s for s in steps if s["state"] == "done"]
     if job["state"] == PLANNING:
         if done:
             return (
-                f"{name}: {len(done)} step(s) done. Claude plans what is still missing."
+                f"{name}: {len(done)} step(s) done. {agent} plans what is still "
+                "missing."
             )
-        return f"{name}: Claude is making the plan. Goal: {job['goal'][:200]}"
+        return f"{name}: {agent} is making the plan. Goal: {job['goal'][:200]}"
     if job["state"] == WORKING:
         now = steps[job["at"]]
         again = ", second try" if now["tries"] else ""
@@ -617,7 +707,7 @@ def words(job: dict[str, Any], store: ProjectStore | None = None) -> str:
         )
     if job["state"] == CHECKING:
         return (
-            f"{name}: all {len(steps)} step(s) are done. A fresh Claude session "
+            f"{name}: all {len(steps)} step(s) are done. A fresh {agent} session "
             "compares the result with the goal."
         )
     text = [f"{name}: {job['state'].lower()}."]
@@ -664,9 +754,12 @@ __all__ = [
     "open_jobs",
     "ready",
     "report_card",
+    "name_of",
     "start",
     "stop",
+    "switch",
     "tick",
+    "unmerged",
     "view",
     "words",
 ]

@@ -168,7 +168,10 @@ def start(
             "claude_code/plan" if kind == "review" else "claude_code/build",
             "claude/default",
         ),
-        "opencode": ("plan" if kind == "review" else "build", "opencode/default"),
+        "opencode": (
+            "opencode/plan" if kind == "review" else "opencode/build",
+            agents.opencode_model(store),
+        ),
         "local": ("native_react", f"ollama/{ready['version']}"),
     }[agent]  # fmt: skip
     attempts = 2 if kind == "review" or own_copy else 1

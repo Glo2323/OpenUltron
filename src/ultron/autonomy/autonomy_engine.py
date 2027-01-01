@@ -20,6 +20,8 @@ from ultron.autonomy.models import (
     verification_is_complete,
 )
 from ultron.autonomy.native_executor import NativeAgentExecutor
+from ultron.autonomy.opencode_executor import AGENTS as OPENCODE_AGENTS
+from ultron.autonomy.opencode_executor import OpenCodeProjectExecutor
 from ultron.autonomy.progress_reporter import ProgressReporter
 from ultron.autonomy.recovery_manager import RecoveryManager
 from ultron.autonomy.task_executor import (
@@ -542,6 +544,8 @@ class AutonomyEngine:
             return NativeAgentExecutor()
         if project.agent in CLAUDE_AGENTS:
             return ClaudeCodeExecutor()
+        if project.agent in OPENCODE_AGENTS:
+            return OpenCodeProjectExecutor()
         return OpenCodeExecutor()
 
     def _result(

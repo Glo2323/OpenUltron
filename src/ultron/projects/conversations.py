@@ -169,7 +169,7 @@ def recent(project: Path, limit: int = 20) -> dict[str, Any]:
 _MOST_SAID, _LONGEST = 200, 8000
 _DOES = {
     "Read": "Reads", "Edit": "Changes", "MultiEdit": "Changes", "Write": "Writes",
-    "Grep": "Searches for", "Glob": "Looks for", "Bash": "Runs",
+    "Grep": "Searches for", "Glob": "Looks for", "Bash": "Runs", "Shell": "Runs",
 }  # fmt: skip
 
 
@@ -185,6 +185,12 @@ def _step(part: dict[str, Any], workspace: str) -> str:
         ),
         "",
     )
+    return step_words(name, about, workspace)
+
+
+def step_words(name: str, about: str, workspace: str) -> str:
+    """ "Changes app.py": the same words for every agent's tools."""
+    name = name[:1].upper() + name[1:]
     if about.lower().startswith(workspace.lower()):
         about = about[len(workspace) :].lstrip("\\/") or "the project folder"
     # A command can write a whole file: its first line says enough.
@@ -222,10 +228,10 @@ def _between(path: Path, workspace: str) -> list[dict[str, Any]]:
 def of_task(d: dict[str, Any], project: Path) -> dict[str, Any]:
     """What Ultron and the agent of a task said to each other so far, oldest first.
 
-    ``whole`` is False when only the request and the last answer are known: OpenCode
-    and the local model keep no file that can be read, and Claude Code deletes old ones.
+    ``whole`` is False when only the request and the last answer are known: the local
+    model keeps no record, and Claude Code deletes old ones.
     """
-    from ultron.projects import agents, delegate
+    from ultron.projects import agents, chatlog, delegate
     from ultron.server.ultron_safety import redact
 
     if not policy.is_approved(project):
@@ -241,6 +247,8 @@ def of_task(d: dict[str, Any], project: Path) -> dict[str, Any]:
                     said += reversed(_between(path, d["workspace"]))
                 except OSError:
                     pass  # it is being written
+    elif task := delegate.task_of(d):
+        said = chatlog.read(task.id)
     whole = bool(said)
     if not said:
         task = delegate.task_of(d)

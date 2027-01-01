@@ -16,6 +16,7 @@ from ultron.autonomy.project_worker import default_controller
 from ultron.projects import (
     agents,
     assign,
+    chatlog,
     commands,
     delegate,
     elsewhere,
@@ -49,7 +50,7 @@ class Monitor:
         ]  # fmt: skip
         if time.time() - self._repos_at >= REPO_EVERY_S:
             self._repos_at = time.time()
-            parts += [self.repositories, self.sessions, self.github]
+            parts += [self.repositories, self.sessions, self.github, chatlog.prune]
         for part in parts:
             try:
                 part()
@@ -70,6 +71,8 @@ class Monitor:
             now = delegate.state(d)
             if d["parent_id"].startswith("a_"):
                 continue  # the assignment itself finds another way, or asks
+            if now["state"] == delegate.BLOCKED and manage.relief(d, store):
+                continue  # the other partner takes over below
             if now["state"] in (delegate.BLOCKED, delegate.UNKNOWN):
                 lost = now["state"] == delegate.UNKNOWN
                 notify.alert(

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, CircleStop, FolderPlus, GitBranch, Play, RefreshCw } from 'lucide-react';
 import {
   ago, call, checkText, GRADES, ProjectError,
-  type Agent, type Assignment, type Card, type Chat, type Conversation, type Elsewhere, type Job, type Notifications, type Overview, type Permissions, type Report, type Run, type State, type Task,
+  type Agent, type Assignment, type Card, type Chat, type Conversation, type Elsewhere, type Job, type Notifications, type Overview, type Partners, type Permissions, type Report, type Run, type State, type Task,
 } from '../lib/projects';
 
 const COLOR: Record<State, string> = {
@@ -79,7 +79,7 @@ const OPEN_TASK = ['Queued', 'Running', 'Blocked', 'Unknown', 'Not started'];
 export function ChatLines({ chat }: { chat: Chat }) {
   return (
     <>
-      {!chat.whole && <p className="text-xs">Only the request and the answer so far are here. {chat.agent === 'Claude' ? 'Claude Code has no chat saved for this task, or it hasn’t started writing yet.' : `${chat.agent} keeps no chat that Ultron can show.`}</p>}
+      {!chat.whole && <p className="text-xs">Only the request and the answer so far are here. {chat.agent === 'Claude' || chat.agent === 'OpenCode' ? 'There is no chat saved for this task, or the agent hasn’t started writing yet.' : `${chat.agent} keeps no chat that Ultron can show.`}</p>}
       {chat.left_out && <p className="text-xs">The start is left out, because this chat is long.</p>}
       {chat.said.map((s, i) => (s.who === 'step'
         ? <p key={i} className="text-xs break-words pl-3" style={{ color: 'var(--color-text-tertiary)' }}>{s.text}</p>
@@ -208,8 +208,42 @@ export function TaskCard({ task, act, busy }: { task: Task; act: Act; busy: bool
   );
 }
 
-function NewTask({ report, agents, act, busy }: { report: Report; agents: Agent[]; act: Act; busy: boolean }) {
-  const [agent, setAgent] = useState('claude');
+/** Who gets the user's projects, and with which model. */
+export function Partner({ now, act, busy, onChange }: { now: Partners; act: Act; busy: boolean; onChange: () => Promise<void> }) {
+  const save = (body: { agent?: string; model?: string }) => void act(async () => { await call('partner', body); await onChange(); });
+  const chosen = now.agents.find((a) => a.agent === now.partner);
+  return (
+    <Section title="Main coding partner" note="Plans and builds your projects with Ultron. Name the other one for a single job, such as “fix the login with Claude”.">
+      <div role="radiogroup" aria-label="Main coding partner" className="flex flex-wrap gap-2">
+        {[['opencode', 'OpenCode'], ['claude', 'Claude']].map(([agent, name]) => (
+          <button
+            key={agent} type="button" role="radio" aria-checked={now.partner === agent} disabled={busy} onClick={() => save({ agent })}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+            style={now.partner === agent
+              ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: '1px solid transparent' }
+              : { background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      {chosen && !chosen.ready && <p className="text-xs" style={{ color: 'var(--color-warning)' }}>{chosen.why} Until then the other one stands in.</p>}
+      {now.partner === 'opencode' && now.models.length > 0 && (
+        <label className="text-xs flex flex-wrap gap-2 items-center">
+          OpenCode’s model
+          <select value={now.model} disabled={busy} onChange={(e) => save({ model: e.target.value })} className="rounded-lg px-2 py-1.5 max-w-full" style={field}>
+            <option value="">The one OpenCode used last</option>
+            {now.models.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </label>
+      )}
+    </Section>
+  );
+}
+
+function NewTask({ report, agents, partner, act, busy }: { report: Report; agents: Agent[]; partner: string; act: Act; busy: boolean }) {
+  const [picked, setAgent] = useState('');
+  const agent = picked || partner;
   const [kind, setKind] = useState<'review' | 'build'>('review');
   const [then, setThen] = useState('');
   const [request, setRequest] = useState('');
@@ -342,7 +376,7 @@ function Manage({ report, act, busy }: { report: Report; act: Act; busy: boolean
   const [goal, setGoal] = useState('');
   const open = report.jobs.some((j) => j.open);
   return (
-    <Section title="Let Ultron manage it" note="He plans it with Claude, tests each step and reports. Nothing goes into your project until you merge it.">
+    <Section title="Let Ultron manage it" note="He plans it with your main coding partner, tests each step and reports. Nothing goes into your project until you merge it.">
       {!open && (
         <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void act(async () => { await call(`projects/${report.project.id}/manage`, { goal }); setGoal(''); }); }}>
           <input
@@ -442,7 +476,7 @@ function RunRow({ run, act, busy }: { run: Run; act: Act; busy: boolean }) {
   );
 }
 
-export function Detail({ report, agents, act, busy, onBack }: { report: Report; agents: Agent[]; act: Act; busy: boolean; onBack: () => void }) {
+export function Detail({ report, agents, partner = 'opencode', act, busy, onBack }: { report: Report; agents: Agent[]; partner?: string; act: Act; busy: boolean; onBack: () => void }) {
   const [log, setLog] = useState<Run | null>(null);
   const [note, setNote] = useState('');
   const { project, repository: repo } = report;
@@ -507,7 +541,7 @@ export function Detail({ report, agents, act, busy, onBack }: { report: Report; 
           )}
         </Section>
         <Section title="Give an agent a task" note="Ultron tracks it, checks the result and tells you.">
-          <NewTask report={report} agents={agents} act={act} busy={busy} />
+          <NewTask report={report} agents={agents} partner={partner} act={act} busy={busy} />
         </Section>
       </div>
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -628,7 +662,9 @@ export function ProjectsPage() {
   const [data, setData] = useState<Overview | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [openId, setOpenId] = useState('');
-  const [agents, setAgents] = useState<Agent[]>([]);
+  const [partners, setPartners] = useState<Partners | null>(null);
+  const agents = partners?.agents ?? [];
+  const ask = useCallback(async () => setPartners(await call<Partners>('agents-ready')), []);
   const [settings, setSettings] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -664,7 +700,7 @@ export function ProjectsPage() {
     const timer = setInterval(tick, 5000);
     return () => { live = false; clearInterval(timer); };
   }, [load]);
-  useEffect(() => { call<{ agents: Agent[] }>('agents-ready').then((r) => setAgents(r.agents)).catch(() => {}); }, []);
+  useEffect(() => { ask().catch(() => {}); }, [ask]);
 
   const shown = report && report.project.id === openId ? report : null;
   return (
@@ -681,7 +717,7 @@ export function ProjectsPage() {
         {data?.stopped && <p role="status" className="rounded-xl p-3 mb-4 text-sm" style={{ ...box, borderColor: 'var(--color-warning)', color: 'var(--color-text)' }}>Everything is stopped. No agent, command or automation runs until you let it.</p>}
         {settings ? <Settings act={act} busy={busy} />
           : openId ? (shown
-            ? <Detail report={shown} agents={agents} act={act} busy={busy} onBack={() => setOpenId('')} />
+            ? <Detail report={shown} agents={agents} partner={partners?.partner} act={act} busy={busy} onBack={() => setOpenId('')} />
             : <p className="text-sm" style={dim}>Looking at the project…</p>)
           : data ? (
             <>
@@ -692,6 +728,7 @@ export function ProjectsPage() {
               <div className="grid gap-4 lg:grid-cols-2">
                 {data.elsewhere && <OnClaude found={data.elsewhere} act={act} busy={busy} />}
                 <AddFolder data={data} act={act} busy={busy} />
+                {partners && <Partner now={partners} act={act} busy={busy} onChange={ask} />}
                 <Section title="Agents">
                   {agents.length === 0 && <p>Asking them…</p>}
                   {agents.map((a) => <p key={a.agent}><b style={{ color: 'var(--color-text)' }}>{a.name}</b> {a.version} {a.ready ? 'is ready.' : a.why}</p>)}

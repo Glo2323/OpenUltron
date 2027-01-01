@@ -157,3 +157,10 @@ def test_pages_only_the_readme_names(tmp_path):
     found = demo.pages_of(tmp_path)
     assert "/ops" in found
     assert not {"/users/:id", "/users/", "/monitors", "/logout"} & set(found)
+
+
+def test_says_that_finished_work_is_not_in_it(show, db, project, monkeypatch):  # noqa: F811
+    job = {"goal": "Multiply", "result": {"files": ["calc.py"]}}
+    monkeypatch.setattr(demo.manage, "unmerged", lambda *a: job)
+    said = show[0]()
+    assert "WITHOUT my finished work on “Multiply”" in said and "merge it" in said
