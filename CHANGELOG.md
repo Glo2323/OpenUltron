@@ -43,6 +43,10 @@ is too. When one can't work, the other stands in.
 its own port and with an empty database of its own, and tells what was done. Your version
 and your data aren't touched.
 
+**The morning brief knows where you live.** Say "I live in" and your city, or "no, I'm in
+Dallas, not Houston", and that city counts for the weather and the brief from then on.
+Before, the AI model filled in the city each morning, and a correction could get lost.
+
 **A restart of Ultron no longer ends your apps.** "Ultron, restart" used to stop the apps
 he had started for you and agents in the middle of a task, and then reported that an app
 "lost its supervisor". They now keep running. Quitting Ultron still ends them.

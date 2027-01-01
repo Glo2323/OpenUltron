@@ -445,8 +445,8 @@ TOOLS = [
                         "type": "string",
                         "description": (
                             "City, region or country, e.g. Hyderabad or Kerala. Omit "
-                            "to use ULTRON_HOME_CITY; if that is unset the tool asks "
-                            "which city."
+                            "for the home city the user saved (or ULTRON_HOME_CITY); "
+                            "if there is none the tool asks which city."
                         ),
                     }
                 },
@@ -692,13 +692,15 @@ def _local_weather_city() -> str:
     Time", and everyone in India in New Delhi. Asking costs one question and
     is right.
     """
-    return os.environ.get("ULTRON_HOME_CITY", "").strip()
+    from ultron.server import home_city
+
+    return home_city.get()
 
 
 def get_weather(location: str) -> dict[str, Any]:
     """Current weather and today/tomorrow forecast.
 
-    Without a `location`, uses ULTRON_HOME_CITY; with neither, asks which city
+    Without a `location`, uses the saved home city; with neither, asks which city
     rather than inferring one.
     """
     location = str(location or "").strip()[:100]
@@ -708,8 +710,8 @@ def get_weather(location: str) -> dict[str, Any]:
         location = _local_weather_city()
         if not location:
             return {
-                "error": "Which city? I don't have one saved. Say the city, or set "
-                "ULTRON_HOME_CITY in cloud-keys.env and I'll remember it."
+                "error": "Which city? I don't have one saved. Say I live in, and the "
+                "city, and I'll remember it. (Or set ULTRON_HOME_CITY in cloud-keys.env.)"
             }
     try:
         place = _geocode(location)
@@ -2622,10 +2624,14 @@ def _instant(conv: str, said: str) -> str | None:
     # "Ultron, restart": without this a model would only say that it does.
     if re.fullmatch(r"\W*ultron\W+(restart|reboot|reload)( now)?\W*", said, re.I):
         text = "restart yourself"
-    from ultron.server import news, project_tools
+    from ultron.server import home_city, news, project_tools
 
     if story := news.open_asked(conv, text):
         return _run_tool(conv, "latest_news", story, said)
+
+    if place := home_city.heard(text) or home_city.heard(said):
+        if answer := home_city.save(place, sure=False):
+            return answer
 
     wanted = project_tools.phrase(text, said)
     if wanted:

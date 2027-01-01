@@ -46,6 +46,7 @@ from ultron import languages
 from ultron.core.paths import get_config_dir
 from ultron.core.utils import open_path
 from ultron.first_run import ollama_host
+from ultron.server import home_city
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -138,13 +139,16 @@ TOOLS = [
     _fn(
         "morning_brief",
         "Everything for a morning brief: weather, unread mail, today's calendar, reminders, "
-        "the user's projects and top news.",
-        {
-            "city": {
-                "type": "string",
-                "description": "User's home city if known from memory",
-            }
-        },
+        "the user's projects and top news. It knows the user's city.",
+    ),
+    _fn(
+        "set_home_city",
+        "Save where the user lives, for the weather and the morning brief. Call it whenever "
+        "the user says where they live or are based, or that you have their city or location "
+        "wrong and which one is right. Saying sorry without calling it changes nothing. "
+        "city: as they said it, with the state or country if they named one.",
+        {"city": _S},
+        ["city"],
     ),
     _fn(
         "evening_brief",
@@ -1205,6 +1209,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return "Nothing to remember."
         if looks_secret(fact):
             return "I don't store passwords, codes or keys. Keep those in a password manager."
+        if home := home_city.says_home(fact):
+            return home_city.save(home, fact=fact)
         with _lock, db() as con:
             con.execute(
                 "INSERT OR IGNORE INTO memory (fact, ts) VALUES (?,?)",
@@ -1239,9 +1245,18 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "DELETE FROM learned WHERE id=?", [(i,) for i, _ in learned]
             )
         gone += learned
+        if any(home_city.says_home(fact) for _, fact in gone):
+            home_city.forget()
         if not gone:
             return "I had nothing like that saved."
         return "Forgot: " + "; ".join(fact for _, fact in gone)  # so a slip is noticed
+
+    if name == "set_home_city":
+        city = str(args.get("city") or "").strip()
+        first = re.findall(r"\w+", city)[:1]
+        if not first or not re.search(rf"\b{re.escape(first[0])}\b", said, re.I):
+            return "Only save a city the user just named. Ask which city is right."
+        return home_city.save(city)
 
     if name == "recall":
         with _lock, db() as con:
@@ -1346,7 +1361,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         from ultron.server import news, ultron_brain
 
         brief: dict[str, Any] = {"date": f"{datetime.now():%A %d %B}"}
-        city = str(args.get("city") or os.environ.get("ULTRON_HOME_CITY", "")).strip()
+        # Never the model's idea of it: that was wrong day after day.
+        city = home_city.get()
         parts = {
             "weather": (lambda: ultron_brain.get_weather(city)) if city else None,
             "email": lambda: ultron_brain.check_email(3),
@@ -1359,7 +1375,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 brief[key] = (
                     fn()
                     if fn
-                    else "unknown city: ask the user to say 'remember I live in <city>'"
+                    else "unknown city: ask the user to say 'I live in <city>'"
                 )
             except Exception as exc:
                 brief[key] = f"unavailable ({exc})"
