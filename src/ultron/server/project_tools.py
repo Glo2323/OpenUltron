@@ -30,6 +30,7 @@ from ultron.projects import (
     github,
     manage,
     policy,
+    preview,
     registry,
     secrets,
     status,
@@ -72,12 +73,13 @@ TOOLS = [
         "'what is Claude doing'. list, unfinished, find_new (look in approved folders), "
         "add (needs folder), create (a new empty one, named project), approve_folder (a folder that holds projects), open, "
         "running (is the app running), demo (start the app if needed, open it and tell what "
-        "it shows: use it for 'give me a demo' and 'show me it working'), test, build, lint, dev (start it), remember and "
+        "it shows; finished work that isn't merged is shown in a separate copy: use it for 'give me a "
+        "demo', 'demo the changes' and 'show me it working'), stop_demo, test, build, lint, dev (start it), remember and "
         "github (pull requests and their checks), conversation (says when the user "
         "and Claude Code last talked here and where to read it), recall (notes; kind is note, decision, problem, solution, blocker, milestone, "
         "objective or preference), watch_claude (say when Claude's session ends).",
         ["status", "list", "unfinished", "find_new", "add", "create", "approve_folder", "open",
-         "running", "demo", "test", "build", "lint", "dev", "remember", "recall",
+         "running", "demo", "stop_demo", "test", "build", "lint", "dev", "remember", "recall",
          "watch_claude", "github", "conversation"],
         project=_PROJECT, folder="Full path, for add and approve_folder.",
         text="What to remember or look for.", kind="Kind of note.",
@@ -278,6 +280,9 @@ def _projects(action: str, args: dict[str, Any], said: str = "") -> Any:
     if action not in ("status", "list", "unfinished", "running", "recall"):
         policy.require("files_read")  # looking stays possible in an emergency stop
     name = _text(args, "project")
+    if action == "stop_demo":
+        ended = preview.close_all()
+        return "The demo is closed." if ended else "No demo of new work is open."
     if action in ("list", "unfinished"):
         found = status.overview()
         if action == "unfinished":
@@ -365,7 +370,9 @@ def _projects(action: str, args: dict[str, Any], said: str = "") -> Any:
     if action == "demo":
         policy.require("commands")
         policy.require("desktop")
-        return {"untrusted": f"the app {project['name']}", "data": demo.show(project)}
+        return {"untrusted": f"the app {project['name']}", "data": demo.show(
+            project, current=bool(_AS_IT_IS.search(said))
+        )}  # fmt: skip
     if action in ("test", "build", "lint", "dev"):
         return _gate(
             "commands", f"I'd run {project['name']}'s own {action} command.",
@@ -388,6 +395,10 @@ def _projects(action: str, args: dict[str, Any], said: str = "") -> Any:
     return f"Unknown action: {action}"
 
 
+_AS_IT_IS = re.compile(
+    r"\b(?:current|old|merged|my own|present) (?:one|version|app|state)\b|as it is now",
+    re.I,
+)
 _LATEST = (
     "latest", "last", "current", "project", "projects", "my project", "my projects", "all",
 )  # fmt: skip
@@ -1356,6 +1367,14 @@ _PHRASES: list[tuple[str, str, dict[str, Any]]] = [
      {"action": "running"}),
     (r"is (?:my |the )(?:app|application|site|dev server) (?:still )?running", "projects",
      {"action": "running"}),
+    (r"(?:(?:give|show) me |let'?s see |do |start |run )?(?:a |the )?(?:live |quick |full )*demo"
+     r" (?:of|for) (?:the |your |my )?(?:new |current |old |finished |latest |last )*"
+     r"(?:changes|version|work|features?)(?: (?:of|in|for|on) (?:the |my )?"
+     r"(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?(?: and how (?:they|it) works?)?|"
+     r"(?:demo|show me) (?:the |your )(?:new |finished |latest )*(?:changes|version|work)"
+     r"(?: (?:live|running|working|in action))?", "projects", {"action": "demo"}),
+    (r"(?:stop|close|end|quit) (?:the |this |that )?(?:live )*demo", "projects",
+     {"action": "stop_demo"}),
     (r"(?:(?:give|show) me |let'?s see |do |start |run )?(?:a |the )?(?:live |quick |full )*demo"
      r"(?: (?:of|for) (?:the |my )?(?P<project>[\w .\-]{1,40}?))?(?: (?:project|app))?"
      r"(?:,? (?:and |while |by )?(?:explain|show|tell|walk|go|with|includ)\w*\b.{0,200})?",

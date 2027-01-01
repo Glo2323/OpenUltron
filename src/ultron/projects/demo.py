@@ -23,6 +23,7 @@ from ultron.projects import (
     environment,
     files,
     manage,
+    preview,
     secrets,
     status,
 )
@@ -80,11 +81,15 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(url: str) -> tuple[int, str, str]:
-    """(HTTP status, kind of answer, text); status 0 when nothing answers."""
+def _get(url: str, code: str = "") -> tuple[int, str, str]:
+    """(HTTP status, kind of answer, text); status 0 when nothing answers. *code* is
+    the sign-in of a demo."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _StayHere)
     try:
-        with opener.open(url, timeout=4) as reply:
+        asked = urllib.request.Request(url)
+        if code:
+            asked.add_unredirected_header("Authorization", f"Bearer {code}")
+        with opener.open(asked, timeout=4) as reply:
             kind = reply.headers.get_content_type()
             if kind == "text/event-stream":
                 return reply.status, kind, ""
@@ -208,19 +213,63 @@ def about(folder: Path) -> tuple[str, list[str]]:
 _NOT_SET_UP = re.compile(r"not (?:been )?(?:configured|enabled|set)|disabled", re.I)
 
 
+def _whats_new(
+    project: dict[str, Any], job: dict[str, Any], new: dict[str, Any]
+) -> list[str]:
+    """What the waiting work adds, from its checked steps and its pages."""
+    said = [
+        f"This is the NEW version of {project['name']}, which isn't merged "
+        f"yet. It runs in a copy of its own on port {new['ports'][0]}"
+        + (
+            ", with an empty database made for this demo, so it starts at zero"
+            if new["container"]
+            else ""
+        )
+        + ". Your own version and your data aren't touched."
+    ]
+    steps = [s["title"].rstrip(".") for s in job["steps"] if s["state"] == "done"]
+    if steps:
+        more = f"; and {len(steps) - 10} more" if len(steps) > 10 else ""
+        said.append(
+            f"What was done, step by step: {'; '.join(steps[:10])}{more}. "
+            f"{len(job['result']['files'])} file(s) changed."
+        )
+    before = set(pages_of(Path(project["path"])))
+    added = [p for p in pages_of(Path(new["folder"])) if p not in before]
+    if added:
+        said.append(f"New addresses in it: {', '.join(added[:8])}.")
+    if judged := job["result"].get("judgement"):
+        said.append(f"The last review said: {judged[:300].rstrip('. ')}.")
+    return said
+
+
 def show(
-    project: dict[str, Any], store: ProjectStore | None = None, *, look: bool = True
+    project: dict[str, Any],
+    store: ProjectStore | None = None,
+    *,
+    look: bool = True,
+    current: bool = False,
 ) -> str:
-    """Give a demo. *look*: open it in the browser on this PC."""
+    """Give a demo. *look*: open it in the browser on this PC. Finished work that waits
+    for a merge is what gets shown, unless *current* asks for the project as it is."""
     store = store or default_store()
     name, folder = project["name"], Path(project["path"])
-    ports, started = _speaks(_ports(project, store)), False
+    job = manage.unmerged(project["id"], store)
+    new, why_old = None, ""
+    if job and not current:
+        try:
+            new = preview.start(project, job, store)
+            folder = Path(new["folder"])
+        except preview.PreviewError as exc:
+            why_old = f"I couldn't start the new version: {str(exc).rstrip('. ')}. "
+    ports, started = new["ports"] if new else _speaks(_ports(project, store)), False
     if not ports:
         ports, why = _start(project, store)
         started = True
         if not ports:
             return (
-                f"I can't show {name} yet. {why} Say find the error in {name} and fix "
+                f"{why_old}I can't show {name} yet. {why} Say find the error in "
+                f"{name} and fix "
                 "it, and I'll get it running first."
             )
     seen: list[tuple[str, str, str]] = []  # address, kind, what it says
@@ -231,6 +280,9 @@ def show(
     for port in ports[:3]:
         for page in pages:
             code, kind, text = _get(f"http://localhost:{port}{page}")
+            if code in (401, 403) and new and new["code"]:
+                again = _get(f"http://localhost:{port}{page}", new["code"])
+                code, kind, text = again if again[0] == 200 else (code, kind, text)
             address = f"http://localhost:{port}{page}"
             if 200 <= code < 300 and kind:
                 seen.append((address, kind, _says(kind, text)))
@@ -243,11 +295,14 @@ def show(
                     continue
                 broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
     said = [f"{name} is live{', I just started it' if started else ''}."]
-    if job := manage.unmerged(project["id"], store):
+    if new and job:
+        said = _whats_new(project, job, new)
+    elif job:
         said.append(
-            f"This is the version WITHOUT my finished work on “{job['goal'][:120]}”: "
+            f"{why_old}This is the version WITHOUT my finished work on "
+            f"“{job['goal'][:120]}”: "
             f"{len(job['result']['files'])} changed file(s) wait on a separate branch. "
-            "Say merge it, then ask for the demo again to see them."
+            "Ask for a demo of the new version to see them."
         )
     what, can = about(folder)
     if what:
@@ -289,6 +344,13 @@ def show(
         )
     if broken:
         said.append(f"These fail: {', '.join(broken[:4])}. I can find out why.")
+    if new:
+        if new["code"]:
+            said.append(f"If a page asks you to sign in, type {preview.CODE}.")
+        said.append(
+            "It closes by itself within an hour, or say stop the demo. Say merge it "
+            "when you like it, or tell me what to change."
+        )
     return secrets.hide(" ".join(said))
 
 

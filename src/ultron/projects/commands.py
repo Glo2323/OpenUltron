@@ -9,6 +9,7 @@ live process behind it.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -358,6 +359,9 @@ def resolve(argv: list[str], cwd: Path) -> list[str]:
     return [found, *argv[1:]]
 
 
+EXTRA = "ULTRON_RUN_ENV"
+
+
 def safe_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """This environment without keys, tokens and passwords."""
     from ultron.server.ultron_safety import _name_names_a_secret
@@ -370,6 +374,7 @@ def safe_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     }
     env.pop("PYTHONPATH", None)
     env.pop("VIRTUAL_ENV", None)
+    env.pop(EXTRA, None)
     return {**env, "PYTHONUNBUFFERED": "1", **(extra or {})}
 
 
@@ -386,9 +391,11 @@ def start(
     head: str = "",
     dirty: str = "",
     note: str = "",
+    extra: dict[str, str] | None = None,
     store: ProjectStore | None = None,
 ) -> dict[str, Any]:
-    """Queue a command and start its supervisor. Returns the run at once."""
+    """Queue a command and start its supervisor. Returns the run at once. *extra* are
+    environment variables for it, which are written nowhere."""
     if policy.stopped():
         raise CommandError("Everything is stopped. Release the emergency stop first.")
     store = store or default_store()
@@ -436,7 +443,7 @@ def start(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=os.environ.copy(),
+            env={**os.environ, EXTRA: json.dumps(extra or {})},
             **flags,
         )
     except OSError as exc:

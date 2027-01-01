@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import psutil
 
 from ultron.autonomy import processes
 from ultron.projects.commands import (
+    EXTRA,
     FAILED,
     PASSED,
     RUNNING,
@@ -65,9 +67,10 @@ def run(run_id: str, store: ProjectStore) -> int:
 
     from pathlib import Path
 
-    extra = {}
-    if row["kind"] in ("test", "build", "lint", "dev"):
+    extra: dict[str, str] = {}
+    if row["kind"] in ("test", "build", "lint", "dev", "demo"):
         extra = _python_path(Path(row["cwd"]))
+    extra |= json.loads(os.environ.pop(EXTRA, "") or "{}")
     try:
         proc = subprocess.Popen(
             row["argv"],
