@@ -426,11 +426,30 @@ def stop_services(keep_work: bool = False) -> None:
             pass
 
 
+def stop_kept_work() -> None:
+    """End the apps and agents that an earlier restart kept: the server that started
+    them is gone, so they are below none of this app's services any more."""
+    import psutil
+
+    for proc in psutil.process_iter():
+        try:
+            if not any(name in proc.cmdline() for name in _OUTLIVES):
+                continue
+            at = Path(proc.cwd())
+            if at == ROOT or at.is_relative_to(HOME_DIR):  # never another copy's
+                for child in proc.children(recursive=True):
+                    child.terminate()
+                proc.terminate()
+        except (psutil.Error, OSError):
+            pass
+
+
 def stop_leftovers() -> None:
     """Stop Ultron servers and HUDs this app found running instead of starting. They
     would keep files open that an update has to replace."""
     import psutil
 
+    stop_kept_work()
     for proc in psutil.process_iter():
         try:
             cmd = proc.cmdline()
@@ -1920,6 +1939,7 @@ class UltronApp:
     def quit(self, icon, _item) -> None:
         self.mouth.stop()
         stop_services()
+        stop_kept_work()
         self.done = True
         icon.stop()
 
