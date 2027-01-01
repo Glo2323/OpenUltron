@@ -240,24 +240,24 @@ def _whats_new(
             if new["container"]
             else ""
         )
-        + ". Your own version and your data aren't touched."
+        + ". Your own version keeps its files, and the demo got none of your settings."
     ]
+    if judged := job["result"].get("judgement"):
+        said.append(f"The last review said: {judged[:400].rstrip('. ')}.")
     steps = [
         s["title"].rstrip(".") for s in job["steps"]
         if s["state"] == "done" and not s["title"].startswith("Repair ")
     ]  # fmt: skip
     if steps:
-        more = f"; and {len(steps) - 10} more" if len(steps) > 10 else ""
+        more = f"; and {len(steps) - 5} more" if len(steps) > 5 else ""
         said.append(
-            f"What was done, step by step: {'; '.join(steps[:10])}{more}. "
+            f"What was done, step by step: {'; '.join(steps[:5])}{more}. "
             f"{len(job['result']['files'])} file(s) changed."
         )
     before = set(pages_of(Path(project["path"])))
     added = [p for p in pages_of(Path(new["folder"])) if p not in before]
     if added:
-        said.append(f"New addresses in it: {', '.join(added[:8])}.")
-    if judged := job["result"].get("judgement"):
-        said.append(f"The last review said: {judged[:300].rstrip('. ')}.")
+        said.append(f"New addresses in it: {', '.join(added[:5])}.")
     return said
 
 
@@ -287,13 +287,13 @@ def show(
         if not ports:
             return (
                 f"{why_old}I can't show {name} yet. {why} Say find the error in "
-                f"{name} and fix "
-                "it, and I'll get it running first."
+                f"{name} and fix it, and I'll get it running first."
             )
     seen: list[tuple[str, str, str]] = []  # address, kind, what it says
     locked: list[str] = []
     broken: list[str] = []
     off: list[str] = []
+    waits: list[str] = []
     pages = pages_of(folder)
     for port in ports[:3]:
         host = _host(port)
@@ -313,6 +313,9 @@ def show(
                 if code == 503 and _NOT_SET_UP.search(why):
                     off.append(f"{page} ({why})")
                     continue
+                if code == 503 and new:
+                    waits.append(page)
+                    continue
                 broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
     said = [f"{name} is live{', I just started it' if started else ''}."]
     if new and job:
@@ -324,7 +327,7 @@ def show(
             f"{len(job['result']['files'])} changed file(s) wait on a separate branch. "
             "Ask for a demo of the new version to see them."
         )
-    what, can = about(folder)
+    what, can = ("", []) if new else about(folder)  # then the news is what counts
     if what:
         said.append(f"Its README says: {what.rstrip('.')}.")
     if can:
@@ -361,6 +364,11 @@ def show(
         said.append(
             "Switched off until you set it up, which is no fault: "
             f"{', '.join(off[:4])}."
+        )
+    if waits:
+        said.append(
+            f"{', '.join(waits[:4])} says that parts aren't running. A demo starts "
+            "only the main program, so that can be why."
         )
     if broken:
         said.append(f"These fail: {', '.join(broken[:4])}. I can find out why.")

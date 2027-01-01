@@ -86,7 +86,7 @@ this PC, and leaves out addresses that sound as if they change something.
 
 When finished work still waits for your merge, he shows that new version. It runs in a copy
 of its own on a free port, and he tells what was done and which addresses are new. Nothing
-of your `.env` goes into it, so it can't reach your data or send mail. If the project needs
+of your `.env` goes into it, so it doesn't know your database, mail or accounts. If the project needs
 PostgreSQL, it gets an empty one in Docker for the demo only, from an image that is
 already on your PC. Only the command that starts the project runs, not separate workers.
 The demo closes after an hour, or when you say "stop the demo". Say "demo of the current
