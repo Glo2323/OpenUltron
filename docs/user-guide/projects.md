@@ -84,12 +84,15 @@ It is never pushed.
 opens it in your browser and tells what it answers. He only reads, asks nothing outside
 this PC, and leaves out addresses that sound as if they change something.
 
-**Ask for a change.** "In my-app, add a page that shows the version" goes to Claude in exactly
-your words, or to OpenCode when Claude can't work. It is done on a separate branch, Ultron
+He shows what is in your project. If finished work still waits on a branch, he says so:
+merge it first to see it. "Review the changes" looks at that waiting work.
+
+**Ask for a change.** "In my-app, add a page that shows the version" goes to your main
+partner in exactly your words, or to the other one when that one can't work. It is done on a separate branch, Ultron
 runs your tests on it, and it comes into your project when you say merge.
 
 When his own AI model doesn't answer in the middle of a task, he tries again and then says
-what isn't finished, instead of guessing. Say "go on", or "give it to Claude".
+what isn't finished, instead of guessing. Say "go on", or "give it to OpenCode".
 
 **No question twice.** What you said yes to isn't asked again for the same request. A new
 request, or a file that changed since, needs a new yes.
@@ -104,27 +107,46 @@ project, or a script that changed after you said it. Those still ask, one by one
 such as "secret, set, 32 characters". The values stay on your PC, and they are removed
 from every command's output before an AI model sees it.
 
+## Your main coding partner
+
+OpenCode does the work on your projects: it plans, builds and reviews. Claude can do
+everything it can, and you choose:
+
+- Say "switch to Claude" or "switch to OpenCode", or pick one at the top of the Projects
+  page. A job that is going on continues with the new partner from its next step.
+- Name one for a single job: "fix the login with Claude".
+- Ask "who is your main partner".
+
+When your partner can't work, because of a sign-in, a limit or a missing program, the
+other one stands in and Ultron tells you. If you named one for the job, he tells you and waits.
+
+On the Projects page you also pick OpenCode's model. Without a choice OpenCode takes the
+model it used last, which can be a small free one: fine for small changes, weak at large ones. Ultron runs OpenCode in a separate copy
+of the project, and it may only change files there and run that project's checks. Your
+code goes to the provider of the model you pick; models under `ollama/` stay on your PC.
+OpenCode stops when it says nothing for 15 minutes, which is how some limits look.
+
 ## Let Ultron manage a project
 
 Give him a goal, or none to let him fix what matters most. Your order is his go-ahead.
 If only the AI model came up with it, he asks first. Then:
 
-1. Claude reads the project and makes a plan of at most five steps.
-2. Claude does one step at a time, on a separate branch. Each step builds on the last.
+1. Your coding partner reads the project and makes a plan of at most five steps.
+2. It does one step at a time, on a separate branch. Each step builds on the last.
 3. Ultron checks every step and runs your project's tests. Work that fails goes back
-   once. When it fails again, Claude finds out why and plans another way, up to three
+   once. When it fails again, your partner finds out why and plans another way, up to three
    times. You hear about each step.
-4. A fresh Claude session compares the result with the goal. What it finds broken or
+4. A fresh session compares the result with the goal. What it finds broken or
    missing gets one round of repairs. A big goal such as "to production level" then
-   goes into another round, up to four, until Claude finds nothing missing.
+   goes into another round, up to four, until nothing is missing.
 5. Ultron reports, and you decide whether to merge.
 
 He never merges, pushes, publishes or installs anything for it. He manages one project
-at a time. The work counts towards your Claude plan. The project needs Git with a first
+at a time. With Claude the work counts towards your Claude plan. The project needs Git with a first
 commit. Without tests he can't tell whether the work runs, and he says so.
 
 Grade him from A+ to F, in words or on the Projects page, and say why. Your last five
-comments go to Claude with the next plan. After a C- or worse for a job that got stuck
+comments go along with the next plan. After a C- or worse for a job that got stuck
 he starts again by himself, twice at most, from the last step that passed.
 
 ## GitHub
@@ -145,11 +167,11 @@ Chats on claude.ai aren't kept on your PC, so he can't show those.
 ### What Ultron and an agent say to each other
 
 Every task under **Agent tasks** has a **Show the chat** button, and so does a task under
-**Running now**. It shows what Ultron asked, what Claude answered and each thing Claude
-does, such as "Changes app.py", and follows along while Claude works. If a check failed,
-you see how Ultron sent the work back. Only this PC shows it. It is Claude Code's own
-record, so an old chat can be gone; then you see the request and the last answer. For
-OpenCode and a local model you always see only those two.
+**Running now**. It shows what Ultron asked, what the agent answered and each thing it
+does, such as "Changes app.py", and follows along while it works. If a check failed,
+you see how Ultron sent the work back. Only this PC shows it. For Claude it is
+Claude Code's own record, so an old chat can be gone; for OpenCode Ultron keeps one for a
+while. Then, and for a local model, you see the request and the last answer.
 
 ## Your projects on claude.ai
 

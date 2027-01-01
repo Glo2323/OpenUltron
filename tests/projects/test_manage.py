@@ -6,13 +6,28 @@ import pytest
 from tests.projects.conftest import git, until
 from tests.projects.test_delegate import BROKEN, MUL, review
 from tests.projects.test_monitor import channels, project, said  # noqa: F401
-from ultron.projects import delegate, manage, monitor, notify, policy, registry, status
+from ultron.projects import (
+    agents,
+    delegate,
+    manage,
+    monitor,
+    notify,
+    policy,
+    registry,
+    status,
+)
 from ultron.server import project_tools, ultron_brain
 
 TESTED = (
     "from calc import add, mul\n\n\n"
     "def test_all():\n    assert add(1, 2) == mul(3, 1)\n"
 )
+
+
+@pytest.fixture(autouse=True)
+def with_claude(db):
+    """These were written for Claude. test_partner.py has OpenCode, the default."""
+    agents.set_partner("claude", db)
 
 
 def step(problem, severity="medium"):

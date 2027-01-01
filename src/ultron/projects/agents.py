@@ -15,9 +15,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ultron.autonomy import claude_executor
-from ultron.autonomy.task_executor import OpenCodeExecutor
+from ultron.autonomy import claude_executor, opencode_executor
 from ultron.projects import policy
+from ultron.projects.store import ProjectStore, default_store
 
 NAMES = {"claude": "Claude", "opencode": "OpenCode", "local": "Local model"}
 PERMISSION = {"claude": "claude", "opencode": "opencode", "local": "local_agent"}
@@ -34,6 +34,73 @@ def pick(value: str) -> str:
         return "local"
     raise ValueError(f"I don't know an agent “{value}”. I can use Claude, OpenCode or "
                      "a local model.")  # fmt: skip
+
+
+# -- who Ultron works with -----------------------------------------------------------
+
+PARTNERS = ("opencode", "claude")
+
+
+def partner(store: ProjectStore | None = None) -> str:
+    """The agent that gets the user's projects unless they name another."""
+    chosen = (store or default_store()).meta("partner")
+    return chosen if chosen in PARTNERS else PARTNERS[0]
+
+
+def set_partner(agent: str, store: ProjectStore | None = None) -> None:
+    if agent not in PARTNERS:
+        raise ValueError("My main partner can be OpenCode or Claude.")
+    (store or default_store()).meta("partner", agent)
+
+
+def other(agent: str) -> str:
+    return next(a for a in PARTNERS if a != agent)
+
+
+def able(wanted: str = "", store: ProjectStore | None = None) -> tuple[str, str]:
+    """(an agent that can work now, why it isn't the partner). One the user named
+    isn't replaced by another."""
+    first = wanted or partner(store)
+    state = check(first)
+    if state["ready"]:
+        return first, ""
+    if not wanted:
+        second = other(first)
+        then = check(second)
+        if then["ready"]:
+            return second, state["why"]
+        raise ValueError(f"{state['why']} {then['why']}")
+    raise ValueError(state["why"])
+
+
+def opencode_model(store: ProjectStore | None = None) -> str:
+    """The model for work with OpenCode: its own default, or what the user picked."""
+    chosen = (store or default_store()).meta("opencode-model")
+    return (
+        f"{opencode_executor.CHOSEN}{chosen}" if chosen else opencode_executor.DEFAULT
+    )
+
+
+_MODELS: dict[str, Any] = {"ts": 0.0, "found": []}
+
+
+def opencode_models(max_age: float = 900) -> list[str]:
+    """What OpenCode itself lists, as provider/name."""
+    if time.time() - _MODELS["ts"] > max_age:
+        cli = opencode_executor.find_cli()
+        text = opencode_executor.ask_cli(cli, "models") if cli else ""
+        _MODELS["found"] = [
+            line.strip() for line in text.splitlines()
+            if re.fullmatch(r"[\w.-]+(?:/[\w.:@-]+){1,3}", line.strip())
+        ]  # fmt: skip
+        _MODELS["ts"] = time.time()
+    return _MODELS["found"]
+
+
+def set_opencode_model(model: str, store: ProjectStore | None = None) -> None:
+    if model and model not in opencode_models():
+        raise ValueError(f"OpenCode doesn't list a model {model}.")
+    (store or default_store()).meta("opencode-model", model)
 
 
 def _version(cli: str) -> str:
@@ -107,11 +174,14 @@ def check(agent: str) -> dict[str, Any]:
         elif state is None:
             result["why"] = "Claude Code didn't say whether it is signed in."
     elif agent == "opencode":
-        cli = OpenCodeExecutor._find_cli()
+        cli = opencode_executor.find_cli()
         if not cli:
             result["why"] = "OpenCode isn't installed on this PC."
             return result
-        result.update(installed=True, version=_version(cli), ready=True)
+        result.update(installed=True, version=_version(cli))
+        result["ready"] = bool(result["version"])
+        if not result["version"]:
+            result["why"] = "OpenCode is installed but doesn't start."
     else:
         model = local_model()
         result.update(installed=bool(model), ready=bool(model), version=model)
@@ -200,10 +270,18 @@ def overview(max_age: float = 60) -> list[dict[str, Any]]:
 
 __all__ = [
     "NAMES",
+    "PARTNERS",
     "PERMISSION",
+    "able",
     "check",
     "claude_sessions",
     "local_model",
+    "opencode_model",
+    "opencode_models",
+    "other",
     "overview",
+    "partner",
     "pick",
+    "set_opencode_model",
+    "set_partner",
 ]

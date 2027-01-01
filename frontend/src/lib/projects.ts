@@ -24,12 +24,15 @@ export interface Card {
   failed_tasks: number; running: number; test: Run | null;
 }
 
+/** The agents, and which one gets the user's projects. */
+export interface Partners { agents: Agent[]; partner: string; model: string; models: string[] }
+
 /** One goal Ultron works on by himself, step by step. */
 export interface Job {
   id: string; project_id: string; goal: string; state: 'Planning' | 'Working' | 'Checking' | 'Done' | 'Stuck' | 'Stopped';
   open: boolean; at: number; steps: { title: string; state: 'waiting' | 'done' | 'failed'; tries: number; tested: boolean }[];
   why: string; files: string[]; judgement: string; grade: string; comment: string; created: number; updated: number;
-  merged: boolean; merge_task: string; say: string;
+  merged: boolean; merge_task: string; say: string; agent?: string;
 }
 
 /** One goal Ultron sees through: check, repair, check again. */

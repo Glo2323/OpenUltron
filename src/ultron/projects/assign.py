@@ -186,7 +186,7 @@ def start(
         return busy[0]
     if any(j["project_id"] == project["id"] for j in manage.open_jobs(store)):
         raise AssignError(
-            f"I'm managing {project['name']} with Claude right now. Say stop managing "
+            f"I'm managing {project['name']} right now. Say stop managing "
             f"{project['name']} first, or wait until I'm done."
         )
     project = registry.refresh(project, store)
@@ -737,7 +737,8 @@ def _ask_agent(
     if delegate.isolated(project) and git.changed_files(folder):
         # The agent has to see the user's unsaved work, which stays as it is.
         onto = git.try_git(folder, *git.identity(folder), "stash", "create")
-    for agent in ("claude", "opencode", "local"):
+    first = agents.partner(store)
+    for agent in (first, agents.other(first), "local"):
         if agent in data.get("out", []):
             continue
         ready = agents.check(agent)
@@ -760,7 +761,7 @@ def _ask_agent(
              store, task=d["id"])  # fmt: skip
         return True
     if limited and data.get("waits", 0) < MAX_WAITS:
-        _wait(a, "Claude's limit is reached, and no other coding agent here can take over.",
+        _wait(a, "A coding agent's limit is reached, and no other one here can take over.",
               store)  # fmt: skip
         return False
     _block(a, f"{_WORDS[failure.kind]}: {failure.detail}. No coding agent can work now: "

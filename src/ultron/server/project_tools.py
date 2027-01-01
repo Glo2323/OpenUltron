@@ -132,13 +132,15 @@ TOOLS = [
     ),
     _tool(
         "manage_project",
-        "You manage one project by yourself with Claude: Claude plans the goal, does it "
+        "You manage one project by yourself with a coding partner, who plans the goal and does it "
         "step by step on its own branch, you check each step and report. start when the "
         "user hands you a project to work on alone; status; stop; grade (the user's "
-        "grade for your finished work, with their comment); report_card (all grades).",
-        ["start", "status", "stop", "grade", "report_card"],
+        "grade for your finished work, with their comment); report_card (all grades); "
+        "partner (tell or change who the main partner is: OpenCode or Claude).",
+        ["start", "status", "stop", "grade", "report_card", "partner"],
         project=_PROJECT, goal="What must be reached, in the user's words.",
         grade="A+ to F, only as the user gave it.", comment="Why, in the user's words.",
+        agent="claude or opencode, only when the user named one.",
     ),
     _tool(
         "ultron_safety",
@@ -180,6 +182,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     ):
         # The user's word counts, not a model's guess or the project last worked on.
         args = {**args, "project": meant["name"]}
+    if name in ("agent_task", "manage_project") and not args.get("direct"):
+        # Who works is the user's choice. A model names one on its own.
+        args = {**args, "agent": agent_in(said)}
     if name == "agent_task" and action == "solve" and _change(said, said):
         # Solving only repairs what fails. This asks for something new.
         action = "build"
@@ -779,16 +784,43 @@ def _start_run(
 
 
 def _agent_for(args: dict[str, Any], project: dict[str, Any]) -> str:
-    """The agent the user named, or the first one that can work now."""
+    """The agent the user named, or their main partner, or who can stand in."""
     if _text(args, "agent"):
         return agents.pick(_text(args, "agent"))
-    why = []
-    for agent in ("claude", "opencode"):
-        state = agents.check(agent)
-        if state["ready"]:
-            return agent
-        why.append(state["why"])
-    raise delegate.DelegationError(" ".join(why))
+    return agents.able()[0]
+
+
+def agent_in(said: str) -> str:
+    """The agent the user wants for this work ("... with Claude"), or ""."""
+    found = re.search(
+        r"\b(?:with|using|use|by|let|have|ask|give (?:it|this|that) to|to) "
+        r"(claude|open ?code)\b",
+        said,
+        re.I,
+    )
+    return agents.pick(found[1]) if found else ""
+
+
+def _partner(args: dict[str, Any]) -> str:
+    """Tell or change who the main partner is."""
+    store = default_store()
+    wanted = _text(args, "agent")
+    if not wanted:
+        name = agents.NAMES[agents.partner(store)]
+        return (
+            f"My main partner for your projects is {name}. Say switch to "
+            f"{agents.NAMES[agents.other(agents.partner(store))]} to change it, or name "
+            "one for a single job, such as fix the login with Claude."
+        )
+    agent = agents.pick(wanted)
+    job = manage.switch(agent, store)
+    name, state = agents.NAMES[agent], agents.check(agent)
+    text = f"{name} is my main partner for your projects now."
+    if job and (project := store.get("projects", job["project_id"])):
+        text += f" In {project['name']} it takes over from the next step."
+    if not state["ready"]:
+        text += f" But it can't work yet: {state['why']}"
+    return text
 
 
 def _task(args: dict[str, Any], **only: Any) -> dict[str, Any]:
@@ -869,8 +901,12 @@ def _agents(action: str, args: dict[str, Any]) -> Any:
     if action == "fix":
         return _fix(project, args)
     kind, request = ("build" if action == "build" else "review"), _text(args, "request")
+    onto = ""
     if action == "review_changes":
-        request = _changes_request(project)
+        # "Review those changes" after a job means its work, which is on a branch.
+        job = manage.unmerged(project["id"], store)
+        onto = job["result"]["tip"] if job else ""
+        request = _changes_request(project, job)
     if action not in ("review", "build", "review_changes"):
         return f"Unknown action: {action}"
     if not request and action == "review":
@@ -881,8 +917,10 @@ def _agents(action: str, args: dict[str, Any]) -> Any:
     return _hand_over(
         project, _agent_for(args, project), kind, request,
         next_agent=agents.pick(then) if then else "",
-        title="Review the uncommitted changes" if action == "review_changes"
+        title="Review the finished work, not merged yet" if onto
+        else "Review the uncommitted changes" if action == "review_changes"
         else _text(args, "title")[:100],
+        **({"onto": onto} if onto else {}),
     )  # fmt: skip
 
 
@@ -944,7 +982,9 @@ def _started(d: dict[str, Any]) -> str:
     return f"{text} I'll check the result and tell you."
 
 
-def _changes_request(project: dict[str, Any]) -> str:
+def _changes_request(
+    project: dict[str, Any], job: dict[str, Any] | None = None
+) -> str:
     from ultron.server.ultron_safety import redact
 
     folder = Path(project["path"])
@@ -959,6 +999,11 @@ def _changes_request(project: dict[str, Any]) -> str:
             "\n"
         )
         diff = git.try_git(folder, "show", "--format=%s", "HEAD")
+    if job:
+        span = (job["result"]["base"], job["result"]["tip"])
+        what = f"finished work in this folder, whose goal was “{job['goal'][:300]}”,"
+        names = job["result"]["files"]
+        diff = git.try_git(folder, "diff", *span)
     cut = "\n[cut off: read the files for the rest]" if len(diff) > 4000 else ""
     return (
         f"Review the {what} for bugs and risks. Files: {', '.join(names[:40])[:900]}\n"
@@ -1002,18 +1047,22 @@ def _manage(action: str, args: dict[str, Any], said: str = "") -> Any:
         for job in manage.open_jobs(store):
             if job["project_id"] == project["id"]:
                 return f"I'm already on it. {manage.words(job, store)}"
-        manage.ready(project, store)
+        agent = agent_in(said) or _text(args, "agent")
+        agent = agents.pick(agent) if agent else ""
+        manage.ready(project, store, agent)
         goal = _text(args, "goal")
         if args.get("direct") or _GO.search(said):
             # Their own word to start. Work on a branch of its own can be thrown away.
-            return execute("manage", {"project_id": project["id"], "goal": goal})
+            return execute(
+                "manage", {"project_id": project["id"], "goal": goal, "agent": agent}
+            )
         shown = goal or project["objective"] or "find what matters most and fix it"
         return _ask(
-            f"I'd manage {project['name']} by myself. Goal: {shown[:300]}. Claude plans "
-            f"it and does up to {manage.MAX_STEPS} steps on a separate branch, on your "
-            "Claude plan, and I test each step. Nothing goes into your project until "
+            f"I'd manage {project['name']} by myself. Goal: {shown[:300]}. "
+            f"{agents.NAMES[agent or agents.partner(store)]} plans it and does up to "
+            f"{manage.MAX_STEPS} steps on a separate branch, and I test each step. Nothing goes into your project until "
             "you say merge.",
-            "manage", {"project_id": project["id"], "goal": goal},
+            "manage", {"project_id": project["id"], "goal": goal, "agent": agent},
         )  # fmt: skip
     if action == "again":
         job = manage.find(registry.find(named)["id"] if named else "", store)
@@ -1021,9 +1070,16 @@ def _manage(action: str, args: dict[str, Any], said: str = "") -> Any:
             return f"I'm already on it. {manage.words(job, store)}"
         manage.again(job, _text(args, "comment") or said, store)
         return (
-            f"I'm on it again: “{job['goal'][:200]}”. Claude looks first why it didn't "
-            "work, then plans another way. I tell you after each step."
+            f"I'm on it again: “{job['goal'][:200]}”. "
+            f"{agents.NAMES[agents.partner(store)]} looks first why it didn't work, "
+            "then plans another way. I tell you after each step."
         )
+    if action == "partner":
+        named = {
+            agents.pick(x) for x in re.findall(r"\b(claude|open ?code)\b", said, re.I)
+        }
+        one = named.pop() if len(named) == 1 else ""
+        return _partner({"agent": one or _text(args, "agent")})
     if action == "next":
         return _what_is_next(registry.find(named), store)
     mine = assign.latest(registry.find(named)["id"] if named else "", store)
@@ -1069,7 +1125,8 @@ def _what_is_next(project: dict[str, Any], store: Any) -> str:
         return f"{text} I can't give you a date; I tell you after each step."
     return (
         f"{text} I can't give you a date, because that would be a guess. Say get {name} "
-        "to production, and Claude finds what is missing and I start on it."
+        f"to production: {agents.NAMES[agents.partner(store)]} finds what is missing and "
+        "I start on it."
     )
 
 
@@ -1195,16 +1252,28 @@ def execute(action: str, args: dict[str, Any]) -> Any:
         return _started(delegate.start(
             project, args["agent"], args["kind"], args["request"],
             title=args.get("title", ""), next_agent=args.get("next_agent", ""),
+            onto=args.get("onto", ""),
         ))  # fmt: skip
     if action == "manage":
         project = store.get("projects", args["project_id"])
         if project is None:
             return "That project is no longer registered."
-        manage.start(project, args["goal"], store)
+        job = manage.start(project, args["goal"], store, args.get("agent", ""))
+        try:
+            who, why = agents.able(args.get("agent", ""), store)
+        except ValueError as exc:
+            return str(exc)
+        name = agents.NAMES[who]
+        instead = ""
+        if why:
+            instead = f" {agents.NAMES[agents.other(who)]} can't work now: {why}"
+            store.update(
+                "jobs", job["id"], result={**job["result"], "stand_in": who}
+            )
+        uses = "your Claude plan" if who == "claude" else "your OpenCode model"
         return (
-            f"I'm on it. Claude is planning {project['name']} first. I'll tell you the "
-            "plan, each step that is done and the end. It uses your Claude plan, works "
-            "on a separate branch, and nothing goes into your project until you say "
+            f"I'm on it. {name} is planning {project['name']} first.{instead} I'll tell "
+            f"you the plan, each step that is done and the end. It uses {uses}, works on a separate branch, and nothing goes into your project until you say "
             f"merge it. Say stop managing {project['name']} to end it."
         )
     if action == "retry":
@@ -1314,13 +1383,13 @@ _PHRASES += [
     (rf"what did {_AGENT} (?:last )?say(?: last)?(?: (?:in|on|about) {_NAMED})?", "projects",
      {"action": "conversation"}),
     (rf"(?:manage|take over|run|handle) {_NAMED}(?: project)?"
-     r"(?:,? (?:by yourself|on your own|yourself|alone))(?:,? with claude)?"
+     r"(?:,? (?:by yourself|on your own|yourself|alone))(?:,? with (?:claude|open ?code))?"
      r"(?:(?: and|:|,| so that| until) (?P<goal>.{3,1500}?))?", "manage_project",
      {"action": "start"}),
-    (rf"manage {_NAMED}(?: project)?(?: with claude)?(?:(?: and|:|,) (?P<goal>.{{3,1500}}?))?",
-     "manage_project", {"action": "start"}),
-    (rf"work on {_NAMED}(?: project)? (?:with claude(?: (?:by yourself|on your own|alone))?|"
-     r"(?:by yourself|on your own|alone)(?: with claude)?)"
+    (rf"manage {_NAMED}(?: project)?(?: with (?:claude|open ?code))?"
+     r"(?:(?: and|:|,) (?P<goal>.{3,1500}?))?", "manage_project", {"action": "start"}),
+    (rf"work on {_NAMED}(?: project)? (?:with (?:claude|open ?code)(?: (?:by yourself|on your own|alone))?|"
+     r"(?:by yourself|on your own|alone)(?: with (?:claude|open ?code))?)"
      r"(?:(?: and|:|,) (?P<goal>.{3,1500}?))?", "manage_project", {"action": "start"}),
     (r"stop (?:fixing|repairing|working on) (?:it|that|this)|stop the (?:fix|repair)",
      "manage_project", {"action": "stop"}),
@@ -1328,6 +1397,14 @@ _PHRASES += [
      "manage_project", {"action": "stop"}),
     (rf"how (?:are|did) you (?:do|doing|get on|getting on) (?:with|on|managing) {_NAMED}"
      r"(?: project)?", "manage_project", {"action": "status"}),
+    (rf"(?:switch|change|go)(?: back)?(?: over)? to {_AGENT}(?: (?:for|on) (?:my |the |all )*"
+     r"projects?)?|(?:use|work with|i want) (?:claude|open ?code) (?:as (?:my|your|the|our)"
+     r"(?: main)? (?:coding )?partner|from now on|by default|for (?:my |all |the )*projects)|"
+     r"make (?:claude|open ?code) (?:my|your|the|our)(?: main)? (?:coding )?partner",
+     "manage_project", {"action": "partner"}),
+    (r"who(?:'s| is|’s)? (?:your|the|my)(?: main)? (?:coding )?partner|(?:do you|are you) "
+     r"(?:use|using|work with|working with) (?:claude or open ?code|open ?code or claude)"
+     r"(?: now| right now)?", "manage_project", {"action": "partner"}),
     (r"(?:show |read |what(?:'s| is) )?(?:me )?your (?:report card|grades?)", "manage_project",
      {"action": "report_card"}),
     (r"(?:i(?:'d|’d| would)? (?:give|grade) (?:you|that|it)|(?:your|my) grade(?: is|:)?|"
@@ -1440,23 +1517,24 @@ def _change(text: str, said: str) -> tuple[str, dict[str, Any]] | None:
                           "title": wish[:1].upper() + wish[1:], "direct": True}  # fmt: skip
 
 
-TO_CLAUDE = re.compile(
+TO_CLAUDE = re.compile(  # or to OpenCode
     r"\W*(?:(?:ok|yes|then|please|just|ultron)\W+)*(?:(?:give|hand|pass|send) (?:it|this|that)"
-    r"(?: over)? to claude|(?:let|have|ask) claude(?: to)? (?:do|look at|try|handle|solve|"
-    r"answer|check)(?: (?:it|this|that))?|use claude(?: for (?:it|this|that))?)"
+    r"(?: over)? to (?:claude|open ?code)|(?:let|have|ask) (?:claude|open ?code)(?: to)? (?:do|look at|try|handle|solve|"
+    r"answer|check)(?: (?:it|this|that))?|use (?:claude|open ?code)(?: for (?:it|this|that))?)"
     r"(?: (?:please|then|instead|now))*\W*",
     re.I,
 )
 
 
-def to_claude(goal: str) -> dict[str, Any] | None:
+def to_claude(goal: str, words: str = "") -> dict[str, Any] | None:
     """The agent task for a request the chat itself couldn't finish."""
     if not registry.projects() or not about_project(goal):
         return None
+    agent = agent_in(words) or "claude"
     if found := _change(goal, goal):
-        return {**found[1], "agent": "claude"}
+        return {**found[1], "agent": agent}
     project = named_in(goal) or registry.find()
-    return {"action": "review", "project": project["name"], "agent": "claude",
+    return {"action": "review", "project": project["name"], "agent": agent,
             "request": goal, "direct": True}  # fmt: skip
 
 
@@ -1681,7 +1759,7 @@ def frame(goal: str) -> str:
         "and try another way before you answer. Say what you did, what failed and what "
         "is proven, and nothing that no tool showed. Choose the step that brings the "
         "request itself further, not one that only looks busy. For work that takes real "
-        "thought or changes in several files, give it to Claude with agent_task or "
+        "thought or changes in several files, give it to a coding agent with agent_task or "
         "manage_project instead of trying small commands."
     )
 

@@ -66,9 +66,10 @@ def _jobs(store: ProjectStore) -> list[tuple[str, str, str]]:
     found = []
     for job in manage.open_jobs(store):
         if job["state"] == manage.PLANNING:
-            doing = "Claude is making the plan"
+            doing = f"{manage.name_of(job, store)} is making the plan"
         elif job["state"] == manage.CHECKING:
-            doing = "a fresh Claude session compares the result with the goal"
+            name = manage.name_of(job, store)
+            doing = f"a fresh {name} session compares the result with the goal"
         else:
             doing = f"step {job['at'] + 1} of {len(job['steps'])}"
             if job["at"] < len(job["steps"]):

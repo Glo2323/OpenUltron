@@ -19,6 +19,8 @@ def home(tmp_path, monkeypatch):
     """Ultron's own folder, apart from the projects."""
     # The real name: agents' copies live in it, and it is a private folder.
     monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / ".openjarvis"))
+    # Never the real one of this PC: a test that needs it asks for its stand-in.
+    monkeypatch.setenv("ULTRON_OPENCODE_BIN", str(tmp_path / "no-opencode"))
     return tmp_path / ".openjarvis"
 
 
@@ -70,18 +72,28 @@ def app(work) -> Path:
 @pytest.fixture
 def claude(tmp_path, monkeypatch, home):
     """A stand-in Claude Code. Call it with what it should do each time."""
-    folder = tmp_path / "fake-claude"
+    yield from _stand_in(tmp_path, monkeypatch, "claude", "ULTRON_CLAUDE_BIN")
+
+
+@pytest.fixture
+def opencode(tmp_path, monkeypatch, home):
+    """A stand-in OpenCode, called the same way."""
+    yield from _stand_in(tmp_path, monkeypatch, "opencode", "ULTRON_OPENCODE_BIN")
+
+
+def _stand_in(tmp_path, monkeypatch, name, variable):
+    folder = tmp_path / f"fake-{name}"
     folder.mkdir()
-    script = folder / "fake_claude.py"
-    shutil.copy(Path(__file__).with_name("fake_claude.py"), script)
+    script = folder / f"fake_{name}.py"
+    shutil.copy(Path(__file__).with_name(script.name), script)
     if os.name == "nt":
-        cli = folder / "claude.cmd"
+        cli = folder / f"{name}.cmd"
         cli.write_text(f'@"{sys.executable}" "{script}" %*\n')
     else:
-        cli = folder / "claude"
+        cli = folder / name
         cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
         cli.chmod(0o755)
-    monkeypatch.setenv("ULTRON_CLAUDE_BIN", str(cli))
+    monkeypatch.setenv(variable, str(cli))
     monkeypatch.setattr(project_worker, "_DEFAULT_CONTROLLER", None)
 
     def plan(*turns, **more):

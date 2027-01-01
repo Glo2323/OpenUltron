@@ -7,7 +7,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.projects.conftest import app, claude, db, home, until, work  # noqa: F401
+from tests.projects.conftest import (  # noqa: F401
+    app,
+    claude,
+    db,
+    home,
+    opencode,
+    until,
+    work,
+)
 from tests.projects.test_delegate import MUL, review
 from ultron.projects import delegate, files, policy, registry
 from ultron.server import project_tools, ultron_brain, window_control
@@ -434,3 +442,14 @@ def test_a_conversation_never_leaves_this_pc(project, client, monkeypatch):  # n
     assert client.get(url).json() == {"id": "", "said": [], "count": 0}
     monkeypatch.setattr(phone_link, "is_local", lambda headers: False)
     assert client.get(url).status_code in (401, 403)
+
+
+def test_choosing_the_partner_on_the_page(client, db, opencode):  # noqa: F811
+    client.post("/v1/ultron/partner", json={"agent": "claude"})
+    assert client.get("/v1/ultron/agents-ready").json()["partner"] == "claude"
+    sent = {"agent": "opencode", "model": "ollama/qwen3.5:9b"}
+    client.post("/v1/ultron/partner", json=sent)
+    now = client.get("/v1/ultron/agents-ready").json()
+    assert (now["partner"], now["model"]) == ("opencode", "ollama/qwen3.5:9b")
+    bad = client.post("/v1/ultron/partner", json={"model": "no/such"})
+    assert bad.status_code >= 400

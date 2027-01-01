@@ -27,6 +27,11 @@ reports. You merge and grade him, and your comments go into the next plan. He al
 you about pull requests on GitHub, and the Projects page can show your last conversation
 with Claude Code, on your PC only.
 
+**OpenCode is the main coding partner, and you can switch.** It plans, builds and reviews
+your projects like Claude does, with the same limits, tests and live chat. Say "switch to
+Claude" or "switch to OpenCode", or choose on the Projects page, where OpenCode's model
+is too. When one can't work, the other stands in.
+
 **Work by coding agents is no longer thrown away.** Their copies are in Ultron's private
 folder, and a safety check took every changed file for a secret, so he said that no file
 was changed. A managed job now also tries another way after a failed step, goes on in

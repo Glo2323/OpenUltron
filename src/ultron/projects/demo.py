@@ -17,7 +17,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ultron.projects import assign, commands, environment, files, secrets, status
+from ultron.projects import (
+    assign,
+    commands,
+    environment,
+    files,
+    manage,
+    secrets,
+    status,
+)
 from ultron.projects.store import ProjectStore, default_store
 
 STARTS_IN_S = 25.0
@@ -235,6 +243,12 @@ def show(
                     continue
                 broken.append(f"{page} (error {code}{f': {why}' if why else ''})")
     said = [f"{name} is live{', I just started it' if started else ''}."]
+    if job := manage.unmerged(project["id"], store):
+        said.append(
+            f"This is the version WITHOUT my finished work on “{job['goal'][:120]}”: "
+            f"{len(job['result']['files'])} changed file(s) wait on a separate branch. "
+            "Say merge it, then ask for the demo again to see them."
+        )
     what, can = about(folder)
     if what:
         said.append(f"Its README says: {what.rstrip('.')}.")
@@ -257,7 +271,7 @@ def show(
     if seen and not [s for s in screens if urlsplit(s[0]).path in ("", "/")]:
         said.append(
             "It has no start page for customers yet, so there is little to look at. "
-            f"Say build a web interface for {name}, and Claude makes one."
+            f"Say build a web interface for {name}, and I get it built."
         )
     if seen:
         parts = [
