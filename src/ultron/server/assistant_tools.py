@@ -90,7 +90,7 @@ _I = {"type": "integer"}
 TOOLS = [
     _fn(
         "remember",
-        "Save a fact the user explicitly asked you to remember (e.g. 'remember I live in Pune').",
+        "Save a fact the user explicitly asked you to remember (e.g. 'remember that I like tea').",
         {"fact": _S},
         ["fact"],
     ),

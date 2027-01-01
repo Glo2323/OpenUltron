@@ -102,7 +102,7 @@ def test_no_tool_text_has_a_city_to_copy():
     """With none saved, a model told the weather of the example city."""
     weather = [t for t in ultron_brain.TOOLS if "weather" in t["function"]["name"]]
     texts = json.dumps([weather, assistant_tools.TOOLS])
-    assert "Hyderabad" not in texts and "Kerala" not in texts
+    assert not any(c in texts for c in ("Hyderabad", "Kerala", "Pune"))
 
 
 def test_forgetting_it(monkeypatch):
