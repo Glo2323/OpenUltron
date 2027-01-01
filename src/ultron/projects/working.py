@@ -38,7 +38,8 @@ def _assignments(store: ProjectStore) -> list[tuple[str, str, str]]:
                     doing = f"running {assign._CHECKS[data['kind']]}"
             found.append((state, a["project_id"], doing))
         elif a["state"] == assign.WAITING:
-            at = time.strftime("%H:%M", time.localtime(data.get("until") or 0))
+            until = time.localtime(data.get("until") or 0)
+            at = time.strftime("%I:%M %p", until).lstrip("0")
             found.append((WAITING, a["project_id"], f"I try again at {at}"))
         elif a["state"] == assign.BLOCKED and time.time() - a["updated"] < ASKS_FOR_S:
             need = data.get("need") or "I can't go on without you"

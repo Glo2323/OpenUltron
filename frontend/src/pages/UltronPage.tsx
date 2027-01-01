@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router';
 import { Check, ChevronDown, Copy, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio, type TranscriptionResult } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, hudListening, isPaired, isSynced, knowsPc, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onAppleHomeScreen, onNativePhone, onPhone, onWebPhone, saveLink, setupLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
-import { timeZoneHeaders } from '../lib/timezone';
+import { spokenTime, timeZoneHeaders } from '../lib/timezone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { awake, giveUp, playOut } from '../lib/awake';
 import { cancelTurn, TURN_NOTES, turnEnd, type TurnEnd } from '../lib/turns';
@@ -2155,7 +2155,7 @@ export function UltronPage() {
                       <p key={`${p.source}-${p.id}`} className="ph-job">
                         <b>{p.state}</b> {p.message}
                         {p.state === 'RUNNING' && !p.worker_alive && ' Not verified alive.'}
-                        {p.last_event_at_local && <small>Last event {p.last_event_at_local}</small>}
+                        {p.last_event_at_utc && !p.message.includes('Last activity') && <small>Last activity: {spokenTime(p.last_event_at_utc)}</small>}
                       </p>
                     ))
                   : stats.autonomy?.project && <p className="ph-job"><b>{stats.autonomy.state}</b> {stats.autonomy.message}</p>}
@@ -2428,8 +2428,8 @@ export function UltronPage() {
                         {p.worker_alive ? 'verified alive' : 'not verified alive'}.
                       </span>
                     )}
-                    {p.last_event_at_local && (
-                      <span> Last event {p.last_event_at_local}.</span>
+                    {p.last_event_at_utc && !p.message.includes('Last activity') && (
+                      <span> Last activity: {spokenTime(p.last_event_at_utc)}.</span>
                     )}
                   </p>
                 ))

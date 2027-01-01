@@ -959,7 +959,7 @@ def words(a: dict[str, Any], store: ProjectStore | None = None) -> str:
         return f"{name}: stopped. {did}".strip()
     now = "I'm checking the project"
     if a["state"] == WAITING:
-        at = time.strftime("%H:%M", time.localtime(data["until"]))
+        at = time.strftime("%I:%M %p", time.localtime(data["until"])).lstrip("0")
         now = f"{data.get('why', '')} I'll try again at {at}"
     elif data.get("task"):
         now = "A coding agent is fixing what I found"

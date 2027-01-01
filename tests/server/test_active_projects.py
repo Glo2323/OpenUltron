@@ -167,7 +167,7 @@ def test_running_label_without_a_verified_worker_is_never_reported_running(
     assert len(items) == 1
     assert items[0]["state"] == "UNKNOWN"
     assert items[0]["worker_alive"] is False
-    assert "no live worker process" in items[0]["message"]
+    assert "can't find its program" in items[0]["message"]
 
 
 def test_stats_and_autonomy_overview_expose_unified_active_projects(
@@ -200,10 +200,10 @@ def test_stats_and_autonomy_overview_expose_unified_active_projects(
         assert "active_projects" not in detail
         assert detail["state"] == "QUEUED"
         assert active["active_projects"] == stats["active_projects"]
-        assert "queued task" in ultron_brain._self_awareness()
+        assert "is queued" in ultron_brain._self_awareness()
         route_answer = _route("what are you working on?")
         assert route_answer == stats["active_projects"][0]["message"]
-        assert "queued task" in route_answer
+        assert "is queued" in route_answer
     finally:
         memory.close()
 
@@ -281,7 +281,7 @@ def test_false_working_claim_is_replaced_when_no_live_worker_exists(
     )
     assert "I'm working on the project" not in output
     assert "not working on an active project" in output
-    assert "no project worker is verifiably running" in output
+    assert "nothing of mine is running" in output
 
 
 def test_truthful_working_claim_is_kept_when_a_verified_worker_is_live(

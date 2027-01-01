@@ -209,10 +209,23 @@ def has(name: str, store: ProjectStore | None = None) -> bool:
     )
 
 
+def named_in(text: str, store: ProjectStore | None = None) -> str:
+    """The note's one project that these words name, or ""."""
+    note = known(store)
+    names = [p["name"] for p in note["projects"]] if note else []
+    found = [n for n in names if _plain(n) and _plain(n) in _plain(text)]
+    return found[0] if len(found) == 1 else ""
+
+
 def words(
-    note: dict[str, Any] | None, name: str = "", store: ProjectStore | None = None
+    note: dict[str, Any] | None,
+    name: str = "",
+    store: ProjectStore | None = None,
+    *,
+    finished: int = 1,
 ) -> str:
-    """What to say, about one project or all of them; "" when there is nothing."""
+    """What to say, about one project or all of them; "" when there is nothing.
+    `finished` is how many finished jobs to name."""
     from ultron.projects.status import ago
 
     if note is None:
@@ -249,7 +262,11 @@ def words(
         if len(open_jobs) > 5:
             said.append(f"{len(open_jobs) - 5} more are open")
         if done:
-            said.append(f"Last finished: “{done[0]['title']}”")
+            names = ", ".join(f"“{j['title']}”" for j in done[:finished])
+            rest = len(done) - finished
+            if finished > 1 and rest > 0:
+                names += f" and {rest} more"
+            said.append(f"Last finished: {names}")
         parts.append(f"{p['name']}: {'. '.join(said) or 'no jobs'}.")
     old = time.time() - note["written"] > OLD_S
     text = f"With Claude on claude.ai, {' '.join(parts)}"
@@ -264,6 +281,7 @@ __all__ = [
     "known",
     "look",
     "look_soon",
+    "named_in",
     "parse",
     "setup",
     "words",

@@ -125,8 +125,8 @@ def test_stale_running_record_is_never_reported_as_active(tmp_path):
         status = reporter.status_payload(project.id, detailed=False)
         assert status["state"] == ExecutionState.BLOCKED
         assert not status["worker_active"]
-        assert "not verifiably alive" in status["message"]
-        assert "persisted as RUNNING" in status["message"]
+        assert "its program is gone" in status["message"]
+        assert "was running" in status["message"]
     finally:
         memory.close()
 
@@ -158,7 +158,7 @@ def test_recovery_requires_review_and_does_not_replay_unknown_work(tmp_path):
         assert memory.claim_next_task(project.id) is None
         status = ProgressReporter(memory).status_payload(project.id, detailed=False)
         assert status["state"] == ExecutionState.BLOCKED
-        assert "waiting for approval" in status["message"]
+        assert "waits for your approval" in status["message"]
     finally:
         memory.close()
 
