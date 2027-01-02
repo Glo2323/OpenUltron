@@ -4920,17 +4920,21 @@ async def ultron_voice_check(
     except Exception:  # a broken model must never make Ultron deaf
         logger.warning("Voice check failed", exc_info=True)
         score = None
-    if score is None and len(clip) and conv and _short_yes_will_do(conv):
+    short = None  # what a clip too short for a sentence still tells
+    if score is None:
+        try:
+            short = await asyncio.to_thread(voice_id.score_answer, clip)
+        except Exception:
+            logger.warning("Voice check failed", exc_info=True)
+    clearly_other = short is not None and short < voice_id.OTHER_VOICE
+    small = conv and len(clip) and _short_yes_will_do(conv)
+    if score is None and small and not clearly_other:
         _OWNER_MATCH[conv] = (_DRAFTS[conv].get("ts"), time.time())
         logger.info("Voice check: a short answer will do for this action")
         return {"owner": True, "score": None}
     if score is None and _confirm_pending(conv):
-        try:
-            score = await asyncio.to_thread(voice_id.score_answer, clip)
-        except Exception:
-            logger.warning("Voice check failed", exc_info=True)
-        if score is not None and score < voice_id.THRESHOLD:
-            score = None  # too little to call it somebody else's either
+        # Under the limit it is too little to call it somebody else's, too.
+        score = short if (short or 0) >= voice_id.THRESHOLD else None
     if score is None and _confirm_pending(conv):
         # A short "yes" can't be told apart from someone else's, and right now a yes
         # sends, posts or runs something: only a voice we could judge may answer (#81).
@@ -4940,7 +4944,8 @@ async def ultron_voice_check(
         )
         return {"owner": False, "score": None, "too_short": True}
     owner = score is None or score >= voice_id.THRESHOLD
-    if score is not None and owner and conv:
+    # "Ultron, close Notepad" is often too short to refuse anybody, but not to know them.
+    if conv and owner and max(score or 0, short or 0) >= voice_id.THRESHOLD:
         _USER_SURE[conv] = time.time()
     if score is not None and owner and conv in _DRAFTS:
         _OWNER_MATCH[conv] = (_DRAFTS[conv].get("ts"), time.time())

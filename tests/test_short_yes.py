@@ -148,6 +148,27 @@ def test_yes_ultron_is_judged_for_any_step(speak, monkeypatch):
         assert speak("Yes, Ultron.", None) == heard
 
 
+def test_a_short_request_is_enough_to_know_the_owner(speak, closed, monkeypatch):
+    monkeypatch.setattr(voice_id, "score_answer", lambda clip: 0.35)
+    monkeypatch.setattr(brain, "_instant", lambda conv, said: "Hm?")
+    speak("Ultron, close Outlook.", None)
+    ask("close outlook")
+    monkeypatch.setattr(voice_id, "score_answer", lambda clip: None)
+    assert speak("Yes.", None) == "Closed Outlook."
+
+
+@pytest.mark.parametrize(
+    ("score", "heard"), [(0.2, "Closed Outlook."), (0.1, "ignored")]
+)
+def test_a_clearly_different_short_yes_is_refused(
+    speak, closed, monkeypatch, score, heard
+):
+    brain._USER_SURE["voice"] = time.time()
+    ask("close outlook")
+    monkeypatch.setattr(voice_id, "score_answer", lambda clip: score)
+    assert speak("Yes, Ultron.", None) == heard
+
+
 def test_an_answer_needs_less_voice_than_a_sentence(monkeypatch):
     monkeypatch.setattr(voice_id, "active", lambda: True)
     monkeypatch.setattr(voice_id, "embed", lambda clip: np.ones(1))

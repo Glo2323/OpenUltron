@@ -31,6 +31,7 @@ MIN_SECONDS = 0.8  # shorter clips ("yes", "stop") can't be judged: let them thr
 # While a yes is awaited, this much is judged too. Measured with 14 voices: "Yes,
 # Ultron." tells people apart about as well as a full command, a bare "yes" doesn't.
 MIN_ANSWER_SECONDS = 0.4
+OTHER_VOICE = 0.15  # a short answer under this is another voice (own: 0.26 and up)
 SR = 16000
 # Read-aloud lines for learning a voice, like phone assistants use.
 LINES = [
