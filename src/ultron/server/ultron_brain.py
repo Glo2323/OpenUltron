@@ -183,6 +183,7 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 # The yes and no words come from the language packs (src/ultron/languages).
 _YES = re.compile(
     rf"^\s*({languages.phrases('yes')})\b[\s.!,]*"
+    r"(i (approve|confirm|agree)( (it|that|this))?[\s.!,]*)?"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
     r"((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
@@ -192,7 +193,7 @@ _NO = re.compile(rf"^\s*({languages.phrases('no')})\b", re.I)
 # A natural go-ahead that repeats the action instead of saying "yes":
 # "close it", "bro close all Edge windows", "ok send it".
 _APPROVE_START = re.compile(
-    r"^\s*(?:(?:bro|dude|please|just|now|ok(?:ay)?|yes|yeah|yep|go ahead|"
+    r"^\s*(?:(?:ultron|hey|bro|dude|please|just|now|ok(?:ay)?|yes|yeah|yep|go ahead|"
     r"do it|and)\b[\s,.]*)*(close|open|send|delete|remove|run|click|press|type|"
     r"turn|set|play|pause|start|restart|shutdown|lock)\b",
     re.I,
@@ -286,6 +287,65 @@ _UNVERIFIED = (
 )
 
 
+# conversation id -> when its user was last known for sure: typed, or a voice match.
+_USER_SURE: dict[str, float] = {}
+# What a yes too short for Voice ID may answer, when the user was sure to have asked for
+# it just before: closing an app and the like. Sending, buying, deleting, running and
+# opening something still need a voice that could be judged (#81).
+_SMALL = {"close_app", "set_startup"}
+
+
+def _short_yes_will_do(conv: str) -> bool:
+    draft = _DRAFTS.get(conv) or {}
+    asked = draft.get("ts", 0.0)
+    return (
+        draft.get("action") in _SMALL
+        and 0 <= asked - _USER_SURE.get(conv, 0.0) <= PENDING_SECONDS
+    )
+
+
+def _sure(conv: str, seconds: float = PENDING_SECONDS) -> bool:
+    """Whether the user themself spoke or typed here just now. Without a learned voice
+    nobody can tell, and everybody is heard."""
+    from ultron import voice_id
+
+    heard = time.time() - _USER_SURE.get(conv, 0.0) <= seconds
+    return heard or not voice_id.active()
+
+
+_OWN_YES = re.compile(
+    r"\bi (?:hereby |fully |already )?(?:approve|authori[sz]e|allow|permit|confirm|agree)\b"
+    r"|\byou (?:have|got) my (?:permission|approval|ok(?:ay)?|go.?ahead)\b"
+    r"|\b(?:without|no need (?:to|for)|you (?:don['’]?t|do not) (?:have|need) to) "
+    r"(?:ask|confirm)\w*\b|[.,!]\s*(?:yes|go ahead)\W*$",
+    re.I,
+)
+_OWN_NO = re.compile(
+    r"\b(?:not|never|don['’]?t|can['’]?t|won['’]?t|no|cancel|stop|wait|but|instead|keep|if|"
+    r"unless|until|after|before|when|once|later)\b|\?",
+    re.I,
+)
+
+
+def _yes_included(said: str, action: str, args: dict[str, Any]) -> bool:
+    """"Close Outlook. Yes, I approve you to close it": the yes came with the request, so
+    asking again is only annoying. Small actions, by name, without any condition."""
+    if action not in _SMALL or len(said) > 200 or not said.isascii():
+        return False
+    given = _OWN_YES.search(said)
+    name = re.findall(r"[a-z0-9]+", str(args.get("name", "")).lower())
+    spoken = set(re.findall(r"[a-z0-9]+", said.lower()))
+    rest = _OWN_YES.sub(" ", said)
+    verb = r"\b(?:close|quit|exit)\b" if action == "close_app" else r"\bstart"
+    return bool(
+        given
+        and name
+        and set(name) <= spoken
+        and re.search(verb, said, re.I)
+        and not _OWN_NO.search(rest)
+    )
+
+
 def _unverified_spoken_reply(
     conv: str, spoken: bool, messages: list[dict[str, Any]]
 ) -> bool:
@@ -295,9 +355,7 @@ def _unverified_spoken_reply(
     that answer running the action (#81). Declining always goes through."""
     draft = _DRAFTS.get(conv)
     if spoken and not draft and _grants_more(messages):
-        from ultron import voice_id
-
-        return bool(voice_id.active())
+        return not _sure(conv, OWNER_FRESH_SECONDS)
     if not spoken or not draft or time.time() - draft.get("ts", 0) > PENDING_SECONDS:
         return False
     from ultron import voice_id
@@ -1724,6 +1782,9 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                         f"What came out:\n{came_out}\nTake the next step of the request, "
                         "or answer from this."
                     )
+                own_yes = _yes_included(said, result["action"], result["args"])
+                if own_yes and _sure(conv):
+                    return str(mod.execute(result["action"], result["args"]))
                 # Risky PC action: hold it; plain code runs it only after a yes.
                 _DRAFTS[conv] = {
                     "ts": time.time(),
@@ -3288,9 +3349,14 @@ def _reply_events(
     resumed = ""  # what a yes just made possible, for the task it belongs to
     goal = str((draft or {}).get("goal") or "") or _goal_of(messages)
     granted = assign.grants(last)
+    own_yes = (
+        draft is not None
+        and _yes_included(last, draft.get("action", ""), draft.get("args") or {})
+        and _sure(conv)
+    )
     ours = bool(draft) and draft.get("mod") == project_tools.__name__
     if draft is not None:
-        if granted and not (ours and project_tools.in_task(draft)):
+        if granted and not own_yes and not (ours and project_tools.in_task(draft)):
             # A whole task was authorized, but this one step reaches further.
             _DRAFTS[conv] = {**draft, "ts": time.time()}
             meta["skip_learn"] = True
@@ -3299,7 +3365,7 @@ def _reply_events(
                 + _announce(draft)
             )
             return
-        done = _approved(conv, draft, "yes" if granted else last)
+        done = _approved(conv, draft, "yes" if granted or own_yes else last)
         if done is not None:
             meta["skip_learn"] = True  # a yes/no about a draft, not a lesson
             did = _DID.get(draft.get("action", "")) if ours else None
@@ -4017,6 +4083,8 @@ def ultron_apps(request: Request, day: str = "today") -> dict[str, Any]:
 @ultron_router.post("/v1/ultron/reply")
 def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     _check(request, json_body=True)
+    if not req.spoken:
+        _USER_SURE[req.conversation_id] = time.time()
     if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
         return {"text": _UNVERIFIED.strip(), "draft_pending": True}
     try:
@@ -4047,6 +4115,8 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         from ultron.server import assistant_tools
 
         _TYPED.set(not req.spoken)
+        if not req.spoken:
+            _USER_SURE[req.conversation_id] = time.time()
         said = ""  # each sentence is remembered as soon as it's complete
         whole = ""
         if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
@@ -4850,6 +4920,10 @@ async def ultron_voice_check(
     except Exception:  # a broken model must never make Ultron deaf
         logger.warning("Voice check failed", exc_info=True)
         score = None
+    if score is None and len(clip) and conv and _short_yes_will_do(conv):
+        _OWNER_MATCH[conv] = (_DRAFTS[conv].get("ts"), time.time())
+        logger.info("Voice check: a short answer will do for this action")
+        return {"owner": True, "score": None}
     if score is None and _confirm_pending(conv):
         # A short "yes" can't be told apart from someone else's, and right now a yes
         # sends, posts or runs something: only a voice we could judge may answer (#81).
@@ -4859,6 +4933,8 @@ async def ultron_voice_check(
         )
         return {"owner": False, "score": None, "too_short": True}
     owner = score is None or score >= voice_id.THRESHOLD
+    if score is not None and owner and conv:
+        _USER_SURE[conv] = time.time()
     if score is not None and owner and conv in _DRAFTS:
         _OWNER_MATCH[conv] = (_DRAFTS[conv].get("ts"), time.time())
     logger.info(

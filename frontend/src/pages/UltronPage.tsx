@@ -11,7 +11,7 @@ import { cancelTurn, TURN_NOTES, turnEnd, type TurnEnd } from '../lib/turns';
 import { isHindi, replyIn, replyLanguage } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
-import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
+import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, mayAct, type Verdict } from '../lib/voiceCheck';
 import { SupportBill } from '../components/SupportBill';
 import { billDue, billShown, loadBill, type Bill } from '../lib/supportStats';
 import { evenFor, firstClause, nextFloor, oneAtATime, onlyEnglish, pauseFor, ringSlice, sttLanguage, toWav16k, voiceHeard, type Ring } from '../lib/utterance';
@@ -942,7 +942,7 @@ export function UltronPage() {
           ? isOwnerVoice(ring, from, ring.pos - ring.rate * (settingsRef.current.pauseMs / 1000 - 0.3))
           : checkNoAudio();
       void check.then((v) =>
-        v.owner ? heardRef.current(said) : setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]),
+        mayAct(said, v) ? heardRef.current(said) : setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]),
       );
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1031,7 +1031,7 @@ export function UltronPage() {
           if (!said) return resumeRef.current();
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
           void checkNoAudio().then((v) => {
-            if (v.owner) return heardRef.current(said);
+            if (mayAct(said, v)) return heardRef.current(said);
             setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
             resumeRef.current();
           });
@@ -1662,7 +1662,7 @@ export function UltronPage() {
         say({ role: 'system', text: NOT_YOU });
         return resume();
       }
-      if (said && !owner.owner && !STOP_WORDS.test(said)) {
+      if (said && !mayAct(said, owner) && !STOP_WORDS.test(said)) {
         say({ role: 'system', text: ignoredNote(said, owner) });
         return resume();
       }
