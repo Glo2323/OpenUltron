@@ -18,7 +18,9 @@ def test_the_confirmation_pattern_is_exactly_what_it_was_before_the_packs():
         r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|"
         r"confirm(ed)?|do it|"
         r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*"
-        r"((please|sir|ultron)[\s.!,]*){0,2}$"
+        # the end was widened later, so a spoken yes is long enough for Voice ID
+        r"((please|sir|ultron|go ahead( and do it)?|do it|i (approve|confirm|agree)"
+        r"( (it|that|this))?)\b[\s.!,]*){0,4}$"
     )
     assert ultron_brain._YES.pattern == old
     assert (

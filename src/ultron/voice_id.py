@@ -28,6 +28,10 @@ PRINT = DIR / "owner.npy"
 # other voices ~0.1. ponytail: one global threshold; tune with ULTRON_VOICE_ID.
 THRESHOLD = float(os.environ.get("ULTRON_VOICE_ID", "0.3"))
 MIN_SECONDS = 0.8  # shorter clips ("yes", "stop") can't be judged: let them through
+# While a yes is awaited, this much is judged too. Measured with 14 voices: "Yes,
+# Ultron." tells people apart about as well as a full command, a bare "yes" doesn't.
+MIN_ANSWER_SECONDS = 0.4
+OTHER_VOICE = 0.15  # a short answer under this is another voice (own: 0.26 and up)
 SR = 16000
 # Read-aloud lines for learning a voice, like phone assistants use.
 LINES = [
@@ -155,7 +159,16 @@ def _speech_seconds(audio: np.ndarray) -> float:
 
 def score(audio: np.ndarray) -> float | None:
     """Similarity to the owner (about -1..1), or None when it can't be judged."""
-    if not active() or _speech_seconds(audio) < MIN_SECONDS:
+    return _score(audio, MIN_SECONDS)
+
+
+def score_answer(audio: np.ndarray) -> float | None:
+    """The same for an answer to a waiting question ("Yes, Ultron."), which is short."""
+    return _score(audio, MIN_ANSWER_SECONDS)
+
+
+def _score(audio: np.ndarray, least: float) -> float | None:
+    if not active() or _speech_seconds(audio) < least:
         return None
     return float(embed(audio) @ _owner())
 

@@ -43,10 +43,14 @@ export async function checkOwnerPcm(pcm: Int16Array<ArrayBuffer>, rate: number):
  * clip, which the server lets through unless a yes is pending. */
 export const checkNoAudio = (): Promise<Verdict> => checkOwnerPcm(new Int16Array(0), 16000);
 
+/** Whether to answer this. A "no" too short to judge always counts: declining harms nobody. */
+export const mayAct = (said: string, v: Verdict): boolean =>
+  v.owner || (v.short && /^\W*(?:no|nope|cancel|don['’]?t)(?:[\s,.!]+(?:that|it|thanks?|thank you|please|sir|ultron|cancel|do|don['’]?t))*\W*$/i.test(said));
+
 /** What the window shows for an utterance it didn't act on. */
 export function ignoredNote(said: string, v: Verdict): string {
   return v.short
-    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, please, Ultron” or “no, cancel that”, or type it.`
+    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, Ultron, please go ahead”, or type it.`
     : `Ignored “${said}” (not your voice).`;
 }
 

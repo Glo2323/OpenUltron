@@ -6,7 +6,7 @@
  * by tests/test_voice_id.py; here we cover what the window does with the answer.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote } from './voiceCheck';
+import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, mayAct } from './voiceCheck';
 
 const OWNER = { owner: true, short: false };
 
@@ -111,7 +111,7 @@ describe('checkNoAudio', () => {
 describe('ignoredNote', () => {
   it('asks the owner for a longer answer only when the clip was too short', () => {
     expect(ignoredNote('yes', { owner: false, short: false })).toBe('Ignored “yes” (not your voice).');
-    expect(ignoredNote('yes', { owner: false, short: true })).toContain('yes, please, Ultron');
+    expect(ignoredNote('yes', { owner: false, short: true })).toContain('yes, Ultron, please go ahead');
     expect(ignoredNote('yes', { owner: false, short: true })).toContain('type it');
   });
 
@@ -121,4 +121,11 @@ describe('ignoredNote', () => {
     expect(isIgnoredNote(ignoredNote('send it', { owner: false, short: false }))).toBe(true);
     expect(isIgnoredNote('Press Space or tap the core to talk.')).toBe(false);
   });
+});
+
+describe('mayAct', () => {
+  const short = { owner: false, short: true };
+  it.each(['No.', 'no, cancel that', 'Cancel.', "Don't do it"])('always lets a short no through: %s', (t) => expect(mayAct(t, short)).toBe(true));
+  it.each(['Yes.', 'no problem, send it', 'send it'])('not a short %s', (t) => expect(mayAct(t, short)).toBe(false));
+  it('never hears another voice', () => expect(mayAct('No.', { owner: false, short: false })).toBe(false));
 });

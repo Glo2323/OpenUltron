@@ -670,9 +670,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         procs = _match_processes(target)
         if not procs:
             return f"{target} isn't running (or it's a protected system app I won't close)."
+        from ultron.server.app_tracker import _NAMES
+
         exe = procs[0].info["name"].removesuffix(".exe")
+        shown = _NAMES.get(exe.lower(), exe)  # "Outlook", not "olk"
         return {
-            "confirm": f"I'm about to close {exe} ({len(procs)} process{'es' if len(procs) > 1 else ''}). "
+            "confirm": f"I'm about to close {shown} ({len(procs)} process{'es' if len(procs) > 1 else ''}). "
             "Unsaved work there may be lost. Say yes to close it, or cancel.",
             "action": "close_app",
             "args": {"name": target},
