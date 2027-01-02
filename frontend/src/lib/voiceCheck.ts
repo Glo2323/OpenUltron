@@ -50,7 +50,7 @@ export const mayAct = (said: string, v: Verdict): boolean =>
 /** What the window shows for an utterance it didn't act on. */
 export function ignoredNote(said: string, v: Verdict): string {
   return v.short
-    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, please, Ultron” or “no, cancel that”, or type it.`
+    ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, Ultron, please go ahead”, or type it.`
     : `Ignored “${said}” (not your voice).`;
 }
 

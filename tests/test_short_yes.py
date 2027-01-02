@@ -140,7 +140,28 @@ def test_the_whole_exchange_with_the_question_still_open(speak, closed):
     assert len(closed) == 1
 
 
+def test_yes_ultron_is_judged_for_any_step(speak, monkeypatch):
+    draft = {"kind": "pc", "mod": "nope", "say": "?", "action": "x", "args": {}}
+    for score, heard in ((0.35, "That action is disabled."), (0.2, "ignored")):
+        monkeypatch.setattr(voice_id, "score_answer", lambda clip, s=score: s)
+        brain._DRAFTS["voice"] = {**draft, "ts": time.time()}
+        assert speak("Yes, Ultron.", None) == heard
+
+
+def test_an_answer_needs_less_voice_than_a_sentence(monkeypatch):
+    monkeypatch.setattr(voice_id, "active", lambda: True)
+    monkeypatch.setattr(voice_id, "embed", lambda clip: np.ones(1))
+    monkeypatch.setattr(voice_id, "_owner", lambda: np.ones(1))
+    voice = np.ones(int(16000 * 0.5), np.float32)
+    assert voice_id.score(voice) is None and voice_id.score_answer(voice) == 1.0
+    assert voice_id.score_answer(voice[:4800]) is None
+
+
 def test_yes_i_approve_is_a_yes():
-    for said in ("Yes, I approve.", "yes I approve it, Ultron", "Yes, please, Ultron"):
+    for said in (
+        "Yes, I approve.",
+        "yes I approve it, Ultron",
+        "Yes, Ultron, please go ahead",
+    ):
         assert brain._YES.match(said)
     assert not brain._YES.match("yes I approve of your taste but don't")

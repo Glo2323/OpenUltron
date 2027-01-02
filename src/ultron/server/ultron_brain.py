@@ -183,9 +183,9 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 # The yes and no words come from the language packs (src/ultron/languages).
 _YES = re.compile(
     rf"^\s*({languages.phrases('yes')})\b[\s.!,]*"
-    r"(i (approve|confirm|agree)( (it|that|this))?[\s.!,]*)?"
-    # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"((please|sir|ultron)[\s.!,]*){0,2}$",
+    # A few more words that add nothing, so the yes is long enough for Voice ID.
+    r"((please|sir|ultron|go ahead( and do it)?|do it|i (approve|confirm|agree)"
+    r"( (it|that|this))?)\b[\s.!,]*){0,4}$",
     re.I,
 )
 _NO = re.compile(rf"^\s*({languages.phrases('no')})\b", re.I)
@@ -4924,6 +4924,13 @@ async def ultron_voice_check(
         _OWNER_MATCH[conv] = (_DRAFTS[conv].get("ts"), time.time())
         logger.info("Voice check: a short answer will do for this action")
         return {"owner": True, "score": None}
+    if score is None and _confirm_pending(conv):
+        try:
+            score = await asyncio.to_thread(voice_id.score_answer, clip)
+        except Exception:
+            logger.warning("Voice check failed", exc_info=True)
+        if score is not None and score < voice_id.THRESHOLD:
+            score = None  # too little to call it somebody else's either
     if score is None and _confirm_pending(conv):
         # A short "yes" can't be told apart from someone else's, and right now a yes
         # sends, posts or runs something: only a voice we could judge may answer (#81).
